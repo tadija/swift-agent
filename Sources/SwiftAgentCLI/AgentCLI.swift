@@ -3,10 +3,12 @@ import SwiftAgent
 
 /// Shared command handling. The executable owns process termination and build metadata.
 public enum AgentCLI {
+    /// Pass the generic product’s release version to opt into developer project scaffolding.
+    /// Specialized products should leave scaffoldingVersion nil.
     public static func run(agent: AgentDefinition, arguments: [String] = Array(CommandLine.arguments.dropFirst()),
-                           version: String? = nil, sourceUpdate: SourceUpdateConfiguration? = nil) -> Int32 {
+                           version: String? = nil, sourceUpdate: SourceUpdateConfiguration? = nil, scaffoldingVersion: String? = nil) -> Int32 {
         let help = """
-        \(agent.name) — one run, one improvement, one commit.
+        \(agent.name) — verified repository improvements.
 
         Usage: \(agent.executableName) <command> [options]
 
@@ -29,7 +31,8 @@ public enum AgentCLI {
           --harness NAME                    codex, claude, pi, opencode, gemini, ollama, or custom
           --ollama-model NAME               Installed Ollama model with tool support
           --ollama-host URL                 Ollama server URL
-          --branch NAME --base REV           Target branch and starting revision
+          --mode MODE                       local, commit, push, or pr (default: \(agent.defaultMode.rawValue))
+          --branch NAME --base REV           Working branch and starting revision / PR base
           --force                           Adopt an existing target branch from its tip
           --identity VALUE                  \"Name <email>\" or git for configured Git identity
           --prompt PATH                     Replace the mission Markdown for this run
@@ -49,7 +52,7 @@ public enum AgentCLI {
         Options override configuration. Built-in commit identity: \(agent.commitIdentity).
         Runs discover Codex, Claude Code, Pi, OpenCode, Gemini, then configured Ollama unless selected.
         Swift packages use swift test automatically; other projects need verification commands
-        in \(agent.executableName).json (or explicit [] to skip them). Push requires explicit configuration.
+        in \(agent.executableName).json (or explicit [] to skip them). Push and PR creation require their explicit delivery modes.
 
         Help and version:
           \(agent.executableName) --help, \(agent.executableName) -h, \(agent.executableName) help        Show this help
@@ -59,6 +62,15 @@ public enum AgentCLI {
         State: $XDG_DATA_HOME/\(agent.stateNamespace) (default ~/.local/share/\(agent.stateNamespace)).
         """
 
+        if let scaffoldingVersion, arguments.first == "init", arguments.count > 1 {
+            if arguments == ["init", "--help"] { print(Scaffolding.help); return 0 }
+            do {
+                let destination = try Scaffolding.generate(arguments: Array(arguments.dropFirst()), version: scaffoldingVersion,
+                    directory: URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
+                print("Created \(destination.path). Edit Sources/\(arguments[1])/prompt.md, then build with swift build --package-path \(destination.path).")
+                return 0
+            } catch { print("init: \(error)"); return 1 }
+        }
         Cancellation.install()
         do {
             let args = arguments
@@ -69,6 +81,7 @@ public enum AgentCLI {
             )
             if args.isEmpty || args == ["--help"] || args == ["-h"] || args == ["help"] || commandHelp {
                 print(help)
+                if scaffoldingVersion != nil { print("\n" + Scaffolding.help) }
             } else if args == ["--version"] {
                 print(version ?? agent.name)
             } else {
@@ -117,7 +130,7 @@ public enum AgentCLI {
                             index += 1
                             continue
                         }
-                        guard ["--prompt", "--ollama-model", "--ollama-host", "--instructions", "--identity", "--branch", "--base", "--count", "--harness", "--duration", "--until"].contains(args[index]), index + 1 < args.count else {
+                        guard ["--prompt", "--ollama-model", "--ollama-host", "--instructions", "--identity", "--mode", "--branch", "--base", "--count", "--harness", "--duration", "--until"].contains(args[index]), index + 1 < args.count else {
                             throw AgentError.message("Unknown or incomplete option: \(args[index]). See \(agent.executableName) --help.")
                         }
                         if args[index] == "--duration" {
@@ -126,6 +139,11 @@ public enum AgentCLI {
                         else if args[index] == "--until" {
                             guard deadline == nil else { throw AgentError.message("Specify only one execution window") }
                             deadline = try ExecutionWindow.until(args[index + 1]) }
+                        else if args[index] == "--mode" {
+                            guard let mode = DeliveryMode(rawValue: args[index + 1]) else { throw AgentError.message("--mode must be local, commit, push, or pr") }
+                            configuration.mode = mode
+                            configuration.push = false
+                        }
                         else if args[index] == "--branch" { configuration.branch = args[index + 1] }
                         else if args[index] == "--base" { configuration.base = args[index + 1] }
                         else if args[index] == "--prompt" {
@@ -155,6 +173,8 @@ public enum AgentCLI {
                         FileHandle.standardError.write(Data((message + "\n").utf8))
                     }) { record in
                         print("\(record.outcome) on \(record.branch)\(record.commit.map { " (\($0))" } ?? "")")
+                        if let checkout = record.checkout, record.outcome == "changed" { print("Changes left in \(checkout)") }
+                        if let url = record.pullRequest { print("Pull request: \(url)") }
                         if let finished = record.finished {
                             let phases = ["Setup", "Baseline", "Harness", "Review", "Verification", "Publication", "Cleanup"]
                             let timings = phases.compactMap { phase in
@@ -166,9 +186,10 @@ public enum AgentCLI {
                     }
                     guard Cancellation.requested == 0, let record = records.last else { return 130 }
                     if records.count < configuration.maxIterations && !record.terminal {
-                        switch record.outcome {
-                        case "no_candidate":
+                        if record.succeeded && record.paths.isEmpty {
                             print("Stopped after \(configuration.saturationLimit) consecutive attempts without a candidate.")
+                        }
+                        switch record.outcome {
                         case "harness_failed", "verification_failed", "rejected":
                             print("Stopped after \(configuration.failureLimit) consecutive failures.")
                         default:
@@ -177,7 +198,7 @@ public enum AgentCLI {
                     }
                     if record.outcome == "cancelled" { return 130 }
                     if record.terminal { return 1 }
-                    if !["committed", "no_candidate"].contains(record.outcome) { return 1 }
+                    if !record.succeeded { return 1 }
                 case "schedule":
                     let scheduler = try Scheduler(agent: agent)
                     if args == ["schedule", "list"] {
@@ -204,7 +225,7 @@ public enum AgentCLI {
                     }
                     let encoder = JSONEncoder()
                     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-                    print(String(decoding: try encoder.encode(Configuration.load(repository: Repository(at: directory), agent: agent)), as: UTF8.self))
+                    print(String(decoding: try encoder.encode(Configuration.load(repository: Repository(at: directory), agent: agent).effective(agent: agent)), as: UTF8.self))
                 case "harnesses":
                     guard args.count == 1 else { throw AgentError.message("harnesses takes no options") }
                     let configuration: Configuration
@@ -235,6 +256,9 @@ public enum AgentCLI {
                     guard args.count == 1 else { throw AgentError.message("status takes no options") }
                     if let record = try runner.status(at: directory) {
                         print("Session: \(record.sessionID)\nBranch: \(record.branch)\nOutcome: \(record.outcome)")
+                        print("Mode: \(record.mode.rawValue)")
+                        if let checkout = record.checkout { print("Checkout: \(checkout)") }
+                        if let url = record.pullRequest { print("Pull request: \(url)") }
                         if let phase = record.phase { print("Phase: \(phase)") }
                         if let commit = record.commit { print("Commit candidate: \(commit)") }
                         if let detail = record.detail { print(detail) }

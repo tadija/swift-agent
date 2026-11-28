@@ -5,7 +5,7 @@ fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT HUP INT TERM
 # An archive copy has no Git metadata and lets us test tool-source changes safely.
 mkdir "$fixture/Tooling"
-(cd "$source_directory" && tar --exclude=.build --exclude=.git -cf - .) | (cd "$fixture/Tooling" && tar -xf -)
+(cd "$source_directory" && tar --exclude=.build --exclude=.git -cf - .) | (cd "$fixture/Tooling" && tar --no-same-owner -xf -)
 mkdir -p "$fixture/Consumer/Sources/WithMission" "$fixture/Consumer/Sources/MetadataOnly"
 cat > "$fixture/Consumer/Package.swift" <<'PACKAGE'
 // swift-tools-version: 6.4
@@ -42,20 +42,33 @@ printf '%s\n' '{"name":"Mission Fixture","version":"1.0.0","executableName":"mis
 cat > "$fixture/Consumer/Sources/MetadataOnly/agent.json" <<'JSON'
 {"name":"Café 🏕️ \"quotes\" \\slash","version":"1.2.3-rc.1+build.2","executableName":"fixture-tool","update":{"repository":"https://example.invalid/trusted"}}
 JSON
-cat > "$fixture/expected-product" <<'TEXT'
-Café 🏕️ "quotes" \slash 1.2.3-rc.1+build.2
-fixture-tool
-unstamped
-main
-TEXT
 cd "$fixture/Consumer"
+before=$(date -u +%Y%m%d%H%M%S)
 swift build --product WithMission
 swift build --product MetadataOnly
 binary_directory=$(swift build --show-bin-path)
 "$binary_directory/WithMission" > "$fixture/mission"
 cmp Sources/WithMission/prompt.md "$fixture/mission"
 "$binary_directory/MetadataOnly" > "$fixture/product"
+after=$(date -u +%Y%m%d%H%M%S)
+stamp=$(sed -n '3p' "$fixture/product")
+[ "${#stamp}" -eq 14 ]
+[ "$stamp" -ge "$before" ]
+[ "$stamp" -le "$after" ]
+printf '%s\n' "Café 🏕️ \"quotes\" \\slash 1.2.3-rc.1+build.2 ($stamp)" fixture-tool "$stamp" main > "$fixture/expected-product"
 cmp "$fixture/expected-product" "$fixture/product"
+# Stamp the consuming repository, not the tooling dependency, and refresh on
+# Git-only changes without cleaning the build directory.
+git init -q -b main
+git add Package.swift Sources
+git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm Consumer
+swift build --product MetadataOnly
+"$binary_directory/MetadataOnly" > "$fixture/product"
+grep -Fq "($(git rev-parse --short=7 HEAD))" "$fixture/product"
+git -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm Next
+swift build --product MetadataOnly
+"$binary_directory/MetadataOnly" > "$fixture/product"
+grep -Fq "($(git rev-parse --short=7 HEAD))" "$fixture/product"
 # Incremental builds must incorporate changes to either input independently.
 printf '\nChanged mission input.\n' >> Sources/WithMission/prompt.md
 swift build --product WithMission
@@ -66,6 +79,15 @@ mv "$fixture/metadata" Sources/MetadataOnly/agent.json
 swift build --product MetadataOnly
 "$binary_directory/MetadataOnly" > "$fixture/product"
 grep -Fq '2.0.0 (build.123)' "$fixture/product"
+# Switching back to automatic stamping must restore the generated source.
+cp Sources/MetadataOnly/agent.json "$fixture/explicit-metadata"
+sed 's/"build":"build.123",//' Sources/MetadataOnly/agent.json > "$fixture/metadata"
+mv "$fixture/metadata" Sources/MetadataOnly/agent.json
+swift build --product MetadataOnly
+"$binary_directory/MetadataOnly" > "$fixture/product"
+grep -Fq "($(git rev-parse --short=7 HEAD))" "$fixture/product"
+cp "$fixture/explicit-metadata" Sources/MetadataOnly/agent.json
+swift build --product MetadataOnly
 # Generated files must remain byte-identical across a no-op build.
 mission_source=$(find .build -name EmbeddedMission.swift -print -quit)
 product_source=$(find .build -name EmbeddedProduct.swift -print -quit)

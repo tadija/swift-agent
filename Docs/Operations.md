@@ -81,19 +81,23 @@ Use `git worktree list`, inspect the relevant `worktree-ID` / `verify-ID`, then
 remove them manually with `git worktree remove` when their contents are no longer
 needed. Never delete the data directory to bypass branch ownership checks.
 
-To explicitly adopt an existing or externally changed target branch, use:
+Explicit branch selection authorizes continuing an existing branch from its tip:
 
 ```sh
-swift-agent run --harness claude --branch swift-agent/my-project --force
+swift-agent run --harness claude --branch develop --mode commit
 ```
 
-`--force` continues from the target's current tip, including when it has diverged
-from the configured base. It preserves existing commits and does not reset the
-branch to the base. Adoption updates SwiftAgent's local ownership record, even if the
-agent finds no candidate. A diverged target still needs `--force` on subsequent
-runs, or a compatible `--base`. The target must be unchecked out in every worktree;
-concurrent ref changes are still rejected. This flag applies only to this run and
-cannot be enabled through `swift-agent.json`.
+`--force` remains available to adopt an application's implicit default branch
+when ownership or ancestry checks would otherwise reject it. It does not reset
+history or bypass concurrent-ref and checkout guards. Explicit `--branch` selects
+an existing user branch without requiring `--force`; checked-out targets are
+fast-forwarded only when unrelated edits can be preserved.
+
+Local changes remain in the selected checkout; use `Record.checkout` or CLI
+output to locate retained `checkout-ID` worktrees for other branches. Push and PR
+modes preserve a committed result on delivery failure. Retry using the recorded
+branch; PR mode reuses an open PR for that head/base. See
+[delivery modes](Configuration.md#delivery-modes-and-branches).
 
 Normal rejected attempts discard their isolated
 changes after saving bounded diagnostics, as required by the verification contract.
@@ -122,4 +126,5 @@ fail ref-integrity guards.
 the installed executable. It is available to specialized products through optional
 CLI source update configuration. See [source updates](SourceUpdates.md) for source
 selection, managed installation restrictions, cancellation and failure guarantees.
-Updating a checkout and rerunning `./Scripts/install.sh` also remains supported.
+You can also update a checkout, build with `swift build -c release --product swift-agent`,
+and copy `.build/release/swift-agent` to your installation directory.

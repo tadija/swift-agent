@@ -24,6 +24,8 @@ struct ProductMetadata: Decodable, Equatable {
     let build: String?
     let executableName: String
     let commitIdentity: String?
+    let mode: String?
+    let branch: String?
     let update: Update?
 
     struct Update: Decodable, Equatable {
@@ -35,7 +37,7 @@ struct ProductMetadata: Decodable, Equatable {
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw GenerationError("Product metadata must be a JSON object")
         }
-        let unknown = Set(object.keys).subtracting(["name", "version", "build", "executableName", "commitIdentity", "update"])
+        let unknown = Set(object.keys).subtracting(["name", "version", "build", "executableName", "commitIdentity", "mode", "branch", "update"])
         guard unknown.isEmpty else {
             throw GenerationError("Unknown product metadata keys: \(unknown.sorted().joined(separator: ", "))")
         }
@@ -59,6 +61,15 @@ struct ProductMetadata: Decodable, Equatable {
             guard !build.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   !build.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
                 throw GenerationError("build must be nonempty and contain no control characters")
+            }
+        }
+        if let mode = metadata.mode, !["local", "commit", "push", "pr"].contains(mode) {
+            throw GenerationError("mode must be local, commit, push, or pr")
+        }
+        if let branch = metadata.branch {
+            guard !branch.isEmpty, !branch.hasPrefix("-"),
+                  !branch.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }) else {
+                throw GenerationError("branch must be a nonempty Git branch name")
             }
         }
         if let identity = metadata.commitIdentity, identity != "git" {
@@ -97,6 +108,10 @@ struct ProductMetadata: Decodable, Equatable {
     }
 
     var source: String {
+        source(automaticBuild: false)
+    }
+
+    func source(automaticBuild: Bool) -> String {
         """
         // Generated product metadata. Do not edit.
         enum EmbeddedProduct {
@@ -110,6 +125,8 @@ struct ProductMetadata: Decodable, Equatable {
                 let build: String?
                 let executableName: String
                 let commitIdentity: String?
+                let mode: String?
+                let branch: String?
                 let update: Update?
                 var displayVersion: String {
                     let display = "\\(name) \\(version)"
@@ -119,9 +136,11 @@ struct ProductMetadata: Decodable, Equatable {
             static let metadata = Metadata(
                 name: \(swiftString(name)),
                 version: \(swiftString(version)),
-                build: \(build.map(swiftString) ?? "nil"),
+                build: \(build.map(swiftString) ?? (automaticBuild ? "EmbeddedBuild.stamp" : "nil")),
                 executableName: \(swiftString(executableName)),
                 commitIdentity: \(commitIdentity.map(swiftString) ?? "nil"),
+                mode: \(mode.map(swiftString) ?? "nil"),
+                branch: \(branch.map(swiftString) ?? "nil"),
                 update: \(update.map { "Update(repository: \(swiftString($0.repository)), reference: \(swiftString($0.reference ?? "main")))" } ?? "nil")
             )
         }
@@ -131,12 +150,13 @@ struct ProductMetadata: Decodable, Equatable {
 }
 
 do {
-    guard CommandLine.arguments.count == 3 else {
-        throw GenerationError("Usage: ProductMetadataGenerator INPUT_JSON OUTPUT_SWIFT")
+    let arguments = CommandLine.arguments
+    guard arguments.count == 3 || (arguments.count == 4 && arguments[3] == "--automatic-build") else {
+        throw GenerationError("Usage: ProductMetadataGenerator INPUT_JSON OUTPUT_SWIFT [--automatic-build]")
     }
     let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
     let metadata = try ProductMetadata.parse(data)
-    try writeGenerated(metadata.source, to: URL(fileURLWithPath: CommandLine.arguments[2]))
+    try writeGenerated(metadata.source(automaticBuild: arguments.count == 4), to: URL(fileURLWithPath: arguments[2]))
 } catch {
     FileHandle.standardError.write(Data("ProductMetadataGenerator: \(error)\n".utf8))
     exit(1)

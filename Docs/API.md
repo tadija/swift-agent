@@ -47,8 +47,9 @@ Use `Configuration(agent: agent)` for defaults without loading files. Create or
 load configuration with the same agent to apply its identity and stop defaults.
 `Runner.run` executes one iteration; `runSession` executes a bounded sequence.
 `Runner.prompt`, `status`, `history`, and `stop` provide repository operations.
-`Record` and `Check` report results, including session identity, harness, outcome,
-and phase timings.
+`Record` and `Check` report results, including session identity, harness, mode,
+outcome, phase timings, destination checkout, and pull-request URL.
+`Record.succeeded` recognizes local changes, commits, pushes, PRs, and no-op results.
 
 Implement `HarnessAdapter` for a custom harness, or use `Harnesses` for built-in
 CLI integrations and Ollama. `CommandRunner` and `CommandResult` provide bounded
@@ -69,6 +70,12 @@ Pass generated `EmbeddedProduct.metadata.commitIdentity` to `AgentDefinition`;
 omission/null preserves the derived identity. Runtime configuration and `--identity`
 retain their precedence. See [build tooling](BuildTooling.md) for validation.
 
+Applications can set `AgentDefinition(defaultMode: .commit, defaultBranch: "bsa")`
+to override the engine's local-on-current-branch defaults. CLI options, repository
+config, and user config take precedence. Build metadata may declare `mode` and
+`branch`; pass their generated values to those initializer arguments. See
+[delivery modes](Configuration.md#delivery-modes-and-branches).
+
 Definitions contain a display name, executable name, optional Markdown mission,
 and optional commit identity, branch/state namespaces, and consecutive
 no-candidate limit. Executable and namespace components must be nonempty ASCII
@@ -81,9 +88,11 @@ unless a prompt file replaces them. A generic run requires an explicit mission.
 The generic executable uses `AgentProductPlugin` and its target-local
 `agent.json`. Specialized executables use the same plugin, with an optional
 `prompt.md` mission.
-Generated source contains declared name/version, optional build ID and product
-identity, without Git lookups, paths or timestamps. `--version` prints `name version`
-or `name version (build)` when explicitly stamped.
+Generated source contains the declared name/version and product identity.
+The plugin uses an explicit `build` value when provided, otherwise the consuming
+package's short Git hash or a UTC timestamp (`yyyyMMddHHmmss`) without Git metadata.
+`product.build` holds that identifier; `product.displayVersion` formats
+`name version (build)` for `--version`. No source paths are embedded.
 Libraries do not generate mission or executable metadata. Installed binaries
 require no source checkout or Markdown resource; explicit runtime mission files
 remain caller-owned inputs. External harnesses and project toolchains remain
@@ -94,3 +103,5 @@ runtime requirements. Supply the version display string through `AgentCLI.run`.
 `update(executable:onProgress:)` for programmatic use without either plugin or an
 embedded mission. Product/executable identity comes from `AgentDefinition`.
 See [source updater lifecycle and trust boundary](SourceUpdates.md).
+
+`AgentCLI.run` accepts an optional `scaffoldingVersion` capability. Only the generic executable supplies its embedded product version; downstream entry points omit it. Project generation remains internal to SwiftAgentCLI, separate from the runtime engine. The existing no-argument `init` configuration command remains available to downstream products.

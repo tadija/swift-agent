@@ -66,7 +66,7 @@ final class RunnerTests: RepositoryTestCase {
         let record = try Runner(agent: .testAgent).run(at: checkout, harness: FakeHarness { cwd in
             let active = try XCTUnwrap(Runner(agent: .testAgent).status(at: self.checkout, dataDirectory: self.data))
             XCTAssertEqual(active.phase, "Harness")
-            XCTAssertEqual(try String(contentsOf: cwd.appendingPathComponent("value.txt")), "before\n")
+            XCTAssertEqual(try String(contentsOf: cwd.appendingPathComponent("value.txt"), encoding: .utf8), "before\n")
             try self.write("value.txt", "after\n", at: cwd)
             return self.success()
         }, dataDirectory: data, onProgress: { progress.append($0) })
@@ -76,7 +76,7 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertEqual(try git(["rev-parse", "HEAD"]), head)
         XCTAssertEqual(try git(["status", "--porcelain"]), status)
         XCTAssertEqual(try git(["diff", "--cached"]), index)
-        XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent("value.txt")), "user unstaged\n")
+        XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent("value.txt"), encoding: .utf8), "user unstaged\n")
         XCTAssertEqual(try Runner(agent: .testAgent).status(at: checkout, dataDirectory: data)?.commit, record.commit)
         XCTAssertTrue(try git(["log", "-1", "--format=%s", record.branch]).hasPrefix("swift-agent: "))
         let phases = ["Setup", "Baseline", "Harness", "Review", "Verification", "Publication", "Cleanup"]
@@ -268,7 +268,7 @@ final class RunnerTests: RepositoryTestCase {
     func testSecondRunContinuesOnSwiftAgentBranch() throws {
         let first = try run { cwd in try self.write("value.txt", "first\n", at: cwd); return self.success() }
         let second = try run { cwd in
-            XCTAssertEqual(try String(contentsOf: cwd.appendingPathComponent("value.txt")), "first\n")
+            XCTAssertEqual(try String(contentsOf: cwd.appendingPathComponent("value.txt"), encoding: .utf8), "first\n")
             try self.write("value.txt", "second\n", at: cwd)
             return self.success()
         }
@@ -330,7 +330,7 @@ final class RunnerTests: RepositoryTestCase {
         var config = try Configuration.load(repository: Repository(at: checkout), agent: .testAgent)
         config.branch = "existing"
         let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
-            XCTAssertEqual(try String(contentsOf: cwd.appendingPathComponent("value.txt")), "existing work\n")
+            XCTAssertEqual(try String(contentsOf: cwd.appendingPathComponent("value.txt"), encoding: .utf8), "existing work\n")
             try self.write("value.txt", "improved\n", at: cwd)
             return self.success()
         }, dataDirectory: data, force: true)
@@ -350,15 +350,28 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertEqual(try run { _ in self.success() }.outcome, "no_candidate")
     }
 
-    func testForceRejectsCheckedOutTargetIncludingLinkedWorktrees() throws {
-        var config = try Configuration.load(repository: Repository(at: checkout), agent: .testAgent)
+    func testExplicitBranchAllowsCheckedOutTargetsIncludingLinkedWorktrees() throws {
+        var config = Configuration(agent: .testAgent)
+        config.verification = ["test -s value.txt"]
         config.branch = "main"
-        let harness = FakeHarness { _ in XCTFail("Checked-out target invoked harness"); return self.success() }
-        XCTAssertThrowsError(try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: harness, dataDirectory: data, force: true))
+        let harness = FakeHarness { cwd in
+            try self.write("value.txt", "after\n", at: cwd)
+            return self.success()
+        }
+        let first = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: harness, dataDirectory: data)
+        XCTAssertEqual(first.outcome, "committed", first.detail ?? "")
+        XCTAssertEqual(try git(["status", "--porcelain"]), "")
         let linked = temporary.appendingPathComponent("linked-force")
         try git(["worktree", "add", "-b", "existing", linked.path])
         config.branch = "existing"
-        XCTAssertThrowsError(try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: harness, dataDirectory: data, force: true))
+        let second = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
+            try self.write("value.txt", "linked\n", at: cwd)
+            return self.success()
+        }, dataDirectory: data)
+        XCTAssertEqual(second.outcome, "committed", second.detail ?? "")
+        XCTAssertEqual(try git(["status", "--porcelain"], at: linked), "")
+        XCTAssertEqual(try git(["show", "HEAD:value.txt"], at: linked), "linked")
+        XCTAssertEqual(try git(["show", "HEAD:value.txt"]), "after")
     }
 
     func testForceDoesNotOverwriteConcurrentBranchChanges() throws {

@@ -54,7 +54,7 @@ final class OllamaHTTPTests: XCTestCase {
     }
 }
 
-private final class OllamaURLProtocol: URLProtocol, @unchecked Sendable {
+private final class OllamaURLProtocol: URLProtocol {
     nonisolated(unsafe) static var handler: ((URLRequest, URLProtocolClient, OllamaURLProtocol) -> Void)?
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }

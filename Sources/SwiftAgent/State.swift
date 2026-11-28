@@ -26,6 +26,9 @@ public struct Check: Codable {
 
 public struct Record: Codable {
     public let id: String
+    public var mode: DeliveryMode = .commit
+    public var checkout: String?
+    public var pullRequest: String?
     public let sessionID: String
     public let harness: String
     public internal(set) var terminal: Bool = false
@@ -46,14 +49,19 @@ public struct Record: Codable {
 }
 
 extension Record {
+    public var succeeded: Bool { ["changed", "committed", "pushed", "pr_opened", "no_candidate"].contains(outcome) }
+
     private enum CodingKeys: String, CodingKey {
-        case id, sessionID, harness, terminal, repository, branch, started, finished, phase
+        case id, mode, checkout, pullRequest, sessionID, harness, terminal, repository, branch, started, finished, phase
         case phaseSeconds, outcome, baseline, commit, task, paths, baselineChecks, checks, detail
     }
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(String.self, forKey: .id)
+        mode = try values.decodeIfPresent(DeliveryMode.self, forKey: .mode) ?? .commit
+        checkout = try values.decodeIfPresent(String.self, forKey: .checkout)
+        pullRequest = try values.decodeIfPresent(String.self, forKey: .pullRequest)
         // Older history omitted these fields (or encoded null). Normalize on read
         // while keeping the current nonoptional API and encoded record format.
         sessionID = try values.decodeIfPresent(String.self, forKey: .sessionID) ?? id

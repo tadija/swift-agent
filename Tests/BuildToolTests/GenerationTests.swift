@@ -4,6 +4,21 @@ import XCTest
 @testable import ProductMetadataGenerator
 
 final class GenerationTests: XCTestCase {
+    func testApplicationDeliveryDefaults() throws {
+        let product = try metadata(["mode": "commit", "branch": "bsa"])
+        XCTAssertEqual(product.mode, "commit")
+        XCTAssertEqual(product.branch, "bsa")
+        XCTAssertTrue(product.source.contains("let mode: String?"))
+        XCTAssertTrue(product.source.contains("branch: " + ProductMetadataGenerator.swiftString("bsa")))
+        XCTAssertNil(try metadata().mode)
+        for mode in ["branch", "", "unknown"] {
+            XCTAssertThrowsError(try metadata(["mode": mode]))
+        }
+        for branch in ["", "-main", "has space", "line\nbreak"] {
+            XCTAssertThrowsError(try metadata(["branch": branch]))
+        }
+    }
+
     private func metadata(_ fields: [String: Any] = [:]) throws -> ProductMetadata {
         var object: [String: Any] = ["name": "Documentation Agent", "version": "0.2.0", "executableName": "doc-agent"]
         object.merge(fields) { _, new in new }
@@ -17,6 +32,15 @@ final class GenerationTests: XCTestCase {
         XCTAssertNil(try metadata().build)
         XCTAssertNil(try metadata(["build": NSNull()]).build)
         XCTAssertEqual(try metadata(["build": "5475660"]).build, "5475660")
+    }
+
+    func testAutomaticBuildUsesGeneratedStampUnlessExplicit() throws {
+        XCTAssertTrue(try metadata().source(automaticBuild: true).contains("build: EmbeddedBuild.stamp"))
+        XCTAssertTrue(try metadata(["build": NSNull()]).source(automaticBuild: true).contains("build: EmbeddedBuild.stamp"))
+        let explicit = try metadata(["build": "release-check"])
+        XCTAssertFalse(explicit.source(automaticBuild: true).contains("EmbeddedBuild.stamp"))
+        XCTAssertTrue(explicit.source(automaticBuild: true).contains("build: " + ProductMetadataGenerator.swiftString("release-check")))
+        XCTAssertTrue(try metadata().source.contains("build: nil"))
     }
 
     func testMetadataRejectsInvalidValuesTypesMissingFieldsAndRuntimeSettings() throws {

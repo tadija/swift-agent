@@ -5,11 +5,15 @@ Requires Swift 6.4+, Git, and macOS or Linux.
 ```sh
 SWIFT_AGENT_INTEGRATION_TESTS=1 swift test --parallel --num-workers 4
 sh Tests/Integration/build-tool-smoke.sh
+sh Tests/Integration/build-stamp-smoke.sh
 sh Tests/Integration/package-consumer-smoke.sh
 sh Tests/Integration/source-update-smoke.sh
-./Scripts/install.sh /tmp/swift-agent-bin
+swift build -c release --product swift-agent
+mkdir -p /tmp/swift-agent-bin
+cp .build/release/swift-agent /tmp/swift-agent-bin/
 sh Tests/Integration/generic-cli-smoke.sh /tmp/swift-agent-bin/swift-agent
 sh Tests/Integration/cli-commands-smoke.sh /tmp/swift-agent-bin/swift-agent
+sh Tests/Integration/delivery-smoke.sh /tmp/swift-agent-bin/swift-agent
 ```
 
 `swift test` skips the opt-in external Swift package fixture. The full command
@@ -38,10 +42,16 @@ network access.
 
 `BuildToolTests` covers metadata validation (including optional commit identities), SemVer, mission encoding,
 deterministic generation, and unchanged-output timestamps.
+It also verifies that automatic stamps respect explicit build overrides while
+standalone metadata generation remains unstamped by default.
 `build-tool-smoke.sh` builds targets with and without an embedded mission
 without runtime dependencies. It tests input and generator-source rebuilds,
 optional mission addition/removal, Unicode and escaping, missing/invalid inputs, arbitrary generator input filenames,
 and I/O failures.
+It checks timestamp fallback, consuming-repository hashes, Git-only rebuilds,
+and switching between explicit and automatic stamps. `build-stamp-smoke.sh`
+covers packed refs, linked worktrees, unchanged-output timestamps, and archives
+nested inside another Git repository.
 
 `package-consumer-smoke.sh` builds an independent package with `AgentProductPlugin`. It checks optional source update support, then installs the binary,
 removes its inputs and build tree, and verifies an isolated documentation commit,
@@ -63,3 +73,14 @@ to exercise directory permission errors.
 CI runs these checks on macOS and Linux, installs the release executable outside
 the checkout, and packages it as a workflow artifact. Product-specific tests
 belong in the consuming application's repository.
+
+## Delivery modes
+
+`DeliveryTests` checks local snapshots and index preservation, repeated local
+iterations, retained worktrees, checked-out branch commits, explicit branch
+adoption, non-forced pushes, remote failure recovery, and PR creation/reuse.
+PR commands are stubbed and Git remotes are disposable local repositories.
+`delivery-smoke.sh` exercises all four modes through the installed CLI, including
+a fake `gh`; it sends no real PRs and requires no GitHub credentials.
+
+`sh Tests/Integration/scaffolding-smoke.sh` generates a package, substitutes a local dependency for pre-release testing, builds it, and checks standalone identity, mission, and command ownership after deleting its sources.

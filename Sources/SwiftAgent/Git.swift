@@ -40,10 +40,19 @@ public struct Repository {
     func worktreeFields() throws -> [Substring] {
         try git(["worktree", "list", "--porcelain", "-z"]).split(separator: "\0")
     }
-    func requireUncheckedOut(_ ref: String) throws {
-        guard try !worktreeFields().contains("branch " + ref) else {
-            throw AgentError.message("Target branch is checked out in a worktree; switch it away before running")
+    func checkout(for ref: String) throws -> URL? {
+        var directory: URL?
+        for field in try worktreeFields() {
+            if field.hasPrefix("worktree ") { directory = URL(fileURLWithPath: String(field.dropFirst(9))) }
+            if field == "branch " + ref { return directory?.standardizedFileURL.resolvingSymlinksInPath() }
         }
+        return nil
+    }
+    func currentBranch() throws -> String {
+        guard let branch = try? git(["symbolic-ref", "--quiet", "--short", "HEAD"]), !branch.isEmpty else {
+            throw AgentError.message("Select --branch when running from a detached HEAD")
+        }
+        return branch
     }
     func refs() throws -> String { try git(["for-each-ref", "--format=%(refname) %(objectname)"]) }
 }

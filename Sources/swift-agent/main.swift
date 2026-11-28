@@ -8,12 +8,14 @@ import Darwin
 
 let product = EmbeddedProduct.metadata
 let agent = AgentDefinition(name: product.name, executableName: product.executableName,
-                            commitIdentity: product.commitIdentity)
+                            commitIdentity: product.commitIdentity,
+                            defaultMode: product.mode.flatMap(DeliveryMode.init(rawValue:)) ?? .local,
+                            defaultBranch: product.branch)
 do {
     let update = try product.update.map {
         try SourceUpdateConfiguration(repository: $0.repository, reference: $0.reference)
     }
-    exit(AgentCLI.run(agent: agent, version: product.displayVersion, sourceUpdate: update))
+    exit(AgentCLI.run(agent: agent, version: product.displayVersion, sourceUpdate: update, scaffoldingVersion: product.version))
 } catch {
     print(error)
     exit(1)

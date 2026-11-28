@@ -1,6 +1,6 @@
 # Repository configuration
 
-Run `swift-agent init` in the root of your checkout to generate an optional `swift-agent.json` with every property set to its built-in default. It refuses to overwrite an existing file and works before Git initialization. Edit the file for your project, or keep only the settings you need. Run `swift-agent config` to inspect the effective settings.
+For runtime configuration (distinct from `swift-agent init my-agent` project scaffolding), run `swift-agent init` in the root of your checkout to generate an optional `swift-agent.json` with every property set to its built-in default. It refuses to overwrite an existing file and works before Git initialization. Edit the file for your project, or keep only the settings you need. Run `swift-agent config` to inspect the effective settings.
 
 ```sh
 swift-agent init
@@ -8,7 +8,9 @@ swift-agent config
 swift-agent config --prompt
 ```
 
-`swift-agent config` includes the configured `instructions` string. `swift-agent config --prompt`
+`swift-agent config` includes the configured `instructions` string and shows an
+application default branch where commit/push delivery applies it. A null `branch`
+means the current branch, or a generated PR topic branch. `swift-agent config --prompt`
 prints the full prompt that the next iteration would send, including the mandatory execution
 contract, resolved mission, configured project guidance, and recent outcomes for the configured
 target branch. It does not invoke a harness. History changes after each iteration.
@@ -40,16 +42,65 @@ A minimal hand-written configuration also works:
 | `ollamaContextLength` | 32768 context tokens per request (4096–1048576). Set according to model support and server memory. |
 | `customCommand` | For a custom harness, give the executable and arguments as an array, e.g. `["my-agent", "{prompt}"]`. Use `{cwd}` for the worktree path. Arguments are passed directly. |
 | `commitIdentity` | Author and committer for SwiftAgent commits. Default: `Swift Agent <swift-agent@localhost>`. Set `git` to use the configured Git identity, or supply `Name <email>`. Override with `--identity`. |
-| `base`, `branch` | Starting revision and local target branch. Defaults are HEAD and `swift-agent/<project>`. |
+| `mode` | `local` by default, or an application default. `local`, `commit`, `push`, or `pr`; override with `--mode`. |
+| `branch` | Working branch for local/commit/push, topic branch for PRs. Defaults to the current branch (application defaults may override commit/push); PRs generate a topic branch. Override with `--branch`. |
+| `base` | Starting revision for a new branch. In PR mode, the target/base branch, defaulting to the branch from which the session starts. Override with `--base`. |
 | `maxIterations` | 1 attempt per invocation. Override with `--count`. |
 | `failureLimit`, `saturationLimit` | 3 consecutive failures or 2 consecutive empty attempts. |
 | `timeoutSeconds`, `maxChangedFiles` | 1800 seconds per iteration and 12 changed files. |
 
 Global defaults may be set in `$XDG_CONFIG_HOME/swift-agent/config.json` (normally
-`~/.config/swift-agent/config.json`). Repository config overrides global settings and CLI
-flags override repository settings. `push: true` explicitly enables non-forced
-pushes to `origin` after accepted commits. A failed push retains the local commit
-and stops the run.
+`~/.config/swift-agent/config.json`). Precedence is CLI > repository config > user
+config > application defaults > SwiftAgent defaults.
+
+## Delivery modes and branches
+
+```json
+{"mode": "commit", "branch": "develop"}
+```
+
+- `local`: leave verified file changes without staging or committing. Existing
+  file edits are included in the isolated candidate, and the real index is untouched.
+- `commit`: create local commits on the selected branch, including `main` when
+  explicitly selected. Existing branches continue from their own tips.
+- `push`: commit and push the branch to `origin`, without force.
+- `pr`: commit and push a topic branch, then create or reuse its open GitHub PR.
+  Requires `gh` authenticated as the desired PR author; Git commit identity is separate.
+
+```sh
+swift-agent run --mode local
+swift-agent run --branch develop --mode commit
+swift-agent run --branch develop --mode push
+swift-agent run --mode pr
+swift-agent run --branch docs/fix --base develop --mode pr
+```
+
+Without a branch override, PR mode generates `<prefix>-change-<id>` once per
+session. The prefix is the application's default branch, or its namespace, with
+slashes replaced by hyphens. This avoids ref-name collisions with an existing
+branch such as `bsa`. The
+starting branch is the PR base; `--base` overrides it. Explicit `branch` config or
+`--branch` supplies the exact topic branch. A PR's head and base must differ.
+
+Other modes select the current branch unless configured otherwise. Application
+branch defaults apply to commit/push; local mode uses the current branch unless
+user/project config or CLI explicitly selects another. Detached HEAD needs an
+explicit branch. A local target without a checkout gets a retained worktree;
+its path appears in output and history. Subsequent runs on that branch reuse it.
+
+Commit/push can advance a checked-out branch through a fast-forward, preserving
+unrelated staged/unstaged edits and refusing overlapping changes. They never
+include existing edits in the generated commit. Local mode detects concurrent
+working-file changes before applying its verified patch. Rejected candidates do
+not overwrite the destination checkout.
+
+Push/PR failures keep the local commit and stop the session. Retry with the same
+branch and mode; publication can finish even when the harness finds no new change.
+For an automatically generated PR branch, copy its name from output/history.
+
+Legacy `push: true` maps to push mode and `push: false` to commit mode when a
+configuration layer has no explicit `mode`. A mode in the same layer takes
+precedence; a CLI `--mode` always overrides the legacy setting.
 
 [Example configuration](Examples/swift-agent.json)
 

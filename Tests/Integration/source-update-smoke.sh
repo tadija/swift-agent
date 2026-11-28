@@ -18,7 +18,9 @@ SWIFT
 git init -q -b main
 git add .
 git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm Fixture
-./Scripts/install.sh "$fixture/bin"
+swift build -c release --product swift-agent
+mkdir -p "$fixture/bin"
+cp .build/release/swift-agent "$fixture/bin/"
 before=$("$fixture/bin/swift-agent" --version)
 # This is the actual upstream entry point, generated metadata, CLI and updater.
 "$fixture/bin/swift-agent" update > "$fixture/update"

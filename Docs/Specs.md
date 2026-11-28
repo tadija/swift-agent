@@ -9,8 +9,8 @@ The engine is independent of CLI parsing and particular applications.
 1. Validate configuration and resolve the session's Markdown mission.
 2. Acquire the agent's repository lock across linked worktrees and data roots.
 3. Reconcile interrupted history with the target ref; never publish abandoned candidates.
-4. Resolve the base and owned, unchecked-out target branch. Reject unexpected
-   divergence or external changes unless explicitly adopted with `--force`.
+4. Resolve delivery mode and branch. Explicit branch selection permits existing
+   user branches; implicit application branches retain ownership/ancestry guards.
 5. Create an isolated detached worktree and capture baseline check results.
 6. Invoke a fresh harness with the execution contract, mission, guidance, and
    bounded branch history. The harness must not commit, push, or change refs.
@@ -19,13 +19,19 @@ The engine is independent of CLI parsing and particular applications.
 8. Run final verification on the exact proposed tree in another fresh worktree.
    Checks must succeed and leave that tree unchanged. Harness build artifacts
    are not shared with final verification.
-9. Create at most one commit and atomically advance the target with its expected
-   prior ref. Publish no empty, rejected, failed, cancelled, or timed-out candidate.
+9. Apply verified changes without staging in local mode, or create at most one
+   commit and advance the target from its expected prior ref. Push/PR modes then
+   publish the branch remotely. Never publish rejected or failed candidates.
 10. Persist outcomes, paths, checks, timings, diagnostics, and commit provenance.
 
-The user's checkout and index remain unchanged. Push is explicit, non-forced,
-and application configuration controlled. `--force` adopts a tip without resetting
-history and never bypasses checked-out-target or concurrent-ref guards.
+The default is local changes on the current branch. Local mode snapshots existing
+file edits with a temporary index and checks for concurrent changes before applying
+the candidate patch; it leaves the user's index untouched. Other local branches
+use existing or retained worktrees. Commit modes exclude existing edits from the
+candidate and fast-forward checked-out targets only when Git can preserve them.
+Explicit push and PR modes use non-forced pushes to origin; PR mode creates or
+reuses a GitHub PR through authenticated `gh`. `--force` never resets history or
+bypasses concurrent-ref/checkout guards.
 
 ## Sessions and operations
 
@@ -37,13 +43,13 @@ A fresh harness starts each iteration. Reliable normalized monetary budgets are
 unavailable. Scheduling generates wrappers and native service definitions without
 enabling them. History uses atomic JSON files and requires no daemon or database.
 
-Outcomes: `committed`, `no_candidate`, `rejected`, `verification_failed`,
+Outcomes: `changed`, `committed`, `pushed`, `pr_opened`, `no_candidate`, `rejected`, `verification_failed`,
 `harness_failed`, `timed_out`, `cancelled`, `interrupted`.
 
 ## Mission and security boundary
 
 Definitions provide name, executable, optional mission, commit identity, namespaces,
-and no-candidate limit. CLI prompt > repository prompt > global prompt > definition
+and no-candidate limit, default delivery mode, and default branch. CLI prompt > repository prompt > global prompt > definition
 mission. A generic run requires an explicit mission; blank/invalid files fail.
 The engine contract cannot be overridden by mission or project instructions.
 
@@ -59,18 +65,10 @@ limitations. The public API is synchronous. Run one session per embedding
 process; run different agent processes sequentially against one repository.
 [Configuration](Configuration.md) owns the shared schema and harness mappings.
 [Operations](Operations.md) owns deadlines, scheduling, recovery, and retention.
-[Build tooling](BuildTooling.md) defines the public `AgentProductPlugin` product.
-Its independent executable generators depend only on Foundation, never the runtime
-engine. Target-local optional `prompt.md` supplies a default mission; required
-`agent.json` supplies build-time identity
-and the sole product version, plus an optional commit identity default. The
-entry point maps that default to `AgentDefinition`; runtime identity overrides
-retain precedence. Runtime JSON remains operational configuration.
-Generated Swift is deterministic, UTF-8 preserving, and compiled into the target;
-no Git metadata, network, timestamp, runtime bundle or tracked output is required.
-`--version` uses the declared name/version and optional explicit build ID; generation
-never discovers Git state. CI can supply artifact provenance in the `build` field.
-The generic executable adopts metadata alone and has no default mission.
+[Build tooling](BuildTooling.md) owns product declarations, generated APIs, build
+identity, and embedding guarantees. Build-time metadata and runtime configuration
+remain separate; the entry point maps product defaults into `AgentDefinition`,
+and runtime overrides retain precedence. The generic executable has no default mission.
 
 The CLI exposes init, run, config, status, history, stop, doctor, harnesses,
 schedule, and an optional source updater owned by SwiftAgentCLI. Source updates
@@ -82,3 +80,12 @@ macOS 13+ and Linux use Swift 6.4+ with no external package dependencies. No hos
 services, universal workflow framework, multi-agent orchestration, or GUI are part
 of this package. Generic improvements and regressions belong here; specialized
 missions and product-specific behavior belong to their downstream repositories.
+
+## Agent project scaffolding
+
+The generic CLI can generate specialized agent packages with `swift-agent init`.
+Scaffolding is opt-in for CLI consumers; specialized products retain runtime
+configuration creation without exposing project generation. Generation must be
+atomic, refuse existing destinations, and perform no builds or Git operations.
+See [build tooling](BuildTooling.md#agent-project-scaffolding) for the interface,
+templates, defaults, and generation guarantees.

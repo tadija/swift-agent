@@ -7,6 +7,7 @@ import Darwin
 
 public final class Runner {
     private let commands = CommandRunner()
+    var pullRequests = PullRequests()
     public let agent: AgentDefinition
     public init(agent: AgentDefinition = .generic) { self.agent = agent }
 
@@ -16,15 +17,43 @@ public final class Runner {
         config.protectedPaths.append(agent.executableName + ".json")
         let mission = try config.mission(repository: repo, agent: agent)
         let store = try StateStore(repository: repo, dataDirectory: dataDirectory, agent: agent)
-        let recent = try store.recent(branch: targetBranch(configuration: config, repository: repo))
+        let recent = try store.recent(branch: try targetBranch(configuration: config, repository: repo))
         return Planner.prompt(mission: mission, instructions: config.instructions, recent: recent)
     }
 
-    private func targetBranch(configuration: Configuration, repository: Repository) -> String {
-        let slug = repository.root.lastPathComponent.lowercased().map {
-            $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "-"
-        }.joined()
-        return configuration.branch ?? "\(agent.branchNamespace)/\(slug)"
+    private func targetBranch(configuration: Configuration, repository: Repository) throws -> String {
+        if let branch = configuration.branch { return branch }
+        if configuration.deliveryMode != .local, let branch = agent.defaultBranch { return branch }
+        return try repository.currentBranch()
+    }
+
+    private func resolve(_ configuration: Configuration, repository: Repository) throws -> Configuration {
+        var configuration = configuration
+        configuration.mode = configuration.deliveryMode
+        configuration.push = false
+        if configuration.mode == .pr {
+            let base = try configuration.base ?? repository.currentBranch()
+            _ = try repository.git(["check-ref-format", "--branch", base])
+            configuration.base = base
+            if configuration.branch == nil {
+                // A branch named bsa prevents refs below bsa/. Use a sibling name.
+                let prefix = (agent.defaultBranch ?? agent.executableName).replacingOccurrences(of: "/", with: "-")
+                configuration.branch = "\(prefix)-change-\(UUID().uuidString.lowercased().prefix(8))"
+            }
+            guard configuration.branch != base else { throw AgentError.message("A PR topic branch must differ from its base") }
+            try pullRequests.check(repository: repository, timeout: configuration.timeoutSeconds)
+        } else {
+            configuration.branch = try targetBranch(configuration: configuration, repository: repository)
+        }
+        return configuration
+    }
+
+    private func snapshot(repository: Repository, at directory: URL, baseline: String, index: URL) throws -> String {
+        defer { try? FileManager.default.removeItem(at: index) }
+        let environment = ["GIT_INDEX_FILE": index.path]
+        try repository.git(["read-tree", baseline], at: directory, environment: environment)
+        try repository.git(["add", "--all", "--", ".", ":(exclude).build"], at: directory, environment: environment)
+        return try repository.git(["write-tree"], at: directory, environment: environment)
     }
 
     public func status(at directory: URL, dataDirectory: URL? = nil) throws -> Record? {
@@ -55,6 +84,7 @@ public final class Runner {
                            dataDirectory: URL? = nil, deadline: Date? = nil, force: Bool = false, skipChecks: Bool = false, onProgress: (String) -> Void = { _ in }, onIteration: (Record) -> Void = { _ in }) throws -> [Record] {
         try configuration.validate()
         let repo = try Repository(at: directory)
+        let branchWasExplicit = configuration.branch != nil
         var configuration = configuration
         configuration.protectedPaths.append(agent.executableName + ".json")
         let mission = try configuration.mission(repository: repo, agent: agent)
@@ -65,6 +95,7 @@ public final class Runner {
         try? FileManager.default.removeItem(at: stop)
         Cancellation.stopFile = stop
         defer { Cancellation.stopFile = nil; try? FileManager.default.removeItem(at: stop) }
+        configuration = try resolve(configuration, repository: repo)
         try harness.detect(in: repo.root)
         let sessionID = UUID().uuidString.lowercased()
         var records: [Record] = []
@@ -74,11 +105,11 @@ public final class Runner {
             if Cancellation.shouldStop || deadline.map({ Date() >= $0 }) == true { break }
             onProgress("Iteration \(index + 1) of \(configuration.maxIterations)")
             let budget = min(configuration.timeoutSeconds, deadline?.timeIntervalSinceNow ?? .infinity)
-            let record = try iteration(repo: repo, config: configuration, harness: harness, store: store, sessionID: sessionID, mission: mission, deadline: ProcessInfo.processInfo.systemUptime + budget, force: force, skipChecks: skipChecks, onProgress: onProgress)
+            let record = try iteration(repo: repo, config: configuration, harness: harness, store: store, sessionID: sessionID, mission: mission, deadline: ProcessInfo.processInfo.systemUptime + budget, force: force, branchWasExplicit: branchWasExplicit, skipChecks: skipChecks, onProgress: onProgress)
             records.append(record)
             onIteration(record)
-            failures = ["committed", "no_candidate"].contains(record.outcome) ? 0 : failures + 1
-            empty = record.outcome == "no_candidate" ? empty + 1 : 0
+            failures = record.succeeded ? 0 : failures + 1
+            empty = record.succeeded && record.paths.isEmpty ? empty + 1 : 0
             if record.terminal || failures >= configuration.failureLimit || empty >= configuration.saturationLimit || ["cancelled", "timed_out"].contains(record.outcome) { break }
         }
         return records
@@ -99,12 +130,14 @@ public final class Runner {
         try? FileManager.default.removeItem(at: stop)
         Cancellation.stopFile = stop
         defer { Cancellation.stopFile = nil; try? FileManager.default.removeItem(at: stop) }
+        let branchWasExplicit = config.branch != nil
+        config = try resolve(config, repository: repo)
         try harness.detect(in: repo.root)
-        return try iteration(repo: repo, config: config, harness: harness, store: store, sessionID: UUID().uuidString.lowercased(), mission: mission, deadline: ProcessInfo.processInfo.systemUptime + config.timeoutSeconds, force: force, skipChecks: skipChecks, onProgress: onProgress)
+        return try iteration(repo: repo, config: config, harness: harness, store: store, sessionID: UUID().uuidString.lowercased(), mission: mission, deadline: ProcessInfo.processInfo.systemUptime + config.timeoutSeconds, force: force, branchWasExplicit: branchWasExplicit, skipChecks: skipChecks, onProgress: onProgress)
     }
 
     private func iteration(repo: Repository, config: Configuration, harness: any HarnessAdapter,
-                           store: StateStore, sessionID: String, mission: String, deadline: TimeInterval, force: Bool, skipChecks: Bool, onProgress: (String) -> Void) throws -> Record {
+                           store: StateStore, sessionID: String, mission: String, deadline: TimeInterval, force: Bool, branchWasExplicit: Bool, skipChecks: Bool, onProgress: (String) -> Void) throws -> Record {
         let history = try store.latest
         if let previous = history, previous.outcome == "running" {
             var recovered = previous
@@ -118,31 +151,43 @@ public final class Runner {
             try store.save(recovered)
         }
         let base = try repo.git(["rev-parse", "--verify", "--end-of-options", (config.base ?? "HEAD") + "^{commit}"])
-        let branch = targetBranch(configuration: config, repository: repo)
+        let branch = try targetBranch(configuration: config, repository: repo)
         _ = try repo.git(["check-ref-format", "--branch", branch])
         let recent = try store.recent(branch: branch)
         let target = "refs/heads/" + branch
-        guard try repo.git(["rev-parse", "--symbolic-full-name", "HEAD"]) != target else {
-            throw AgentError.message("Run from your development branch, not the agent target branch")
-        }
         let originalTarget = repo.ref(target)
-        if let originalTarget, !force {
+        var destination = try repo.checkout(for: target)
+        // Application-default agent branches retain ownership protection. Explicit
+        // branch selection authorizes advancing an existing user branch.
+        let requireOwnership = !branchWasExplicit && agent.defaultBranch != nil && destination == nil && config.mode != .local
+        if let originalTarget, !force, requireOwnership {
             guard try store.ownedBranches()[branch] == originalTarget else {
                 throw AgentError.message("Target branch is not owned by this agent or was changed externally. Choose a new --branch or use --force to continue from the existing branch tip.")
             }
         }
         let baseline = originalTarget ?? base
-        if let originalTarget, !force, !repo.isAncestor(base, originalTarget) {
+        if let originalTarget, !force, requireOwnership, !repo.isAncestor(base, originalTarget) {
             throw AgentError.message("Agent branch diverged from the configured base. Choose a new --branch or use --force to continue from its tip without rewriting history.")
         }
-        try repo.requireUncheckedOut(target)
         if force, let originalTarget {
             try store.own(branch: branch, commit: originalTarget)
             onProgress("Using existing branch \(branch) at \(originalTarget.prefix(12))")
         }
+        if config.mode == .local, destination == nil {
+            let path = store.directory.appendingPathComponent("checkout-" + UUID().uuidString.lowercased())
+            if originalTarget == nil { try repo.git(["worktree", "add", "-b", branch, path.path, baseline]) }
+            else { try repo.git(["worktree", "add", path.path, branch]) }
+            destination = path
+        }
         let id = UUID().uuidString.lowercased()
         let worktree = store.directory.appendingPathComponent("worktree-" + id)
         var record = Record(id: id, sessionID: sessionID, harness: harness.name, repository: repo.root.path, branch: branch, started: Date(), outcome: "running", baseline: baseline)
+        record.mode = config.mode
+        record.checkout = destination?.path
+        let snapshotIndex = store.directory.appendingPathComponent("snapshot-" + id)
+        let initialTree = try config.mode == .local
+            ? snapshot(repository: repo, at: destination!, baseline: baseline, index: snapshotIndex)
+            : repo.git(["rev-parse", baseline + "^{tree}"])
         try store.save(record)
         var phaseStarted = ProcessInfo.processInfo.systemUptime
         func finishPhase() {
@@ -178,6 +223,7 @@ public final class Runner {
         func addWorktree(_ directory: URL) throws {
             try repo.git(["worktree", "add", "--detach", directory.path, baseline])
             worktrees.append(directory)
+            if config.mode == .local { try repo.git(["read-tree", "--reset", "-u", initialTree], at: directory) }
         }
         func stage(at directory: URL) throws {
             // Git add reports errors for explicit ignored exclusions on some versions.
@@ -227,7 +273,7 @@ public final class Runner {
             }
             try assertGit(at: worktree)
             try stage(at: worktree)
-            guard try repo.git(["diff", "--cached", "--name-only"], at: worktree).isEmpty else {
+            guard try repo.git(["write-tree"], at: worktree) == initialTree else {
                 throw AgentError.message("Baseline checks modified repository files")
             }
             try checkBudget()
@@ -246,13 +292,13 @@ public final class Runner {
             guard response.status == 0 else { record.outcome = "harness_failed"; throw AgentError.message("Harness exited \(response.status): \(response.output.suffix(2000))") }
             try assertGit(at: worktree)
             try stage(at: worktree)
-            record.paths = try repo.git(["diff", "--cached", "--no-renames", "--name-only", "-z"], at: worktree)
+            record.paths = try repo.git(["diff", "--cached", "--no-renames", "--name-only", "-z", initialTree, "--"], at: worktree)
                 .split(separator: "\0").map(String.init)
             if record.paths.isEmpty { record.outcome = "no_candidate" }
             else {
-                try validate(paths: record.paths, repository: repo, worktree: worktree, limit: config.maxChangedFiles, protectedPaths: config.protectedPaths)
+                try validate(paths: record.paths, repository: repo, worktree: worktree, baseline: initialTree, limit: config.maxChangedFiles, protectedPaths: config.protectedPaths)
                 let tree = try repo.git(["write-tree"], at: worktree)
-                _ = try repo.git(["diff", "--cached", "--check"], at: worktree)
+                _ = try repo.git(["diff", "--cached", "--check", initialTree, "--"], at: worktree)
                 try checkBudget()
                 if verification.isEmpty { onProgress("Verification skipped (empty command list)") }
                 else { try beginPhase("Verification") }
@@ -271,26 +317,80 @@ public final class Runner {
                 }
                 try checkBudget()
                 try beginPhase("Publication")
-                try repo.requireUncheckedOut(target)
+                guard repo.ref(target) == (originalTarget ?? (config.mode == .local ? baseline : nil)) else {
+                    throw AgentError.message("Target branch changed during the run")
+                }
                 let summary = response.output.split(separator: "\n").first.map { String($0.prefix(100)) } ?? "Improve repository"
-                let commit = try repo.git(["commit-tree", tree, "-p", baseline, "-m", agent.executableName + ": " + summary], at: worktree, environment: try config.commitEnvironment())
-                // Persist the candidate before publication so an interrupted record is auditable.
+                if config.mode == .local {
+                    guard let destination,
+                          try repo.git(["symbolic-ref", "--quiet", "HEAD"], at: destination) == target,
+                          try snapshot(repository: repo, at: destination, baseline: baseline, index: snapshotIndex) == initialTree else {
+                        throw AgentError.message("Destination checkout changed during the run; proposed changes were not applied")
+                    }
+                    let patch = store.directory.appendingPathComponent("patch-" + id)
+                    defer { try? FileManager.default.removeItem(at: patch) }
+                    try repo.git(["diff", "--binary", "--no-ext-diff", "--no-textconv", "--output=" + patch.path, initialTree, tree, "--"])
+                    try repo.git(["apply", "--check", patch.path], at: destination)
+                    try repo.git(["apply", patch.path], at: destination)
+                    record.outcome = "changed"
+                } else {
+                    let commit = try repo.git(["commit-tree", tree, "-p", baseline, "-m", agent.executableName + ": " + summary], at: worktree, environment: try config.commitEnvironment())
+                    record.commit = commit
+                    try store.save(record)
+                    try checkBudget()
+                    let currentCheckout = try repo.checkout(for: target)
+                    if let destination = currentCheckout {
+                        guard try repo.git(["symbolic-ref", "--quiet", "HEAD"], at: destination) == target else {
+                            throw AgentError.message("Destination checkout changed branches during the run")
+                        }
+                        try repo.git(["merge", "--ff-only", "--no-edit", commit], at: destination)
+                        guard repo.ref(target) == commit else { throw AgentError.message("Target branch changed during publication") }
+                        record.checkout = destination.path
+                    } else {
+                        try repo.git(["update-ref", "--no-deref", target, commit, originalTarget ?? String(repeating: "0", count: baseline.count)])
+                    }
+                    record.outcome = "committed"
+                    try store.own(branch: branch, commit: commit)
+                }
+            }
+            // A retry can finish a failed push or PR without manufacturing a new commit.
+            var remoteChanges = record.outcome == "committed"
+            if record.outcome == "no_candidate", let commit = repo.ref(target) {
+                if config.mode == .push { remoteChanges = true }
+                if config.mode == .pr {
+                    // Compare trees without rendering a potentially large diff or invoking diff drivers.
+                    remoteChanges = try repo.git(["rev-parse", base + "^{tree}"]) != repo.git(["rev-parse", commit + "^{tree}"])
+                }
+            }
+            if [.push, .pr].contains(config.mode), let commit = repo.ref(target), remoteChanges {
                 record.commit = commit
+                record.outcome = "committed"
                 try store.save(record)
                 try checkBudget()
-                try repo.git(["update-ref", "--no-deref", target, commit, originalTarget ?? String(repeating: "0", count: baseline.count)])
-                record.outcome = "committed"
-                try store.own(branch: branch, commit: commit)
-                if config.push {
-                    try repo.git(["push", "--", "origin", target + ":" + target])
+                let pushed = try commands.run("/usr/bin/env", ["git", "-c", "core.hooksPath=/dev/null", "push", "--", "origin", target + ":" + target],
+                                              cwd: repo.root, timeout: remaining(), environment: ["GIT_TERMINAL_PROMPT": "0"])
+                try checkBudget()
+                guard pushed.status == 0 else { throw AgentError.message("Push failed: \(pushed.output)") }
+                record.outcome = "pushed"
+                try store.save(record)
+                if config.mode == .pr {
+                    let body = store.directory.appendingPathComponent("pr-" + id + ".md")
+                    defer { try? FileManager.default.removeItem(at: body) }
+                    let summary = record.task?.split(separator: "\n").first.map(String.init) ?? "Improve repository"
+                    try Data("\(summary)\n\nAutomated change by \(agent.name).\n\nVerification: \(record.checks.count) checks passed.\n".utf8).write(to: body, options: .atomic)
+                    record.pullRequest = try pullRequests.publish(repository: repo, branch: branch, base: config.base!,
+                        title: agent.name + ": " + String(summary.prefix(100)), bodyFile: body, timeout: remaining())
+                    try checkBudget()
+                    record.outcome = "pr_opened"
                 }
+
             }
         } catch {
             if record.outcome == "running" {
                 let reason = String(describing: error)
                 record.outcome = ["cancelled", "timed_out"].contains(reason) ? reason : "rejected"
             }
-            if record.outcome == "committed" { record.terminal = true }
+            if ["committed", "pushed", "pr_opened", "changed"].contains(record.outcome) { record.terminal = true }
             record.detail = String(describing: error)
         }
         // Cleanup must still run if persisting its phase fails.
@@ -315,12 +415,12 @@ public final class Runner {
         return record
     }
 
-    private func validate(paths: [String], repository: Repository, worktree: URL, limit: Int, protectedPaths: [String]) throws {
+    private func validate(paths: [String], repository: Repository, worktree: URL, baseline: String, limit: Int, protectedPaths: [String]) throws {
         guard paths.count <= limit else { throw AgentError.message("Change exceeds maxChangedFiles") }
         for path in paths {
             try ChangePolicy.validate(path: path, protectedPaths: protectedPaths)
         }
-        let modes = try repository.git(["diff", "--cached", "--no-renames", "--raw"], at: worktree)
+        let modes = try repository.git(["diff", "--cached", "--no-renames", "--raw", baseline, "--"], at: worktree)
         for entry in modes.split(separator: "\n") {
             let fields = entry.split(separator: " ")
             guard fields.count >= 2,
@@ -329,9 +429,9 @@ public final class Runner {
                 throw AgentError.message("Symlink or submodule changes require human review")
             }
         }
-        let diff = try repository.git(["diff", "--cached", "--numstat"], at: worktree)
+        let diff = try repository.git(["diff", "--cached", "--numstat", baseline, "--"], at: worktree)
         guard !diff.split(separator: "\n").contains(where: { $0.hasPrefix("-\t-\t") }) else { throw AgentError.message("Binary changes require human review") }
-        let patch = try repository.git(["diff", "--cached", "--no-ext-diff", "--no-textconv"], at: worktree)
+        let patch = try repository.git(["diff", "--cached", "--no-ext-diff", "--no-textconv", baseline, "--"], at: worktree)
         guard patch.utf8.count <= 100_000,
               !patch.contains("PRIVATE KEY-----"), !patch.contains("AKIA"), !patch.contains("ghp_"), !patch.contains("sk-proj-") else {
             throw AgentError.message("Diff exceeds safety limits or includes symlinks, submodules, or possible secrets")

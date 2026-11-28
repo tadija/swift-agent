@@ -35,7 +35,8 @@ final class PublicAPITests: XCTestCase {
         _ = try git(["add", "."])
         _ = try git(["commit", "-m", "Initial"])
         let mission = "Improve one documentation example."
-        let agent = AgentDefinition(name: "Documentation Agent", executableName: "doc-agent", mission: mission)
+        let agent = AgentDefinition(name: "Documentation Agent", executableName: "doc-agent", mission: mission,
+                                    defaultMode: .commit, defaultBranch: "doc-agent/project")
         var config = Configuration(agent: agent)
         config.verification = ["test -s README.md"]
         let runner = Runner(agent: agent)

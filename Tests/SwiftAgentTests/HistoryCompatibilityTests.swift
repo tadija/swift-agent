@@ -34,7 +34,7 @@ final class HistoryCompatibilityTests: RepositoryTestCase {
 
     func testCurrentMetadataAndHistoryPayloadSurviveRoundTrip() throws {
         var object = legacyRecord()
-        object.merge(["sessionID": "session", "harness": "codex", "terminal": true,
+        object.merge(["mode": "pr", "checkout": "/tmp/checkout", "pullRequest": "https://github.com/fixture/repo/pull/1", "sessionID": "session", "harness": "codex", "terminal": true,
                       "phaseSeconds": ["Harness": 1.25], "finished": 2, "phase": "Cleanup",
                       "baseline": "base", "commit": "tip", "task": "Improve fixture",
                       "paths": ["value.txt"], "detail": "Recorded detail",
@@ -48,7 +48,7 @@ final class HistoryCompatibilityTests: RepositoryTestCase {
     }
 
     func testMalformedMetadataAndMissingRequiredFieldsStillFail() throws {
-        for key in ["sessionID", "harness", "terminal", "phaseSeconds"] {
+        for key in ["mode", "checkout", "pullRequest", "sessionID", "harness", "terminal", "phaseSeconds"] {
             var object = legacyRecord()
             object[key] = ["invalid"]
             XCTAssertThrowsError(try decode(object), key)

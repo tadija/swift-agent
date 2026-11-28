@@ -2,10 +2,44 @@ import XCTest
 @testable import SwiftAgent
 
 final class ConfigurationTests: XCTestCase {
+    func testLayeredDeliveryConfigurationAndApplicationDefaults() throws {
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
+        let commands = CommandRunner()
+        for args in [["init", "-b", "main"], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "Initial"]] {
+            XCTAssertEqual(try commands.run("/usr/bin/env", ["git"] + args, cwd: fixture).status, 0)
+        }
+        let agent = AgentDefinition(name: "Scout", executableName: "scout", defaultMode: .commit, defaultBranch: "bsa")
+        let repository = try Repository(at: fixture)
+        let defaults = try Configuration.load(repository: repository, agent: agent)
+        XCTAssertEqual(defaults.mode, .commit)
+        XCTAssertNil(defaults.branch)
+        XCTAssertEqual(defaults.effective(agent: agent).branch, "bsa")
+        let path = fixture.appendingPathComponent("scout.json")
+        for (json, mode) in [("{\"mode\":\"local\",\"branch\":\"develop\"}", DeliveryMode.local),
+                             ("{\"mode\":\"pr\",\"push\":true,\"branch\":\"develop\"}", .pr),
+                             ("{\"push\":true,\"branch\":\"develop\"}", .push)] {
+            try Data(json.utf8).write(to: path)
+            let configuration = try Configuration.load(repository: repository, agent: agent)
+            XCTAssertEqual(configuration.deliveryMode, mode)
+            XCTAssertEqual(configuration.branch, "develop")
+            XCTAssertEqual(configuration.effective(agent: agent).branch, "develop")
+        }
+        for json in ["{\"mode\":\"local\"}", "{\"mode\":\"pr\"}"] {
+            try Data(json.utf8).write(to: path)
+            XCTAssertNil(try Configuration.load(repository: repository, agent: agent).effective(agent: agent).branch)
+        }
+        for json in ["{\"mode\":\"branch\"}", "{\"mode\":42}", "{\"branch\":\"\"}"] {
+            try Data(json.utf8).write(to: path)
+            XCTAssertThrowsError(try Configuration.load(repository: repository, agent: agent))
+        }
+    }
+
     func testDefaultEncodingIncludesAutomaticSettingsAsNull() throws {
         let data = try JSONEncoder().encode(Configuration(agent: .testAgent))
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        XCTAssertEqual(object.count, 20)
+        XCTAssertEqual(object.count, 21)
         for key in ["prompt", "ollamaModel", "harness", "customCommand", "branch", "base", "baseline", "verification"] {
             XCTAssertTrue(object[key] is NSNull, "Expected null default for \(key)")
         }

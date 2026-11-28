@@ -90,13 +90,14 @@ promised (no file/directory fsync transaction).
 ## Installation and trust limits
 
 Supported: source-installed or manually copied standalone executables in
-user-controlled writable directories (the installer defaults to `~/.local/bin`).
+user-controlled writable directories, such as `~/.local/bin`.
 Symlinks stay intact; the resolved executable is updated. Known Homebrew, MacPorts,
 Nix, Snap and system executable locations are refused, as are `.build` paths.
 Use their manager or rebuild/install command instead. Package-manager detection
 is conservative and path-based, not an exhaustive package database query; do not
 use source updates for managed installations in custom prefixes. Initial
-installation remains `Scripts/install.sh`, not `update`.
+installation requires building and copying the executable; `update` needs an
+existing installation.
 
 Only configure explicitly trusted sources. Git operations and SwiftPM builds can
 use the network, resolve dependencies and execute repository/plugin/build code.

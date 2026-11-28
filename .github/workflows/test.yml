@@ -10,32 +10,35 @@ jobs:
         include:
           - os: macos-latest
           - os: ubuntu-latest
-            container: swift:6.4
+            container: swift:6.4-noble
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
     steps:
       - uses: actions/checkout@v4
+      - name: Set up Swift on macOS
+        if: runner.os == 'macOS'
+        run: |
+          curl --fail --location --retry 3 \
+            https://download.swift.org/swift-6.4.3-release/xcode/swift-6.4.3-RELEASE/swift-6.4.3-RELEASE-osx.pkg \
+            --output "$RUNNER_TEMP/swift.pkg"
+          sudo installer -pkg "$RUNNER_TEMP/swift.pkg" -target /
+          echo '/Library/Developer/Toolchains/swift-6.4.3-RELEASE.xctoolchain/usr/bin' >> "$GITHUB_PATH"
       - run: swift --version
       - name: Complete test suite
         run: SWIFT_AGENT_INTEGRATION_TESTS=1 swift test --parallel --num-workers 4
       - run: sh Tests/Integration/build-tool-smoke.sh
+      - run: sh Tests/Integration/build-stamp-smoke.sh
+      - run: sh Tests/Integration/scaffolding-smoke.sh
       - run: sh Tests/Integration/package-consumer-smoke.sh
       - run: sh Tests/Integration/source-update-smoke.sh
-      - name: Declare artifact build identity
+      - name: Build and install CLI
         run: |
-          swift -e '
-          import Foundation
-          let input = URL(fileURLWithPath: "Sources/swift-agent/agent.json")
-          var product = try JSONSerialization.jsonObject(with: Data(contentsOf: input)) as! [String: Any]
-          let revision = ProcessInfo.processInfo.environment["GITHUB_SHA"]!
-          product["build"] = String(revision.prefix(7))
-          var data = try JSONSerialization.data(withJSONObject: product, options: [.prettyPrinted, .sortedKeys])
-          data.append(0x0A)
-          try data.write(to: input, options: .atomic)
-          '
-      - run: ./Scripts/install.sh /tmp/swift-agent-bin
+          swift build -c release --product swift-agent
+          mkdir -p /tmp/swift-agent-bin
+          cp .build/release/swift-agent /tmp/swift-agent-bin/
       - run: sh Tests/Integration/generic-cli-smoke.sh /tmp/swift-agent-bin/swift-agent
       - run: sh Tests/Integration/cli-commands-smoke.sh /tmp/swift-agent-bin/swift-agent
+      - run: sh Tests/Integration/delivery-smoke.sh /tmp/swift-agent-bin/swift-agent
       - name: Package tested CLI
         run: |
           mkdir -p dist/swift-agent
