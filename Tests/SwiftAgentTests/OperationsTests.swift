@@ -3,6 +3,24 @@ import XCTest
 
 
 final class OperationsTests: XCTestCase {
+    func testRepositoryLockRefusesSymlinksAndReleasesForReuse() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let target = root.appendingPathComponent("target")
+        let link = root.appendingPathComponent("lock")
+        try Data("preserve".utf8).write(to: target)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        XCTAssertThrowsError(try RepositoryLock(at: link))
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "preserve")
+        try FileManager.default.removeItem(at: link)
+        let first = try RepositoryLock(at: link)
+        XCTAssertThrowsError(try RepositoryLock(at: link))
+        first.release()
+        let second = try RepositoryLock(at: link)
+        second.release()
+    }
+
     func testDurationValidation() throws {
         XCTAssertEqual(try ExecutionWindow.duration("4h"), 14400)
         for value in ["0h", "-1s", "nanm", "8d", "200h", "4"] {

@@ -2,9 +2,10 @@ import XCTest
 @testable import SwiftAgent
 
 final class DeliveryTests: RepositoryTestCase {
-    private func config(_ mode: DeliveryMode, branch: String? = nil) -> Configuration {
+    private func config(_ mode: DeliveryMode, action: GitAction = .commit, branch: String? = nil) -> Configuration {
         var configuration = Configuration(agent: .testAgent)
         configuration.mode = mode
+        configuration.gitAction = action
         configuration.branch = branch
         configuration.verification = ["test -s value.txt"]
         return configuration
@@ -28,8 +29,9 @@ final class DeliveryTests: RepositoryTestCase {
         XCTAssertEqual(Configuration().mode, .local)
         XCTAssertNil(Configuration().branch)
         let agent = AgentDefinition(name: "Boy Scout Agent", executableName: "bsa", mission: "Improve the fixture",
-                                    defaultMode: .commit, defaultBranch: "bsa")
-        XCTAssertEqual(Configuration(agent: agent).mode, .commit)
+                                    defaultMode: .git, defaultBranch: "bsa")
+        XCTAssertEqual(Configuration(agent: agent).mode, .git)
+        XCTAssertEqual(Configuration(agent: agent).gitAction, .commit)
         var configuration = Configuration(agent: agent)
         configuration.verification = ["test -s value.txt"]
         let record = try Runner(agent: agent).run(at: checkout, configuration: configuration, harness: edit(), dataDirectory: data)
@@ -99,7 +101,7 @@ final class DeliveryTests: RepositoryTestCase {
         try write("other.txt", "unstaged\n")
         let staged = try git(["diff", "--cached"])
         let unstaged = try git(["diff"])
-        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config(.commit, branch: "main"),
+        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config(.git, action: .commit, branch: "main"),
             harness: edit(), dataDirectory: data)
         XCTAssertEqual(record.outcome, "committed", record.detail ?? "")
         XCTAssertEqual(try git(["rev-parse", "HEAD"]), record.commit)
@@ -112,7 +114,7 @@ final class DeliveryTests: RepositoryTestCase {
     func testCommitRefusesOverlappingUserEdits() throws {
         try write("value.txt", "user work\n")
         let head = try git(["rev-parse", "HEAD"])
-        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config(.commit, branch: "main"),
+        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config(.git, action: .commit, branch: "main"),
             harness: edit(), dataDirectory: data)
         XCTAssertEqual(record.outcome, "rejected", record.detail ?? "")
         XCTAssertEqual(try git(["rev-parse", "HEAD"]), head)
@@ -121,7 +123,7 @@ final class DeliveryTests: RepositoryTestCase {
 
     func testExplicitExistingBranchNeedsNoForce() throws {
         try git(["branch", "develop"])
-        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config(.commit, branch: "develop"),
+        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config(.git, action: .commit, branch: "develop"),
             harness: edit(), dataDirectory: data)
         XCTAssertEqual(record.outcome, "committed", record.detail ?? "")
         XCTAssertEqual(record.branch, "develop")
@@ -133,7 +135,7 @@ final class DeliveryTests: RepositoryTestCase {
         let remote = try remote()
         let runner = Runner(agent: .testAgent)
         runner.pullRequests.command = { _, _, _ in XCTFail("Push mode must not invoke gh"); return self.success() }
-        let record = try runner.run(at: checkout, configuration: config(.push, branch: "main"), harness: edit(), dataDirectory: data)
+        let record = try runner.run(at: checkout, configuration: config(.git, action: .push, branch: "main"), harness: edit(), dataDirectory: data)
         XCTAssertEqual(record.outcome, "pushed", record.detail ?? "")
         XCTAssertEqual(try git(["--git-dir=" + remote.path, "rev-parse", "main"]), record.commit)
     }
@@ -157,7 +159,7 @@ final class DeliveryTests: RepositoryTestCase {
             created += 1
             return CommandResult(status: 0, output: "https://github.com/fixture/repo/pull/1\n", timedOut: false)
         }
-        var configuration = config(.pr)
+        var configuration = config(.git, action: .pr)
         configuration.maxIterations = 2
         var iteration = 0
         let records = try runner.runSession(at: checkout, configuration: configuration, harness: FakeHarness { cwd in
@@ -175,7 +177,7 @@ final class DeliveryTests: RepositoryTestCase {
 
     func testPushFailureKeepsLocalCommitForRetry() throws {
         let runner = Runner(agent: .testAgent)
-        let configuration = config(.push, branch: "develop")
+        let configuration = config(.git, action: .push, branch: "develop")
         let first = try runner.run(at: checkout, configuration: configuration, harness: edit(), dataDirectory: data)
         XCTAssertEqual(first.outcome, "committed")
         XCTAssertTrue(first.terminal)
@@ -196,7 +198,7 @@ final class DeliveryTests: RepositoryTestCase {
             return CommandResult(status: fail ? 1 : 0,
                 output: fail ? "Temporary PR failure" : "https://github.com/fixture/repo/pull/1", timedOut: false)
         }
-        let configuration = config(.pr, branch: "topic")
+        let configuration = config(.git, action: .pr, branch: "topic")
         let first = try runner.run(at: checkout, configuration: configuration, harness: edit(), dataDirectory: data)
         XCTAssertEqual(first.outcome, "pushed")
         XCTAssertTrue(first.terminal)
@@ -220,7 +222,7 @@ final class DeliveryTests: RepositoryTestCase {
         runner.pullRequests.command = { args, _, _ in
             CommandResult(status: 0, output: args.prefix(2) == ["pr", "list"] ? "[]" : "https://github.com/fixture/repo/pull/1", timedOut: false)
         }
-        let record = try runner.run(at: checkout, configuration: config(.pr, branch: "topic"),
+        let record = try runner.run(at: checkout, configuration: config(.git, action: .pr, branch: "topic"),
             harness: FakeHarness { _ in self.success() }, dataDirectory: data)
         XCTAssertEqual(record.outcome, "pr_opened", record.detail ?? "")
         XCTAssertEqual(record.commit, commit)
@@ -230,7 +232,7 @@ final class DeliveryTests: RepositoryTestCase {
     func testPRRequiresAuthenticationBeforeRunningHarness() throws {
         let runner = Runner(agent: .testAgent)
         runner.pullRequests.command = { _, _, _ in CommandResult(status: 1, output: "Not authenticated", timedOut: false) }
-        XCTAssertThrowsError(try runner.run(at: checkout, configuration: config(.pr), harness: FakeHarness { _ in
+        XCTAssertThrowsError(try runner.run(at: checkout, configuration: config(.git, action: .pr), harness: FakeHarness { _ in
             XCTFail("An unauthenticated PR must not run the harness")
             return self.success()
         }, dataDirectory: data))
@@ -238,7 +240,7 @@ final class DeliveryTests: RepositoryTestCase {
     }
 
     func testPRHeadCannotEqualBase() throws {
-        XCTAssertThrowsError(try Runner(agent: .testAgent).run(at: checkout, configuration: config(.pr, branch: "main"),
+        XCTAssertThrowsError(try Runner(agent: .testAgent).run(at: checkout, configuration: config(.git, action: .pr, branch: "main"),
             harness: edit(), dataDirectory: data))
         XCTAssertEqual(try git(["rev-list", "--all", "--count"]), "1")
     }
@@ -247,13 +249,14 @@ final class DeliveryTests: RepositoryTestCase {
         _ = try remote()
         try git(["branch", "bsa"])
         let agent = AgentDefinition(name: "Scout", executableName: "bsa", mission: "Improve fixture",
-                                    defaultMode: .commit, defaultBranch: "bsa")
+                                    defaultMode: .git, defaultBranch: "bsa")
         let runner = Runner(agent: agent)
         runner.pullRequests.command = { args, _, _ in
             CommandResult(status: 0, output: args.prefix(2) == ["pr", "list"] ? "[]" : "https://github.com/fixture/repo/pull/1", timedOut: false)
         }
         var configuration = Configuration(agent: agent)
-        configuration.mode = .pr
+        configuration.mode = .git
+        configuration.gitAction = .pr
         configuration.verification = ["test -s value.txt"]
         let record = try runner.run(at: checkout, configuration: configuration, harness: edit(), dataDirectory: data)
         XCTAssertEqual(record.outcome, "pr_opened", record.detail ?? "")
@@ -263,7 +266,7 @@ final class DeliveryTests: RepositoryTestCase {
 
     func testRemoteDeliveryStillStopsAfterConsecutiveEmptyAttempts() throws {
         _ = try remote()
-        var configuration = config(.push, branch: "topic")
+        var configuration = config(.git, action: .push, branch: "topic")
         configuration.maxIterations = 10
         let records = try Runner(agent: .testAgent).runSession(at: checkout, configuration: configuration,
             harness: edit(), dataDirectory: data)

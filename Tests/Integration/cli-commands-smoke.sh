@@ -45,6 +45,10 @@ cd "$fixture/project"
 cp swift-agent.json "$fixture/defaults.json"
 if "$agent" init > "$fixture/existing-init" 2>&1; then exit 1; fi
 cmp swift-agent.json "$fixture/defaults.json"
+# Scaffold errors use stderr, including when the requested destination is invalid.
+if "$agent" init ../bad > "$fixture/init-out" 2> "$fixture/init-error"; then exit 1; fi
+[ ! -s "$fixture/init-out" ]
+grep -q 'swift-agent init:' "$fixture/init-error"
 if "$agent" init ../invalid > "$fixture/invalid-init" 2>&1; then exit 1; fi
 for command in init update run config status history stop doctor harnesses schedule; do
   "$agent" "$command" --help > "$fixture/command-help"
@@ -66,10 +70,21 @@ printf 'before\n' > value.txt
 printf '{"verification":["test -s value.txt"],"instructions":"CONFIG_INSTRUCTIONS_MUST_BE_OVERRIDDEN"}\n' > swift-agent.json
 git add .
 git commit -qm Initial
+# Doctor must reject a missing mission before attempting harness discovery.
+if "$agent" doctor > "$fixture/doctor-out" 2> "$fixture/doctor-error"; then exit 1; fi
+[ ! -s "$fixture/doctor-out" ]
+grep -q 'A mission is required' "$fixture/doctor-error"
+# Relative and empty XDG bases both use the normal user configuration location.
+XDG_CONFIG_HOME= "$agent" config > "$fixture/default-config"
+mkdir -p relative-config/swift-agent
+printf '%s\n' '{"misspelledSetting":true}' > relative-config/swift-agent/config.json
+XDG_CONFIG_HOME=relative-config "$agent" config > "$fixture/relative-config"
+cmp "$fixture/default-config" "$fixture/relative-config"
+rm -rf relative-config
 # The generic executable requires an explicit mission. Global paths still resolve at repo root.
 printf 'FIXTURE_MISSION: improve one fixture.\n' > "$fixture/default-mission.md"
 mkdir -p "$XDG_CONFIG_HOME/swift-agent"
-printf '%s\n' '{"prompt":"../default-mission.md","mode":"commit","branch":"swift-agent/project"}' > "$XDG_CONFIG_HOME/swift-agent/config.json"
+printf '%s\n' '{"prompt":"../default-mission.md","mode":"git","gitAction":"commit","branch":"swift-agent/project"}' > "$XDG_CONFIG_HOME/swift-agent/config.json"
 "$agent" config > "$fixture/config-instructions"
 grep -q 'CONFIG_INSTRUCTIONS_MUST_BE_OVERRIDDEN' "$fixture/config-instructions"
 "$agent" config --prompt > "$fixture/prompt-preview"
@@ -145,7 +160,7 @@ printf '%s\n' '{"prompt":null}' > swift-agent.json
 if "$agent" config --prompt > "$fixture/default-prompt" 2>&1; then exit 1; fi
 grep -q 'A mission is required' "$fixture/default-prompt"
 rm repo-mission.md
-printf '%s\n' '{"prompt":"../default-mission.md","mode":"commit","branch":"swift-agent/project"}' > "$XDG_CONFIG_HOME/swift-agent/config.json"
+printf '%s\n' '{"prompt":"../default-mission.md","mode":"git","gitAction":"commit","branch":"swift-agent/project"}' > "$XDG_CONFIG_HOME/swift-agent/config.json"
 cp "$fixture/prompt-config-backup" swift-agent.json
 for harness in claude pi opencode gemini custom; do
   cat > "$fixture/bin/$harness" <<'HARNESS'
@@ -219,6 +234,8 @@ grep -q 'Verification skipped' "$fixture/skipped-progress"
 grep -q 'committed on swift-agent/skipped' "$fixture/skipped"
 "$agent" doctor > "$fixture/skipped-doctor"
 grep -q 'Baseline: skipped. Verification: skipped' "$fixture/skipped-doctor"
+grep -q 'Workspace (Git) and mission OK' "$fixture/skipped-doctor"
+grep -q 'Completed 1 iteration(s): 1 change(s), 0 failure(s).' "$fixture/skipped"
 # The CLI flag overrides both phases without changing configuration.
 printf '%s\n' '{"baseline":["false"],"verification":["false"]}' > swift-agent.json
 cp swift-agent.json "$fixture/skip-config"
@@ -232,8 +249,14 @@ printf '%s\n' '{}' > swift-agent.json
 grep -q 'committed on swift-agent/no-verification' "$fixture/no-verification"
 if "$agent" run --branch swift-agent/needs-verification > "$fixture/needs-verification" 2>&1; then exit 1; fi
 grep -q 'No meaningful verification detected' "$fixture/needs-verification"
+if "$agent" doctor > "$fixture/doctor-no-checks" 2>&1; then exit 1; fi
+grep -q 'No verification configured' "$fixture/doctor-no-checks"
+# A window expiring during setup is a normal stop, not a cancellation (exit 130).
+"$agent" run --duration 0.000000001s > "$fixture/expired-window"
+grep -q 'Execution window ended before an iteration started.' "$fixture/expired-window"
+
 # Every value option rejects a missing value, and boolean switches take no value.
-for option in --mode --prompt --ollama-model --ollama-host --instructions --identity --branch --base --count --harness --duration --until --unknown; do
+for option in --layout --git-action --mode --prompt --ollama-model --ollama-host --instructions --identity --branch --base --count --harness --duration --until --unknown; do
   if "$agent" run "$option" > "$fixture/incomplete" 2>&1; then exit 1; fi
   grep -q 'Unknown or incomplete option' "$fixture/incomplete"
 done
@@ -248,7 +271,7 @@ grep -q 'only one execution window' "$fixture/two-windows"
 if "$agent" run --until 23:59 --duration 1m > "$fixture/two-windows" 2>&1; then exit 1; fi
 grep -q 'only one execution window' "$fixture/two-windows"
 # CLI count, branch, base, identity, and harness override configured values without persisting.
-printf '%s\n' '{"mode":"push","prompt":"../default-mission.md","maxIterations":5,"branch":"swift-agent/global","base":"missing-global-ref","commitIdentity":"Global Fixture <global@example.invalid>","harness":"pi","instructions":"GLOBAL_GUIDANCE","baseline":["false"],"verification":["false"]}' > "$XDG_CONFIG_HOME/swift-agent/config.json"
+printf '%s\n' '{"mode":"git","gitAction":"push","prompt":"../default-mission.md","maxIterations":5,"branch":"swift-agent/global","base":"missing-global-ref","commitIdentity":"Global Fixture <global@example.invalid>","harness":"pi","instructions":"GLOBAL_GUIDANCE","baseline":["false"],"verification":["false"]}' > "$XDG_CONFIG_HOME/swift-agent/config.json"
 printf '%s\n' '{"mode":"local","maxIterations":3,"branch":"swift-agent/configured","base":"missing-configured-ref","commitIdentity":"Config Fixture <config@example.invalid>","harness":"claude","instructions":"REPO_GUIDANCE","baseline":[],"verification":[]}' > swift-agent.json
 "$agent" config > "$fixture/layered-config"
 grep -q '"maxIterations" : 3' "$fixture/layered-config"
@@ -257,7 +280,7 @@ grep -q 'Config Fixture' "$fixture/layered-config"
 if grep -Eq 'GLOBAL_GUIDANCE|missing-global-ref|Global Fixture|swift-agent/global|"false"' "$fixture/layered-config"; then exit 1; fi
 export SWIFT_AGENT_TEST_PROMPT="$fixture/layered-prompt"
 cp swift-agent.json "$fixture/precedence-config"
-"$agent" run --mode commit --count 1 --branch swift-agent/cli --base main --identity git --harness codex > "$fixture/precedence-run"
+"$agent" run --mode git --git-action commit --count 1 --branch swift-agent/cli --base main --identity git --harness codex > "$fixture/precedence-run"
 grep -q 'committed on swift-agent/cli' "$fixture/precedence-run"
 [ "$(grep -c ' on swift-agent/cli' "$fixture/precedence-run")" = 1 ]
 [ "$(git show -s --format='%an <%ae>|%cn <%ce>' swift-agent/cli)" = 'Fixture User <fixture@example.invalid>|Fixture User <fixture@example.invalid>' ]

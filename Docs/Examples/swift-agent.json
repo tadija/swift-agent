@@ -1,4 +1,7 @@
 {
+  "mode": "local",
+  "layout": "standard",
+  "gitAction": "commit",
   "harness": "codex",
   "maxIterations": 100,
   "failureLimit": 3,

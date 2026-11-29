@@ -1,0 +1,202 @@
+import XCTest
+@testable import SwiftAgent
+
+final class WorkspaceTests: RepositoryTestCase {
+    func configuration(_ mode: DeliveryMode = .local, io: Bool = false) -> Configuration {
+        var config = Configuration(agent: .testAgent)
+        config.mode = mode
+        config.layout = io ? .io : .standard
+        config.verification = []
+        return config
+    }
+    func ordinary() throws { try FileManager.default.removeItem(at: checkout.appendingPathComponent(".git")) }
+
+    func testOrdinaryLocalAndHistory() throws {
+        try ordinary()
+        var config = configuration()
+        config.maxIterations = 2
+        let records = try Runner(agent: .testAgent).runSession(at: checkout, configuration: config, harness: FakeHarness { cwd in
+            XCTAssertEqual(cwd.path, self.checkout.path)
+            try self.write("value.txt", "changed", at: cwd)
+            return self.success()
+        }, dataDirectory: data)
+        XCTAssertEqual(records.map(\.outcome), ["changed", "no_candidate"])
+        XCTAssertEqual(try Runner(agent: .testAgent).history(at: checkout, dataDirectory: data).count, 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: checkout.appendingPathComponent(".git").path))
+        XCTAssertThrowsError(try Runner(agent: .testAgent).run(at: checkout, configuration: configuration(.git), harness: FakeHarness { _ in XCTFail(); return self.success() }, dataDirectory: data))
+    }
+
+    func testOrdinaryFailureLeavesChanges() throws {
+        try ordinary()
+        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: configuration(), harness: FakeHarness { cwd in
+            try self.write("value.txt", "partial", at: cwd)
+            return CommandResult(status: 1, output: "failed", timedOut: false)
+        }, dataDirectory: data)
+        XCTAssertEqual(record.outcome, "harness_failed")
+        XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent("value.txt"), encoding: .utf8), "partial")
+    }
+
+    func testIOCombinationsAndRefinement() throws {
+        for git in [true, false] {
+            if !git { try ordinary() }
+            for mode in git ? [DeliveryMode.local, .git] : [.local] {
+                let fm = FileManager.default
+                try? fm.removeItem(at: checkout.appendingPathComponent("output"))
+                try fm.createDirectory(at: checkout.appendingPathComponent("input/nested"), withIntermediateDirectories: true)
+                let material = Data([0, 255, 1, 2])
+                try material.write(to: checkout.appendingPathComponent("input/nested/source.bin"))
+                if git { try self.git(["add", "."]); try self.git(["commit", "--allow-empty", "-m", "Material"]) }
+                var config = configuration(mode, io: true)
+                config.branch = git ? "main" : nil
+                config.maxIterations = 2
+                var count = 0
+                let records = try Runner(agent: .testAgent).runSession(at: checkout, configuration: config, harness: FakeHarness { cwd in
+                    XCTAssertEqual(try Data(contentsOf: cwd.appendingPathComponent("input/nested/source.bin")), material)
+                    let output = cwd.appendingPathComponent("output/result.bin")
+                    var bytes = (try? Data(contentsOf: output)) ?? Data()
+                    XCTAssertEqual(bytes.count, count)
+                    bytes.append(255)
+                    try bytes.write(to: output)
+                    try self.write("scratch.txt", "discard", at: cwd)
+                    count += 1
+                    return self.success()
+                }, dataDirectory: data)
+                XCTAssertEqual(records.count, 2)
+                XCTAssertTrue(records.allSatisfy(\.succeeded), records.compactMap(\.detail).joined())
+                XCTAssertTrue(records.allSatisfy { $0.paths == ["output/result.bin"] }, "\(git) \(mode): \(records.map(\.paths))")
+                XCTAssertEqual(try Data(contentsOf: checkout.appendingPathComponent("output/result.bin")), Data([255, 255]))
+                XCTAssertEqual(try Data(contentsOf: checkout.appendingPathComponent("input/nested/source.bin")), material)
+                XCTAssertFalse(fm.fileExists(atPath: checkout.appendingPathComponent("scratch.txt").path))
+            }
+        }
+    }
+
+    func testIOFailurePreservesAcceptedOutputAndInput() throws {
+        try ordinary()
+        let fm = FileManager.default
+        try fm.createDirectory(at: checkout.appendingPathComponent("output"), withIntermediateDirectories: true)
+        try write("output/accepted.txt", "accepted")
+        var config = configuration(io: true)
+        config.verification = ["false"]
+        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
+            try self.write("output/accepted.txt", "proposal", at: cwd)
+            return self.success()
+        }, dataDirectory: data)
+        XCTAssertEqual(record.outcome, "verification_failed")
+        XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent("output/accepted.txt"), encoding: .utf8), "accepted")
+        config.verification = []
+        let rejected = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
+            try self.write("input/new.txt", "tampered", at: cwd)
+            return self.success()
+        }, dataDirectory: data)
+        XCTAssertEqual(rejected.outcome, "rejected")
+        XCTAssertFalse(fm.fileExists(atPath: checkout.appendingPathComponent("input").path))
+    }
+
+    func testIOPathValidation() throws {
+        for path in ["../escape", "/tmp/output", ".git/artifacts", "input/child", "input", "."] {
+            var config = configuration(io: true)
+            config.outputPath = path
+            XCTAssertThrowsError(try config.validate(), path)
+        }
+    }
+    func testIOPushAndPRPublishOutputOnly() throws {
+        let remote = temporary.appendingPathComponent("remote.git")
+        try git(["init", "--bare", remote.path])
+        try git(["remote", "add", "origin", remote.path])
+        for action in [GitAction.push, .pr] {
+            var config = configuration(.git, io: true)
+            config.gitAction = action
+            config.branch = "artifacts-" + action.rawValue
+            let runner = Runner(agent: .testAgent)
+            runner.pullRequests.command = { args, _, _ in
+                CommandResult(status: 0, output: args.prefix(2) == ["pr", "list"] ? "[]" : "https://github.com/fixture/repo/pull/1", timedOut: false)
+            }
+            let record = try runner.run(at: checkout, configuration: config, harness: FakeHarness { cwd in
+                try self.write("output/result.bin", "artifact", at: cwd)
+                try self.write("intermediate.txt", "discard", at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+            XCTAssertEqual(record.outcome, action == .push ? "pushed" : "pr_opened", record.detail ?? "")
+            XCTAssertEqual(record.mode, .git)
+            XCTAssertEqual(record.gitAction, action)
+            XCTAssertEqual(record.layout, .io)
+            XCTAssertEqual(record.paths, ["output/result.bin"])
+            XCTAssertEqual(try git(["--git-dir=" + remote.path, "rev-parse", record.branch]), record.commit)
+        }
+    }
+
+    func testIOOverridesEmptyInputAndNestedArtifacts() throws {
+        try ordinary()
+        var config = configuration(io: true)
+        config.inputPath = "materials/source"
+        config.outputPath = "deliverables/final"
+        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
+            try FileManager.default.createDirectory(at: cwd.appendingPathComponent("output/nested/empty"), withIntermediateDirectories: true)
+            try self.write("output/nested/report.md", "report", at: cwd)
+            return self.success()
+        }, dataDirectory: data)
+        XCTAssertEqual(record.outcome, "changed", record.detail ?? "")
+        XCTAssertTrue(record.paths.allSatisfy { $0.hasPrefix("deliverables/final/") })
+        XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("deliverables/final/nested/empty").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("materials").path))
+    }
+
+    func testIOSymlinkOverridesAreRejected() throws {
+        try ordinary()
+        let outside = temporary.appendingPathComponent("outside")
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: checkout.appendingPathComponent("linked"), withDestinationURL: outside)
+        var config = configuration(io: true)
+        config.outputPath = "linked/output"
+        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { _ in
+            XCTFail("Symlink path invoked harness")
+            return self.success()
+        }, dataDirectory: data)
+        XCTAssertEqual(record.outcome, "rejected")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outside.appendingPathComponent("output").path))
+    }
+
+    func testGitIOConsumesUntrackedIgnoredInputWithoutDeliveringIt() throws {
+        try write(".gitignore", "input/\n")
+        try git(["add", ".gitignore"])
+        try git(["commit", "-m", "Ignore source material"])
+        try FileManager.default.createDirectory(at: checkout.appendingPathComponent("input"), withIntermediateDirectories: true)
+        try write("input/source.txt", "material")
+        var config = configuration(.git, io: true)
+        config.branch = "main"
+        config.baseline = ["test -s input/source.txt"]
+        config.verification = ["test -s input/source.txt && test -s output/report.txt"]
+        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
+            XCTAssertEqual(try String(contentsOf: cwd.appendingPathComponent("input/source.txt"), encoding: .utf8), "material")
+            try self.write("output/report.txt", "deliverable", at: cwd)
+            return self.success()
+        }, dataDirectory: data)
+        XCTAssertEqual(record.outcome, "committed", record.detail ?? "")
+        XCTAssertEqual(record.paths, ["output/report.txt"])
+        XCTAssertEqual(try git(["ls-tree", "--name-only", "HEAD", "input"]), "")
+    }
+
+    func testGitIOPreservesAndStagesIgnoredOutput() throws {
+        try write(".gitignore", "output/\n")
+        try git(["add", ".gitignore"])
+        try git(["commit", "-m", "Ignore generated artifacts"])
+        try FileManager.default.createDirectory(at: checkout.appendingPathComponent("output"), withIntermediateDirectories: true)
+        try write("output/report.txt", "existing")
+        for mode in [DeliveryMode.local, .git] {
+            var config = configuration(mode, io: true)
+            config.branch = "main"
+            let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
+                let path = cwd.appendingPathComponent("output/report.txt")
+                let previous = try String(contentsOf: path, encoding: .utf8)
+                XCTAssertTrue(previous.hasPrefix("existing"))
+                try Data((previous + " refined").utf8).write(to: path)
+                return self.success()
+            }, dataDirectory: data)
+            XCTAssertTrue(record.succeeded, record.detail ?? "")
+            XCTAssertEqual(record.paths, ["output/report.txt"])
+        }
+        XCTAssertTrue(try git(["show", "HEAD:output/report.txt"]).hasPrefix("existing"))
+    }
+
+}

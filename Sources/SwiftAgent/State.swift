@@ -8,11 +8,11 @@ import Darwin
 struct RepositoryLock {
     let descriptor: Int32
     init(at url: URL) throws {
-        descriptor = open(url.path, O_CREAT | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR)
-        guard descriptor >= 0 else { throw AgentError.message("Cannot open repository lock") }
+        descriptor = open(url.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, S_IRUSR | S_IWUSR)
+        guard descriptor >= 0 else { throw AgentError.message("Cannot open workspace lock at \(url.path): \(String(cString: strerror(errno)))") }
         guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
             close(descriptor)
-            throw AgentError.message("Another agent run holds this repository's lock")
+            throw AgentError.message("Another agent run holds this workspace's lock")
         }
     }
     func release() { flock(descriptor, LOCK_UN); close(descriptor) }
@@ -26,7 +26,9 @@ public struct Check: Codable {
 
 public struct Record: Codable {
     public let id: String
-    public var mode: DeliveryMode = .commit
+    public var mode: DeliveryMode = .git
+    public var gitAction: GitAction?
+    public var layout: WorkspaceLayout?
     public var checkout: String?
     public var pullRequest: String?
     public let sessionID: String
@@ -52,6 +54,7 @@ extension Record {
     public var succeeded: Bool { ["changed", "committed", "pushed", "pr_opened", "no_candidate"].contains(outcome) }
 
     private enum CodingKeys: String, CodingKey {
+        case gitAction, layout
         case id, mode, checkout, pullRequest, sessionID, harness, terminal, repository, branch, started, finished, phase
         case phaseSeconds, outcome, baseline, commit, task, paths, baselineChecks, checks, detail
     }
@@ -59,7 +62,9 @@ extension Record {
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(String.self, forKey: .id)
-        mode = try values.decodeIfPresent(DeliveryMode.self, forKey: .mode) ?? .commit
+        mode = try values.decodeIfPresent(DeliveryMode.self, forKey: .mode) ?? .git
+        gitAction = try values.decodeIfPresent(GitAction.self, forKey: .gitAction)
+        layout = try values.decodeIfPresent(WorkspaceLayout.self, forKey: .layout) ?? .standard
         checkout = try values.decodeIfPresent(String.self, forKey: .checkout)
         pullRequest = try values.decodeIfPresent(String.self, forKey: .pullRequest)
         // Older history omitted these fields (or encoded null). Normalize on read
@@ -103,7 +108,7 @@ struct StateStore {
             let checkout = URL(fileURLWithPath: String(field.dropFirst("worktree ".count)))
                 .standardizedFileURL.resolvingSymlinksInPath().path
             guard statePath != checkout, !statePath.hasPrefix(checkout == "/" ? "/" : checkout + "/") else {
-                throw AgentError.message("Agent data directory must be outside all repository worktrees")
+                throw AgentError.message("Agent data directory must be outside the workspace and all Git worktrees")
             }
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,

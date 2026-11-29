@@ -1,6 +1,8 @@
 import Foundation
 
-public struct Repository {
+/// A directory workspace, with optional Git capabilities discovered at initialization.
+public struct Workspace {
+    public let isGit: Bool
     public let root: URL
     public let commonDirectory: URL
     let commands: CommandRunner
@@ -14,6 +16,18 @@ public struct Repository {
                 throw AgentError.message("Git output exceeds the 1 MiB limit or is not valid UTF-8")
             }
             return result.output.hasSuffix("\n") ? String(result.output.dropLast()) : result.output
+        }
+        let probe = try commands.run("/usr/bin/env", ["git", "rev-parse", "--is-inside-work-tree"], cwd: directory)
+        isGit = probe.status == 0 && probe.output.trimmingCharacters(in: .whitespacesAndNewlines) == "true"
+        if !isGit {
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory), isDirectory.boolValue else { throw AgentError.message("Workspace must be an existing directory") }
+            root = directory.standardizedFileURL.resolvingSymlinksInPath()
+            let identity = root.path.utf8.map { String(format: "%02x", $0) }.joined()
+            let components = stride(from: 0, to: identity.count, by: 100).map { String(identity.dropFirst($0).prefix(100)) }
+            commonDirectory = components.reduce(FileManager.default.temporaryDirectory.appendingPathComponent("swift-agent-workspace-locks")) { $0.appendingPathComponent($1) }
+            try FileManager.default.createDirectory(at: commonDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            return
         }
         root = URL(fileURLWithPath: try resolve(["rev-parse", "--show-toplevel"])).standardizedFileURL.resolvingSymlinksInPath()
         let common = try resolve(["rev-parse", "--path-format=absolute", "--git-common-dir"])
@@ -38,7 +52,7 @@ public struct Repository {
                            cwd: root, environment: ["GIT_NO_REPLACE_OBJECTS": "1"]).status) == 0
     }
     func worktreeFields() throws -> [Substring] {
-        try git(["worktree", "list", "--porcelain", "-z"]).split(separator: "\0")
+        isGit ? try git(["worktree", "list", "--porcelain", "-z"]).split(separator: "\0") : [Substring("worktree " + root.path)]
     }
     func checkout(for ref: String) throws -> URL? {
         var directory: URL?
@@ -49,6 +63,7 @@ public struct Repository {
         return nil
     }
     func currentBranch() throws -> String {
+        if !isGit { return "workspace" }
         guard let branch = try? git(["symbolic-ref", "--quiet", "--short", "HEAD"]), !branch.isEmpty else {
             throw AgentError.message("Select --branch when running from a detached HEAD")
         }
@@ -56,3 +71,6 @@ public struct Repository {
     }
     func refs() throws -> String { try git(["for-each-ref", "--format=%(refname) %(objectname)"]) }
 }
+
+/// Compatibility name for workspace-based APIs introduced before 0.2.2.
+public typealias Repository = Workspace

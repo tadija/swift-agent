@@ -5,8 +5,8 @@ import XCTest
 
 final class GenerationTests: XCTestCase {
     func testApplicationDeliveryDefaults() throws {
-        let product = try metadata(["mode": "commit", "branch": "bsa"])
-        XCTAssertEqual(product.mode, "commit")
+        let product = try metadata(["mode": "git", "gitAction": "commit", "branch": "bsa"])
+        XCTAssertEqual(product.mode, "git")
         XCTAssertEqual(product.branch, "bsa")
         XCTAssertTrue(product.source.contains("let mode: String?"))
         XCTAssertTrue(product.source.contains("branch: " + ProductMetadataGenerator.swiftString("bsa")))
@@ -17,6 +17,25 @@ final class GenerationTests: XCTestCase {
         for branch in ["", "-main", "has space", "line\nbreak"] {
             XCTAssertThrowsError(try metadata(["branch": branch]))
         }
+    }
+
+    func testIndependentLayoutAndGitActionMetadata() throws {
+        for mode in ["local", "git"] {
+            for layout in ["standard", "io"] {
+                for action in ["commit", "push", "pr"] {
+                    let product = try metadata(["mode": mode, "layout": layout, "gitAction": action])
+                    XCTAssertEqual(product.gitAction, action)
+                    XCTAssertEqual(product.layout, layout)
+                    XCTAssertTrue(product.source.contains("let layout: String?"))
+                }
+            }
+        }
+        for mode in ["commit", "push", "pr"] {
+            XCTAssertThrowsError(try metadata(["mode": mode]))
+        }
+        XCTAssertThrowsError(try metadata(["push": true]))
+        XCTAssertThrowsError(try metadata(["layout": "other"]))
+        XCTAssertThrowsError(try metadata(["gitAction": "other"]))
     }
 
     private func metadata(_ fields: [String: Any] = [:]) throws -> ProductMetadata {

@@ -6,6 +6,7 @@ Requires Swift 6.4+, Git, and macOS or Linux.
 SWIFT_AGENT_INTEGRATION_TESTS=1 swift test --parallel --num-workers 4
 sh Tests/Integration/build-tool-smoke.sh
 sh Tests/Integration/build-stamp-smoke.sh
+sh Tests/Integration/scaffolding-smoke.sh
 sh Tests/Integration/package-consumer-smoke.sh
 sh Tests/Integration/source-update-smoke.sh
 swift build -c release --product swift-agent
@@ -14,6 +15,7 @@ cp .build/release/swift-agent /tmp/swift-agent-bin/
 sh Tests/Integration/generic-cli-smoke.sh /tmp/swift-agent-bin/swift-agent
 sh Tests/Integration/cli-commands-smoke.sh /tmp/swift-agent-bin/swift-agent
 sh Tests/Integration/delivery-smoke.sh /tmp/swift-agent-bin/swift-agent
+sh Tests/Integration/workspace-smoke.sh /tmp/swift-agent-bin/swift-agent
 ```
 
 `swift test` skips the opt-in external Swift package fixture. The full command
@@ -34,7 +36,9 @@ interruption recovery using existing history.
 `HarnessSelectionTests` checks built-in argument mappings and detection in both
 permission modes, including Ollama configuration. `cli-commands-smoke.sh` tests
 actual process arguments, working directories, CLI/configuration precedence,
-validation, and operational commands. `generic-cli-smoke.sh` covers explicit
+validation, and operational commands. Regression checks cover configuration source
+paths and misspellings, XDG base-directory handling, doctor setup failures,
+scaffolding diagnostics on stderr, session summaries, and windows expiring during setup. `generic-cli-smoke.sh` covers explicit
 missions, count/time flags, commits, history, schedules, and update help without
 network access.
 
@@ -83,4 +87,24 @@ PR commands are stubbed and Git remotes are disposable local repositories.
 `delivery-smoke.sh` exercises all four modes through the installed CLI, including
 a fake `gh`; it sends no real PRs and requires no GitHub credentials.
 
-`sh Tests/Integration/scaffolding-smoke.sh` generates a package, substitutes a local dependency for pre-release testing, builds it, and checks standalone identity, mission, and command ownership after deleting its sources.
+`scaffolding-smoke.sh` generates a package, substitutes a local dependency for pre-release testing, builds it, and checks standalone identity, mission, and command ownership after deleting its sources.
+
+## Workspace and IO coverage
+
+`WorkspaceTests` covers ordinary-directory execution and partial failures, canonical
+Git actions, IO with local and Git delivery, repeated binary-output refinement,
+input preservation, output-only publication, ignored source/output, path overrides,
+empty input, nested/empty directories, and symlink rejection. Push uses local bare
+remotes; PR calls are mocked. Public API and metadata tests cover independent layout
+and action defaults and programmatic IO use. `workspace-smoke.sh` exercises actual
+CLI parsing, ordinary workspaces, repeated IO delivery, all Git actions, diagnostics,
+status, and history without contacting a remote service.
+
+### 0.2.2 verification
+
+Validated on macOS arm64 with `SWIFT_AGENT_INTEGRATION_TESTS=1 swift test --parallel
+--num-workers 4`: all 135 tests passed, including the external Swift-package
+fixture. All nine integration smoke scripts passed: build tooling, build stamps,
+scaffolding, independent package consumer, source updates, generic CLI, CLI commands,
+delivery, and workspace/IO. Git pushes used disposable local bare repositories;
+GitHub PR calls used fixtures. Linux and live harness services were not exercised.

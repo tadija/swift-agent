@@ -1,4 +1,4 @@
-# Repository configuration
+# Workspace configuration
 
 For runtime configuration (distinct from `swift-agent init my-agent` project scaffolding), run `swift-agent init` in the root of your checkout to generate an optional `swift-agent.json` with every property set to its built-in default. It refuses to overwrite an existing file and works before Git initialization. Edit the file for your project, or keep only the settings you need. Run `swift-agent config` to inspect the effective settings.
 
@@ -31,8 +31,8 @@ A minimal hand-written configuration also works:
 | Setting | Default or behavior |
 | --- | --- |
 | `baseline` | Ordered shell commands before the harness. Defaults to the resolved `verification` commands. Set `[]` to skip baseline commands. |
-| `verification` | Ordered shell commands for the proposed change in a fresh checkout. Include any setup they need. Defaults to `swift test` for Swift packages; otherwise commands must be configured. Set `[]` to explicitly skip project verification. |
-| `protectedPaths` | Additional case-sensitive POSIX glob patterns against repository-relative paths. `*` can match slashes, e.g. `vendor/*`. Built-in protections always apply. |
+| `verification` | Ordered shell commands for the proposed change in a fresh checkout. Include any setup they need. Standard Swift workspaces default to `swift test`; Git standard workspaces otherwise require configured commands or explicit `[]`. IO and ordinary non-Swift workspaces default to no commands. Set `[]` to explicitly skip project verification. |
+| `protectedPaths` | Additional case-sensitive POSIX glob patterns against repository-relative paths. `*` can match slashes, e.g. `vendor/*`. Standard layout also applies built-in protections; IO honors explicit globs while allowing arbitrary artifacts. |
 | `prompt` | `null` requires a mission via `--prompt PATH`; the generic executable has no embedded mission. A UTF-8 Markdown path replaces the mission. Override for one run with `--prompt PATH`. Configured relative paths use the original repository root (including global config); CLI relative paths use the invocation directory. Explicit missing, unreadable, invalid UTF-8, or whitespace-only files fail. |
 | `instructions` | Additional project preferences for the agent. Override for one run with `--instructions "..."`. |
 | `harness` | Automatic discovery, or choose `codex`, `claude`, `pi`, `opencode`, `gemini`, `ollama`, or `custom`. |
@@ -42,7 +42,10 @@ A minimal hand-written configuration also works:
 | `ollamaContextLength` | 32768 context tokens per request (4096–1048576). Set according to model support and server memory. |
 | `customCommand` | For a custom harness, give the executable and arguments as an array, e.g. `["my-agent", "{prompt}"]`. Use `{cwd}` for the worktree path. Arguments are passed directly. |
 | `commitIdentity` | Author and committer for SwiftAgent commits. Default: `Swift Agent <swift-agent@localhost>`. Set `git` to use the configured Git identity, or supply `Name <email>`. Override with `--identity`. |
-| `mode` | `local` by default, or an application default. `local`, `commit`, `push`, or `pr`; override with `--mode`. |
+| `mode` | `local` by default, or an application default. `local` or `git`; override with `--mode`. |
+| `gitAction` | `commit` (default), `push`, or `pr`; override with `--git-action`. Used by Git delivery. |
+| `layout` | `standard` (default) or `io`; override with `--layout`, independently of delivery. |
+| `inputPath`, `outputPath` | `input` and `output`. Nonoverlapping relative directories without traversal or symlinks. The IO harness sees conventional `input/` and `output/` regardless of overrides. |
 | `branch` | Working branch for local/commit/push, topic branch for PRs. Defaults to the current branch (application defaults may override commit/push); PRs generate a topic branch. Override with `--branch`. |
 | `base` | Starting revision for a new branch. In PR mode, the target/base branch, defaulting to the branch from which the session starts. Override with `--base`. |
 | `maxIterations` | 1 attempt per invocation. Override with `--count`. |
@@ -50,29 +53,31 @@ A minimal hand-written configuration also works:
 | `timeoutSeconds`, `maxChangedFiles` | 1800 seconds per iteration and 12 changed files. |
 
 Global defaults may be set in `$XDG_CONFIG_HOME/swift-agent/config.json` (normally
-`~/.config/swift-agent/config.json`). Precedence is CLI > repository config > user
+`~/.config/swift-agent/config.json`). Empty or relative `XDG_CONFIG_HOME` values are ignored,
+as with `XDG_DATA_HOME`. Invalid configuration diagnostics identify the source path;
+unknown settings are rejected by name. Precedence is CLI > repository config > user
 config > application defaults > SwiftAgent defaults.
 
 ## Delivery modes and branches
 
 ```json
-{"mode": "commit", "branch": "develop"}
+{"mode": "git", "gitAction": "commit", "branch": "develop"}
 ```
 
 - `local`: leave verified file changes without staging or committing. Existing
   file edits are included in the isolated candidate, and the real index is untouched.
-- `commit`: create local commits on the selected branch, including `main` when
+- Git action `commit`: create local commits on the selected branch, including `main` when
   explicitly selected. Existing branches continue from their own tips.
-- `push`: commit and push the branch to `origin`, without force.
-- `pr`: commit and push a topic branch, then create or reuse its open GitHub PR.
+- Git action `push`: commit and push the branch to `origin`, without force.
+- Git action `pr`: commit and push a topic branch, then create or reuse its open GitHub PR.
   Requires `gh` authenticated as the desired PR author; Git commit identity is separate.
 
 ```sh
 swift-agent run --mode local
-swift-agent run --branch develop --mode commit
-swift-agent run --branch develop --mode push
-swift-agent run --mode pr
-swift-agent run --branch docs/fix --base develop --mode pr
+swift-agent run --branch develop --mode git
+swift-agent run --branch develop --mode git --git-action push
+swift-agent run --mode git --git-action pr
+swift-agent run --branch docs/fix --base develop --mode git --git-action pr
 ```
 
 Without a branch override, PR mode generates `<prefix>-change-<id>` once per
@@ -97,10 +102,6 @@ not overwrite the destination checkout.
 Push/PR failures keep the local commit and stop the session. Retry with the same
 branch and mode; publication can finish even when the harness finds no new change.
 For an automatically generated PR branch, copy its name from output/history.
-
-Legacy `push: true` maps to push mode and `push: false` to commit mode when a
-configuration layer has no explicit `mode`. A mode in the same layer takes
-precedence; a CLI `--mode` always overrides the legacy setting.
 
 [Example configuration](Examples/swift-agent.json)
 
@@ -294,3 +295,31 @@ For persistent documentation work:
 Configure a persistent mission before scheduling; wrappers reload configuration.
 Specialized executables derive their config filename, state, branches, identities,
 and schedules from their definition. See [creating an agent](API.md).
+
+## IO layout and ordinary directories
+
+Set `"layout": "io"` with either delivery mode. Input is optional; arbitrary regular
+files, binary content, and nested directories are supported. Output is preserved
+and refined across iterations. Harness work occurs in a disposable stage; only
+output is copied into the candidate workspace. Input modification rejects the
+candidate. Symlinks and special files are unsupported in IO trees. IO explicitly stages output artifacts, including files matched by Git ignores. Input need not be
+tracked. Standard layout keeps existing conservative code-oriented path/diff rules;
+IO permits binary artifacts and arbitrary output names.
+
+In an ordinary directory, `local` with `standard` runs directly. No repository is
+created; unsuccessful iterations may leave changes. IO stages input/output before
+verification and replaces output only after acceptance. Neither ordinary-directory
+path provides comprehensive rollback, conflict detection, or isolation from arbitrary
+shell commands. Choose Git for stronger guarantees. Do not edit output concurrently.
+
+For ordinary standard directories, absent verification detects Swift packages or
+resolves to no commands. IO defaults to no commands unless explicitly configured. Git standard layout retains explicit verification
+configuration requirements (`[]` skips checks). Define checks appropriate to your
+artifacts; a build system or test suite is not required.
+
+IO checks run in a disposable workspace containing source material and the exact
+output proposal at the configured paths, including ignored/untracked input. They
+must leave that workspace unchanged; other repository content is not copied there.
+Git cannot represent empty directories. Git checkout publication also retains its
+normal protections against overlapping user edits or untracked files; commit or
+move conflicting files, or choose another branch, before retrying.

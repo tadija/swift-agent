@@ -10,23 +10,27 @@ final class ConfigurationTests: XCTestCase {
         for args in [["init", "-b", "main"], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "Initial"]] {
             XCTAssertEqual(try commands.run("/usr/bin/env", ["git"] + args, cwd: fixture).status, 0)
         }
-        let agent = AgentDefinition(name: "Scout", executableName: "scout", defaultMode: .commit, defaultBranch: "bsa")
+        let agent = AgentDefinition(name: "Scout", executableName: "scout", defaultMode: .git, defaultBranch: "bsa")
         let repository = try Repository(at: fixture)
         let defaults = try Configuration.load(repository: repository, agent: agent)
-        XCTAssertEqual(defaults.mode, .commit)
+        XCTAssertEqual(defaults.mode, .git)
+        XCTAssertEqual(defaults.gitAction, .commit)
         XCTAssertNil(defaults.branch)
         XCTAssertEqual(defaults.effective(agent: agent).branch, "bsa")
         let path = fixture.appendingPathComponent("scout.json")
-        for (json, mode) in [("{\"mode\":\"local\",\"branch\":\"develop\"}", DeliveryMode.local),
-                             ("{\"mode\":\"pr\",\"push\":true,\"branch\":\"develop\"}", .pr),
-                             ("{\"push\":true,\"branch\":\"develop\"}", .push)] {
+        for (json, mode, action) in [
+            ("{\"mode\":\"local\",\"branch\":\"develop\"}", DeliveryMode.local, GitAction.commit),
+            ("{\"mode\":\"git\",\"gitAction\":\"pr\",\"branch\":\"develop\"}", .git, .pr),
+            ("{\"gitAction\":\"push\",\"branch\":\"develop\"}", .git, .push)
+        ] {
             try Data(json.utf8).write(to: path)
             let configuration = try Configuration.load(repository: repository, agent: agent)
-            XCTAssertEqual(configuration.deliveryMode, mode)
+            XCTAssertEqual(configuration.mode, mode)
+            XCTAssertEqual(configuration.gitAction, action)
             XCTAssertEqual(configuration.branch, "develop")
             XCTAssertEqual(configuration.effective(agent: agent).branch, "develop")
         }
-        for json in ["{\"mode\":\"local\"}", "{\"mode\":\"pr\"}"] {
+        for json in ["{\"mode\":\"local\"}", "{\"mode\":\"git\",\"gitAction\":\"pr\"}"] {
             try Data(json.utf8).write(to: path)
             XCTAssertNil(try Configuration.load(repository: repository, agent: agent).effective(agent: agent).branch)
         }
@@ -36,10 +40,51 @@ final class ConfigurationTests: XCTestCase {
         }
     }
 
+    func testDeliveryDecodingAndRemovedSettings() throws {
+        for mode in DeliveryMode.allCases {
+            for action in GitAction.allCases {
+                let json = "{\"mode\":\"\(mode.rawValue)\",\"gitAction\":\"\(action.rawValue)\"}"
+                let config = try JSONDecoder().decode(Configuration.self, from: Data(json.utf8))
+                XCTAssertEqual(config.mode, mode)
+                XCTAssertEqual(config.gitAction, action)
+                let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(config)) as? [String: Any])
+                XCTAssertEqual(encoded["mode"] as? String, mode.rawValue)
+                XCTAssertEqual(encoded["gitAction"] as? String, action.rawValue)
+                XCTAssertNil(encoded["push"])
+            }
+        }
+        for json in ["{\"mode\":\"commit\"}", "{\"mode\":\"push\"}", "{\"mode\":\"pr\"}",
+                     "{\"push\":true}", "{\"push\":false}", "{\"mode\":\"git\",\"push\":false}"] {
+            XCTAssertThrowsError(try JSONDecoder().decode(Configuration.self, from: Data(json.utf8)), json)
+        }
+    }
+
+    func testConfigurationErrorsIdentifySourceAndUnknownSettings() throws {
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let commands = CommandRunner()
+        XCTAssertEqual(try commands.run("/usr/bin/env", ["git", "init", "-b", "main"], cwd: fixture).status, 0)
+        XCTAssertEqual(try commands.run("/usr/bin/env", ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "Initial"], cwd: fixture).status, 0)
+        // A unique namespace keeps the fixture independent of user configuration.
+        let agent = AgentDefinition(name: "Fixture", executableName: "fixture-" + UUID().uuidString)
+        let path = fixture.appendingPathComponent(agent.executableName + ".json")
+        let repository = try Repository(at: fixture)
+        for json in ["{\"mode\":\"commit\"}", "{\"mode\":\"push\"}", "{\"mode\":\"pr\"}", "{\"push\":true}", "{\"push\":false}", "[]", "{", "{\"maxIterations\":\"three\"}", "{\"maxIterations\":0}", "{\"verificaton\":[],\"maxIteration\":3}"] {
+            try Data(json.utf8).write(to: path)
+            XCTAssertThrowsError(try Configuration.load(repository: repository, agent: agent)) { error in
+                XCTAssertTrue(String(describing: error).contains(path.path), "\(error)")
+                if json.contains("verificaton") {
+                    XCTAssertTrue(String(describing: error).contains("Unknown settings: maxIteration, verificaton"))
+                }
+            }
+        }
+    }
+
     func testDefaultEncodingIncludesAutomaticSettingsAsNull() throws {
         let data = try JSONEncoder().encode(Configuration(agent: .testAgent))
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        XCTAssertEqual(object.count, 21)
+        XCTAssertEqual(object.count, 24)
         for key in ["prompt", "ollamaModel", "harness", "customCommand", "branch", "base", "baseline", "verification"] {
             XCTAssertTrue(object[key] is NSNull, "Expected null default for \(key)")
         }
@@ -48,7 +93,6 @@ final class ConfigurationTests: XCTestCase {
         XCTAssertEqual(decoded.maxIterations, 1)
         XCTAssertEqual(decoded.failureLimit, 3)
         XCTAssertEqual(decoded.saturationLimit, 2)
-        XCTAssertFalse(decoded.push)
         XCTAssertEqual(decoded.instructions, "")
         XCTAssertEqual(decoded.protectedPaths, [])
         XCTAssertEqual(decoded.timeoutSeconds, 1800)

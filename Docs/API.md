@@ -5,7 +5,7 @@ swift-agent ─── SwiftAgentCLI ─── SwiftAgent ─── ProcessSuppor
 your-agent ──── SwiftAgentCLI ─── SwiftAgent
 ```
 
-`SwiftAgent` owns the repository lifecycle, harnesses, native Ollama tool loop,
+`SwiftAgent` owns the workspace lifecycle, harnesses, native Ollama tool loop,
 processes, checks, commits, limits, history, recovery, and schedules. It depends
 only on Foundation, platform facilities, and internal C process support.
 `SwiftAgentCLI` owns parsing, terminal output, signal installation, return codes,
@@ -35,7 +35,7 @@ import SwiftAgent
 let directory = URL(fileURLWithPath: "/path/to/repository")
 let agent = AgentDefinition(name: "Documentation Agent", executableName: "doc-agent",
                             mission: "Improve one missing or incorrect usage example.")
-var configuration = try Configuration.load(repository: Repository(at: directory), agent: agent)
+var configuration = try Configuration.load(repository: Workspace(at: directory), agent: agent)
 configuration.maxIterations = 3
 let harness = try Harnesses.select(configuration: configuration, directory: directory)
 let records = try Runner(agent: agent).runSession(
@@ -70,7 +70,7 @@ Pass generated `EmbeddedProduct.metadata.commitIdentity` to `AgentDefinition`;
 omission/null preserves the derived identity. Runtime configuration and `--identity`
 retain their precedence. See [build tooling](BuildTooling.md) for validation.
 
-Applications can set `AgentDefinition(defaultMode: .commit, defaultBranch: "bsa")`
+Applications can set `AgentDefinition(defaultMode: .git, defaultBranch: "bsa", defaultGitAction: .commit)`
 to override the engine's local-on-current-branch defaults. CLI options, repository
 config, and user config take precedence. Build metadata may declare `mode` and
 `branch`; pass their generated values to those initializer arguments. See
@@ -96,7 +96,10 @@ package's short Git hash or a UTC timestamp (`yyyyMMddHHmmss`) without Git metad
 Libraries do not generate mission or executable metadata. Installed binaries
 require no source checkout or Markdown resource; explicit runtime mission files
 remain caller-owned inputs. External harnesses and project toolchains remain
-runtime requirements. Supply the version display string through `AgentCLI.run`.
+runtime requirements. Default Linux builds dynamically link Swift and Foundation
+runtime libraries: recipients need compatible libraries, such as those supplied by
+the Swift toolchain. A standalone product embeds its inputs; it is not a promise
+of a statically linked binary. Supply the version display string through `AgentCLI.run`.
 
 `SourceUpdateConfiguration(repository:reference:)` is a throwing initializer;
 `reference` defaults to `main`. `SourceUpdater(configuration:agent:)` exposes
@@ -105,3 +108,20 @@ embedded mission. Product/executable identity comes from `AgentDefinition`.
 See [source updater lifecycle and trust boundary](SourceUpdates.md).
 
 `AgentCLI.run` accepts an optional `scaffoldingVersion` capability. Only the generic executable supplies its embedded product version; downstream entry points omit it. Project generation remains internal to SwiftAgentCLI, separate from the runtime engine. The existing no-argument `init` configuration command remains available to downstream products.
+
+## Workspace APIs
+
+`Workspace(at:)` accepts ordinary directories and Git checkouts; `isGit` reports
+capabilities. `Repository` is a source-compatible alias. Existing parameter labels
+such as `Configuration.load(repository:)` remain available.
+
+Set `configuration.mode = .local` or `.git`, `configuration.gitAction = .commit`,
+and `configuration.layout = .standard` or `.io` independently. IO path overrides
+are `inputPath` and `outputPath`. `AgentDefinition` accepts `defaultGitAction` and
+`defaultLayout`.
+Records include the selected mode and optional `gitAction`/`layout` metadata.
+Ordinary standard execution has no rollback.
+
+Specialized Git agents can declare `"mode": "git", "gitAction": "commit"` and a
+product branch in `agent.json`. Map generated `gitAction` and `layout` into the
+definition defaults when adopting those product fields.

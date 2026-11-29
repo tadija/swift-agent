@@ -24,6 +24,8 @@ struct ProductMetadata: Decodable, Equatable {
     let build: String?
     let executableName: String
     let commitIdentity: String?
+    let gitAction: String?
+    let layout: String?
     let mode: String?
     let branch: String?
     let update: Update?
@@ -37,7 +39,7 @@ struct ProductMetadata: Decodable, Equatable {
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw GenerationError("Product metadata must be a JSON object")
         }
-        let unknown = Set(object.keys).subtracting(["name", "version", "build", "executableName", "commitIdentity", "mode", "branch", "update"])
+        let unknown = Set(object.keys).subtracting(["name", "version", "build", "executableName", "commitIdentity", "mode", "gitAction", "layout", "branch", "update"])
         guard unknown.isEmpty else {
             throw GenerationError("Unknown product metadata keys: \(unknown.sorted().joined(separator: ", "))")
         }
@@ -63,9 +65,11 @@ struct ProductMetadata: Decodable, Equatable {
                 throw GenerationError("build must be nonempty and contain no control characters")
             }
         }
-        if let mode = metadata.mode, !["local", "commit", "push", "pr"].contains(mode) {
-            throw GenerationError("mode must be local, commit, push, or pr")
+        if let mode = metadata.mode, !["local", "git"].contains(mode) {
+            throw GenerationError("mode must be local or git")
         }
+        if let action = metadata.gitAction, !["commit", "push", "pr"].contains(action) { throw GenerationError("gitAction must be commit, push, or pr") }
+        if let layout = metadata.layout, !["standard", "io"].contains(layout) { throw GenerationError("layout must be standard or io") }
         if let branch = metadata.branch {
             guard !branch.isEmpty, !branch.hasPrefix("-"),
                   !branch.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }) else {
@@ -125,6 +129,8 @@ struct ProductMetadata: Decodable, Equatable {
                 let build: String?
                 let executableName: String
                 let commitIdentity: String?
+                let gitAction: String?
+                let layout: String?
                 let mode: String?
                 let branch: String?
                 let update: Update?
@@ -139,6 +145,8 @@ struct ProductMetadata: Decodable, Equatable {
                 build: \(build.map(swiftString) ?? (automaticBuild ? "EmbeddedBuild.stamp" : "nil")),
                 executableName: \(swiftString(executableName)),
                 commitIdentity: \(commitIdentity.map(swiftString) ?? "nil"),
+                gitAction: \(gitAction.map(swiftString) ?? "nil"),
+                layout: \(layout.map(swiftString) ?? "nil"),
                 mode: \(mode.map(swiftString) ?? "nil"),
                 branch: \(branch.map(swiftString) ?? "nil"),
                 update: \(update.map { "Update(repository: \(swiftString($0.repository)), reference: \(swiftString($0.reference ?? "main")))" } ?? "nil")

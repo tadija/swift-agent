@@ -407,8 +407,8 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertEqual(record.outcome, "committed", record.detail ?? "")
         XCTAssertEqual(try git(["rev-parse", "--abbrev-ref", "HEAD"]), "HEAD")
     }
-    func testNonRepositoryIsRejected() throws {
-        XCTAssertThrowsError(try Repository(at: temporary))
+    func testOrdinaryDirectoryIsDetected() throws {
+        XCTAssertFalse(try Repository(at: temporary).isGit)
     }
     func testEmptyRepositoryIsRejected() throws {
         let empty = temporary.appendingPathComponent("empty")

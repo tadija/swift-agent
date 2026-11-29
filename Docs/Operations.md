@@ -6,7 +6,11 @@ Use `swift-agent status` for the latest outcome, branch, commit candidate and di
 
 Worktrees isolate proposed edits. Harnesses and verification commands still run with your account's permissions. Use trusted projects and commands, or run SwiftAgent in an OS sandbox.
 
-Each iteration starts a fresh agent with recent tasks, failures and changed paths from the target branch. SwiftAgent stops after two consecutive empty attempts, three consecutive failures, cancellation, timeout, or an error that needs attention. Running again continues from the SwiftAgent branch. If your development branch has diverged, start a new target with `swift-agent run --branch swift-agent/next-improvement`, or explicitly continue from the existing target tip with `--force` (see recovery below).
+Each iteration starts a fresh agent with recent tasks, failures and changed paths from the target branch. SwiftAgent stops after two consecutive empty attempts, three consecutive failures, cancellation, timeout, or an error that needs attention. Running again uses the selected delivery mode and branch; local mode defaults to the current branch. Specialized products may choose a default commit branch. To use a different target, pass `--branch`; see recovery below for branch ownership checks.
+
+`swift-agent doctor` checks that the workspace, resolved mission, verification configuration,
+and selected harness are usable. It does not execute project checks or verify harness
+authentication. Configure a persistent mission before using it with the generic CLI.
 
 ## Overnight operation
 
@@ -20,7 +24,9 @@ swift-agent doctor
 
 Time windows cap active work as well as iteration starts; the smaller of the
 iteration timeout and remaining window applies. Cleanup and process termination
-may take additional time. `--until` uses the next local HH:MM, advancing missing
+may take additional time. A window expiring before the first iteration is a normal
+successful stop, reported separately from cancellation. Completion output counts
+iterations, accepted changes, and failed attempts. `--until` uses the next local HH:MM, advancing missing
 DST times and choosing the first repeated time. Use one window flag per run.
 A window does not change the default one-iteration count; supply `--count` for
 repeated work. SIGINT, SIGTERM and `stop` terminate process groups with a bounded
@@ -84,7 +90,7 @@ needed. Never delete the data directory to bypass branch ownership checks.
 Explicit branch selection authorizes continuing an existing branch from its tip:
 
 ```sh
-swift-agent run --harness claude --branch develop --mode commit
+swift-agent run --harness claude --branch develop --mode git
 ```
 
 `--force` remains available to adopt an application's implicit default branch
@@ -128,3 +134,14 @@ CLI source update configuration. See [source updates](SourceUpdates.md) for sour
 selection, managed installation restrictions, cancellation and failure guarantees.
 You can also update a checkout, build with `swift build -c release --product swift-agent`,
 and copy `.build/release/swift-agent` to your installation directory.
+
+## Ordinary workspaces and IO
+
+Status, history, schedules, deadlines, saturation, and cancellation also work in
+ordinary directories. Locks and stop markers are kept outside ordinary workspace
+content; Git workspaces continue using Git's common directory across worktrees.
+Standard ordinary execution is direct: failed iterations can leave edits, and
+interrupted work is not automatically rolled back. IO stages proposals and keeps
+accepted output until verification succeeds. Process crashes during output
+replacement may require inspecting the adjacent `.swift-agent-previous-*` directory.
+Avoid concurrent output writers. Use Git for history, stronger isolation, and recovery.

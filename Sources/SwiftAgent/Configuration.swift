@@ -1,13 +1,20 @@
 import Foundation
 
+/// Delivery is independent of the Git action and workspace layout.
 public enum DeliveryMode: String, Codable, Sendable, CaseIterable {
-    case local, commit, push, pr
+    case local, git
 }
 
+public enum GitAction: String, Codable, Sendable, CaseIterable { case commit, push, pr }
+public enum WorkspaceLayout: String, Codable, Sendable, CaseIterable { case standard, io }
+
 public struct Configuration: Codable {
+    public var gitAction: GitAction = .commit
+    public var layout: WorkspaceLayout = .standard
+    public var inputPath: String = "input"
+    public var outputPath: String = "output"
     public var mode: DeliveryMode = .local
     public var commitIdentity: String = AgentDefinition.generic.commitIdentity
-    public var push: Bool = false
     public var harness: String?
     public var ollamaModel: String?
     public var ollamaHost: String = "http://127.0.0.1:11434"
@@ -26,17 +33,72 @@ public struct Configuration: Codable {
     public var verification: [String]?
     public var timeoutSeconds: Double = 1800
     public var maxChangedFiles: Int = 12
+    private enum CodingKeys: String, CodingKey, CaseIterable {
+        case gitAction, layout, inputPath, outputPath
+        case mode, commitIdentity, harness, customCommand, protectedPaths, instructions, prompt
+        case ollamaModel, ollamaHost, ollamaMaxTurns, ollamaContextLength
+        case maxIterations, failureLimit, saturationLimit, branch, base, baseline, verification
+        case timeoutSeconds, maxChangedFiles
+    }
+
     public init(agent: AgentDefinition = .generic) {
         mode = agent.defaultMode
+        gitAction = agent.defaultGitAction
+        layout = agent.defaultLayout
         commitIdentity = agent.commitIdentity
         saturationLimit = agent.consecutiveNoCandidateLimit
+    }
+
+    private struct SettingKey: CodingKey {
+        let stringValue: String
+        var intValue: Int? { nil }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { return nil }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let keys = try decoder.container(keyedBy: SettingKey.self).allKeys.map(\.stringValue)
+        let unknown = Set(keys).subtracting(CodingKeys.allCases.map(\.rawValue)).sorted()
+        guard unknown.isEmpty else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
+                debugDescription: "Unknown settings: " + unknown.joined(separator: ", ")))
+        }
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = Configuration()
+        gitAction = try values.decodeIfPresent(GitAction.self, forKey: .gitAction) ?? defaults.gitAction
+        layout = try values.decodeIfPresent(WorkspaceLayout.self, forKey: .layout) ?? defaults.layout
+        inputPath = try values.decodeIfPresent(String.self, forKey: .inputPath) ?? defaults.inputPath
+        outputPath = try values.decodeIfPresent(String.self, forKey: .outputPath) ?? defaults.outputPath
+        mode = try values.decodeIfPresent(DeliveryMode.self, forKey: .mode) ?? defaults.mode
+        commitIdentity = try values.decodeIfPresent(String.self, forKey: .commitIdentity) ?? defaults.commitIdentity
+        harness = try values.decodeIfPresent(String.self, forKey: .harness)
+        ollamaModel = try values.decodeIfPresent(String.self, forKey: .ollamaModel)
+        ollamaHost = try values.decodeIfPresent(String.self, forKey: .ollamaHost) ?? defaults.ollamaHost
+        ollamaMaxTurns = try values.decodeIfPresent(Int.self, forKey: .ollamaMaxTurns) ?? defaults.ollamaMaxTurns
+        ollamaContextLength = try values.decodeIfPresent(Int.self, forKey: .ollamaContextLength) ?? defaults.ollamaContextLength
+        customCommand = try values.decodeIfPresent([String].self, forKey: .customCommand)
+        protectedPaths = try values.decodeIfPresent([String].self, forKey: .protectedPaths) ?? defaults.protectedPaths
+        instructions = try values.decodeIfPresent(String.self, forKey: .instructions) ?? defaults.instructions
+        prompt = try values.decodeIfPresent(String.self, forKey: .prompt)
+        maxIterations = try values.decodeIfPresent(Int.self, forKey: .maxIterations) ?? defaults.maxIterations
+        failureLimit = try values.decodeIfPresent(Int.self, forKey: .failureLimit) ?? defaults.failureLimit
+        saturationLimit = try values.decodeIfPresent(Int.self, forKey: .saturationLimit) ?? defaults.saturationLimit
+        branch = try values.decodeIfPresent(String.self, forKey: .branch)
+        base = try values.decodeIfPresent(String.self, forKey: .base)
+        baseline = try values.decodeIfPresent([String].self, forKey: .baseline)
+        verification = try values.decodeIfPresent([String].self, forKey: .verification)
+        timeoutSeconds = try values.decodeIfPresent(Double.self, forKey: .timeoutSeconds) ?? defaults.timeoutSeconds
+        maxChangedFiles = try values.decodeIfPresent(Int.self, forKey: .maxChangedFiles) ?? defaults.maxChangedFiles
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(commitIdentity, forKey: .commitIdentity)
         try container.encode(mode, forKey: .mode)
-        try container.encode(push, forKey: .push)
+        try container.encode(gitAction, forKey: .gitAction)
+        try container.encode(layout, forKey: .layout)
+        try container.encode(inputPath, forKey: .inputPath)
+        try container.encode(outputPath, forKey: .outputPath)
         try container.encode(harness, forKey: .harness)
         try container.encode(ollamaModel, forKey: .ollamaModel)
         try container.encode(ollamaHost, forKey: .ollamaHost)
@@ -58,37 +120,48 @@ public struct Configuration: Codable {
     }
 
     public static func load(repository: Repository, agent: AgentDefinition = .generic) throws -> Configuration {
-        let configBase = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config").path
+        let xdgConfig = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil }
+        let configBase = xdgConfig ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config").path
         let urls = [URL(fileURLWithPath: configBase).appendingPathComponent(agent.stateNamespace + "/config.json"), repository.root.appendingPathComponent(agent.executableName + ".json")]
         var dictionary: [String: Any] = [:]
+        let supportedKeys = Set(CodingKeys.allCases.map(\.rawValue))
+        var sources: [String] = []
         for url in urls where FileManager.default.fileExists(atPath: url.path) {
-            guard let values = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any] else {
-                throw AgentError.message("Configuration must be a JSON object: " + url.path)
+            let values: [String: Any]
+            do {
+                guard let object = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any] else {
+                    throw AgentError.message("Expected a JSON object")
+                }
+                let unknown = Set(object.keys).subtracting(supportedKeys).sorted()
+                guard unknown.isEmpty else {
+                    throw AgentError.message("Unknown settings: " + unknown.joined(separator: ", "))
+                }
+                values = object
+            } catch {
+                throw AgentError.message("Cannot load configuration at \(url.path): \(error)")
             }
+            sources.append(url.path)
             dictionary.merge(values) { _, new in new }
-            // The explicit mode in a layer wins over its legacy push setting.
-            if values["mode"] != nil { dictionary["push"] = false }
-            else if let legacyPush = values["push"] as? Bool {
-                dictionary["mode"] = legacyPush ? "push" : "commit"
-            }
-        }
-        guard
-              Set(dictionary.keys).isSubset(of: ["mode", "ollamaModel", "ollamaHost", "ollamaMaxTurns", "ollamaContextLength", "commitIdentity", "branch", "base", "baseline", "verification", "timeoutSeconds", "maxChangedFiles", "harness", "customCommand", "prompt", "instructions", "maxIterations", "failureLimit", "saturationLimit", "push", "protectedPaths"]) else {
-            throw AgentError.message("Repository configuration contains unknown keys or is not an object")
         }
         let defaults = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Configuration(agent: agent))) as! [String: Any]
         let merged = defaults.merging(dictionary) { _, new in new }
-        let configuration = try JSONDecoder().decode(Configuration.self, from: JSONSerialization.data(withJSONObject: merged))
-        try configuration.validate()
-        return configuration
+        do {
+            let configuration = try JSONDecoder().decode(Configuration.self, from: JSONSerialization.data(withJSONObject: merged))
+            try configuration.validate()
+            return configuration
+        } catch {
+            throw AgentError.message("Invalid configuration (\(sources.joined(separator: ", "))): \(error)")
+        }
     }
-    var deliveryMode: DeliveryMode { push ? .push : mode }
+    public static func load(workspace: Workspace, agent: AgentDefinition = .generic) throws -> Configuration {
+        try load(repository: workspace, agent: agent)
+    }
 
     /// Settings as a run applies them. An application default branch fills an unset
     /// commit/push branch; nil remains the current branch or a generated PR topic branch.
     public func effective(agent: AgentDefinition) -> Configuration {
         var configuration = self
-        if branch == nil, deliveryMode == .commit || deliveryMode == .push { configuration.branch = agent.defaultBranch }
+        if branch == nil, mode == .git, gitAction != .pr { configuration.branch = agent.defaultBranch }
         return configuration
     }
 
@@ -110,8 +183,30 @@ public struct Configuration: Codable {
                 "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email]
     }
 
+    public func validate(workspace: Workspace) throws {
+        try validate()
+        guard workspace.isGit || mode == .local else {
+            throw AgentError.message("Git delivery requires a Git repository with an initial commit. Use --mode local for an ordinary directory.")
+        }
+        guard workspace.isGit || (branch == nil && base == nil) else {
+            throw AgentError.message("Branch and base settings require a Git workspace; remove --branch/--base for an ordinary directory.")
+        }
+    }
+
     func validate() throws {
         _ = try commitEnvironment()
+        if layout == .io {
+            for path in [inputPath, outputPath] {
+                guard !path.isEmpty, !path.contains("\0"), !path.hasPrefix("/"), !path.split(separator: "/").contains(where: { $0 == ".." || $0.lowercased() == ".git" }), path != "." else {
+                    throw AgentError.message("IO paths must be relative workspace directories without .. or .git")
+                }
+            }
+            let input = URL(fileURLWithPath: "/").appendingPathComponent(inputPath).standardizedFileURL.path
+            let output = URL(fileURLWithPath: "/").appendingPathComponent(outputPath).standardizedFileURL.path
+            guard input != output, !input.hasPrefix(output + "/"), !output.hasPrefix(input + "/") else {
+                throw AgentError.message("Input and output paths must not overlap")
+            }
+        }
         guard branch.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.hasPrefix("-") }) ?? true,
               base.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.hasPrefix("-") }) ?? true else {
             throw AgentError.message("Branch and base must be nonempty names or revisions")

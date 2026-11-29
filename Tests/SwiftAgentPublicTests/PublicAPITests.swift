@@ -17,6 +17,24 @@ private struct DocumentationHarness: HarnessAdapter {
 }
 
 final class PublicAPITests: XCTestCase {
+    func testOrdinaryIOWorkspaceUsingPublicAPI() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let workspace = root.appendingPathComponent("workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let agent = AgentDefinition(name: "Artifact Agent", executableName: "artifact-agent", mission: "Produce a report", defaultLayout: .io)
+        let directory = try Workspace(at: workspace)
+        XCTAssertFalse(directory.isGit)
+        let config = try Configuration.load(workspace: directory, agent: agent)
+        try config.validate(workspace: directory)
+        let record = try Runner(agent: agent).run(at: workspace, configuration: config,
+            harness: DocumentationHarness(mission: "Produce a report", path: "output/report.md"), dataDirectory: root.appendingPathComponent("state"))
+        XCTAssertEqual(record.outcome, "changed", record.detail ?? "")
+        XCTAssertEqual(record.layout, .io)
+        XCTAssertEqual(record.mode, .local)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: workspace.appendingPathComponent("output/report.md").path))
+    }
+
     func testSpecializedAgentNeedsOnlyDefinitionAndConfiguration() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let checkout = root.appendingPathComponent("project")
@@ -36,7 +54,7 @@ final class PublicAPITests: XCTestCase {
         _ = try git(["commit", "-m", "Initial"])
         let mission = "Improve one documentation example."
         let agent = AgentDefinition(name: "Documentation Agent", executableName: "doc-agent", mission: mission,
-                                    defaultMode: .commit, defaultBranch: "doc-agent/project")
+                                    defaultMode: .git, defaultBranch: "doc-agent/project")
         var config = Configuration(agent: agent)
         config.verification = ["test -s README.md"]
         let runner = Runner(agent: agent)

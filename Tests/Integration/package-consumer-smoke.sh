@@ -35,7 +35,7 @@ let update = try product.update.map {
 exit(AgentCLI.run(agent: agent, version: product.displayVersion, sourceUpdate: update))
 SWIFT
 printf '%s\n' 'Improve one usage example.' > "$fixture/Sources/DocumentationAgent/prompt.md"
-printf '%s\n' '{"name":"Documentation Agent","version":"1.2.3","build":"fixture123","executableName":"doc-agent","mode":"commit","branch":"doc-agent/project"}' > "$fixture/Sources/DocumentationAgent/agent.json"
+printf '%s\n' '{"name":"Documentation Agent","version":"1.2.3","build":"fixture123","executableName":"doc-agent","mode":"git","gitAction":"commit","branch":"doc-agent/project"}' > "$fixture/Sources/DocumentationAgent/agent.json"
 swift build --package-path "$fixture" --product doc-agent
 binary_directory=$(swift build --package-path "$fixture" --show-bin-path)
 "$binary_directory/doc-agent" --help > "$fixture/without-update"
@@ -44,7 +44,7 @@ grep -q 'Documentation Agent <doc-agent@localhost>' "$fixture/without-update"
 if "$binary_directory/doc-agent" update > "$fixture/unsupported-update" 2>&1; then exit 1; fi
 grep -q 'Self-update is unavailable' "$fixture/unsupported-update"
 # The entry point stays unchanged when optional metadata enables source updates.
-printf '%s\n' '{"name":"Documentation Agent","version":"1.2.3","build":"fixture123","executableName":"doc-agent","mode":"commit","branch":"doc-agent/project","commitIdentity":"Documentation Agent <documentation@localhost>","update":{"repository":"https://example.invalid/trusted-doc-agent"}}' > "$fixture/Sources/DocumentationAgent/agent.json"
+printf '%s\n' '{"name":"Documentation Agent","version":"1.2.3","build":"fixture123","executableName":"doc-agent","mode":"git","gitAction":"commit","branch":"doc-agent/project","commitIdentity":"Documentation Agent <documentation@localhost>","update":{"repository":"https://example.invalid/trusted-doc-agent"}}' > "$fixture/Sources/DocumentationAgent/agent.json"
 swift build --package-path "$fixture" --product doc-agent
 binary_directory=$(swift build --package-path "$fixture" --show-bin-path)
 cp "$binary_directory/doc-agent" "$fixture/doc-agent"

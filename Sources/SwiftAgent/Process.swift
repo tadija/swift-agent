@@ -48,8 +48,9 @@ public final class CommandRunner {
         guard FileManager.default.createFile(atPath: temporary.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
             throw AgentError.message("Cannot create command log")
         }
+        defer { try? FileManager.default.removeItem(at: temporary) }
         let output = try FileHandle(forWritingTo: temporary)
-        defer { try? output.close(); try? FileManager.default.removeItem(at: temporary) }
+        defer { try? output.close() }
         let input = open("/dev/null", O_RDONLY | O_CLOEXEC)
         guard input >= 0 else { throw AgentError.message("Cannot open /dev/null") }
         defer { close(input) }

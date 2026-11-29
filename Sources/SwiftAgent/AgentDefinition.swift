@@ -1,5 +1,7 @@
-/// Identity and defaults for an iterative repository agent. No mission is assumed.
+/// Identity and defaults for an iterative workspace agent. No mission is assumed.
 public struct AgentDefinition: Sendable {
+    public let defaultGitAction: GitAction
+    public let defaultLayout: WorkspaceLayout
     public let defaultMode: DeliveryMode
     public let defaultBranch: String?
     public let name: String
@@ -12,7 +14,8 @@ public struct AgentDefinition: Sendable {
     public init(name: String, executableName: String, mission: String? = nil,
                 commitIdentity: String? = nil,
                 stateNamespace: String? = nil, consecutiveNoCandidateLimit: Int = 2,
-                defaultMode: DeliveryMode = .local, defaultBranch: String? = nil) {
+                defaultMode: DeliveryMode = .local, defaultBranch: String? = nil,
+                defaultGitAction: GitAction = .commit, defaultLayout: WorkspaceLayout = .standard) {
         precondition(!name.isEmpty)
         for component in [executableName, stateNamespace ?? executableName] {
             precondition(!component.isEmpty && component != "." && component != ".." &&
@@ -20,6 +23,8 @@ public struct AgentDefinition: Sendable {
         }
         precondition(consecutiveNoCandidateLimit > 0)
         self.defaultMode = defaultMode
+        self.defaultGitAction = defaultGitAction
+        self.defaultLayout = defaultLayout
         self.defaultBranch = defaultBranch
         self.name = name
         self.executableName = executableName

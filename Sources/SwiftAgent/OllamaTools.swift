@@ -9,6 +9,7 @@ struct OllamaTools {
     let root: URL
     let protectedPaths: [String]
     let deadline: TimeInterval
+    var layout: WorkspaceLayout = .standard
     private let commands = CommandRunner()
 
     var schemas: [[String: Any]] {
@@ -16,10 +17,10 @@ struct OllamaTools {
             ["type": "function", "function": ["name": name, "description": description,
                 "parameters": ["type": "object", "properties": properties, "required": required, "additionalProperties": false]]]
         }
-        let path: [String: String] = ["type": "string", "description": "Path relative to the worktree root"]
+        let path: [String: String] = ["type": "string", "description": "Path relative to the workspace root"]
         let text: [String: String] = ["type": "string"]
         let result = [
-            tool("list_files", "List Git-tracked and unignored files, optionally below a directory. Output is capped; use a narrower directory when truncated.", ["path": path], []),
+            tool("list_files", "List workspace files, optionally below a directory. Output is capped; use a narrower directory when truncated.", ["path": path], []),
             tool("read_file", "Read UTF-8 file lines (at most 1 MiB per file). Defaults to the first 200 lines; use start_line and line_count to page.",
                  ["path": path, "start_line": ["type": "integer"], "line_count": ["type": "integer"]], ["path"]),
             tool("search", "Search files for a literal, case-sensitive string, optionally below a directory. Returns up to 100 matching lines.", ["query": text, "path": path], ["query"]),
@@ -100,8 +101,7 @@ struct OllamaTools {
         var url = base
         for part in parts where !part.isEmpty && part != "." {
             let lower = part.lowercased()
-            guard ![".git", "secrets", "credentials"].contains(lower), lower != ".env", !lower.hasPrefix(".env."),
-                  !lower.hasSuffix(".pem"), !lower.hasSuffix(".key") else { throw AgentError.message("Restricted path: \(path)") }
+            guard layout == .io || (![".git", "secrets", "credentials"].contains(lower) && lower != ".env" && !lower.hasPrefix(".env.") && !lower.hasSuffix(".pem") && !lower.hasSuffix(".key")) else { throw AgentError.message("Restricted path: \(path)") }
             url.appendPathComponent(part)
             if let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
                attributes[.type] as? FileAttributeType == .typeSymbolicLink {
@@ -112,24 +112,28 @@ struct OllamaTools {
         if writing {
             guard url != base else { throw AgentError.message("Cannot write the worktree root") }
             let relative = String(url.path.dropFirst(base.path.count + 1))
-            try ChangePolicy.validate(path: relative, protectedPaths: protectedPaths)
+            if layout == .io {
+                guard relative.hasPrefix("output/") else { throw AgentError.message("IO edits must be inside output/") }
+            } else { try ChangePolicy.validate(path: relative, protectedPaths: protectedPaths) }
         }
         return url
     }
 
     private func files(below path: String) throws -> [String] {
         let directory = try resolve(path)
-        let result = try commands.run("/usr/bin/env", ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd: root,
-                                      timeout: max(0.001, deadline - ProcessInfo.processInfo.systemUptime))
-        try checkBudget()
-        guard result.status == 0, !result.outputTruncated, result.outputIsUTF8 else {
-            throw AgentError.message("Cannot list worktree files (Git failed or output exceeded 1 MiB)")
-        }
-        return try Set(result.output.split(separator: "\0").map(String.init)).sorted().filter { path in
+        let base = root.standardizedFileURL.resolvingSymlinksInPath()
+        let fm = FileManager.default
+        guard let entries = fm.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return [] }
+        var paths: [String] = []
+        for case let url as URL in entries {
             try checkBudget()
-            guard let url = try? resolve(path), url.path == directory.path || url.path.hasPrefix(directory.path + "/") else { return false }
-            return !path.split(separator: "/").contains(where: { [".build", "node_modules", "dist", "build"].contains($0.lowercased()) })
+            if layout == .standard && [".git", ".build", "node_modules", "dist", "build"].contains(url.lastPathComponent) { entries.skipDescendants(); continue }
+            let relative = String(url.standardizedFileURL.resolvingSymlinksInPath().path.dropFirst(base.path.count + 1))
+            guard (try? resolve(relative)) != nil else { entries.skipDescendants(); continue }
+            if try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true { paths.append(relative) }
+            guard paths.count <= 10000 else { throw AgentError.message("File listing exceeds 10000 entries; select a subdirectory") }
         }
+        return paths.sorted()
     }
 
     private func read(path: String) throws -> String {

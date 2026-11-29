@@ -36,7 +36,7 @@ struct Scaffolding {
         guard version.range(of: "^[0-9]+\\.[0-9]+\\.[0-9]+$", options: .regularExpression) != nil else {
             throw AgentError.message("Scaffolding requires a release version")
         }
-        var metadata: [String: Any] = ["name": name, "executableName": identifier, "version": "0.1.0"]
+        var metadata: [String: Any] = ["name": name, "executableName": identifier, "version": "0.1.0", "mode": "local", "layout": "standard", "gitAction": "commit"]
         if let repository = options["--repository"] {
             _ = try SourceUpdateConfiguration(repository: repository)
             metadata["update"] = ["repository": repository]
@@ -86,7 +86,9 @@ struct Scaffolding {
         let agent = AgentDefinition(name: product.name, executableName: product.executableName,
             mission: EmbeddedMission.prompt, commitIdentity: product.commitIdentity,
             defaultMode: product.mode.flatMap(DeliveryMode.init(rawValue:)) ?? .local,
-            defaultBranch: product.branch)
+            defaultBranch: product.branch,
+            defaultGitAction: product.gitAction.flatMap(GitAction.init(rawValue:)) ?? .commit,
+            defaultLayout: product.layout.flatMap(WorkspaceLayout.init(rawValue:)) ?? .standard)
         do {
             let update = try product.update.map {
                 try SourceUpdateConfiguration(repository: $0.repository, reference: $0.reference)
@@ -131,7 +133,16 @@ struct Scaffolding {
         \(identifier) run
         ```
 
-        Configure a supported agent harness before running. Changes stay local by default.
+        Install and authenticate a supported coding agent CLI (or configure Ollama) before running.
+        Swift packages use `swift test` automatically. For other projects, set `verification`
+        commands in `\(identifier).json` in the target repository. Run `\(identifier) init` there
+        to create runtime defaults, and `\(identifier) doctor` to check setup.
+        Runtime settings override product defaults; they are separate from build-time `agent.json`.
+        Changes stay local by default. Ordinary directories need no Git; standard local runs
+        execute directly and unsuccessful iterations can leave edits. Use Git for stronger isolation
+        and recovery. Use `--layout io` for source material in `input/` and deliverables in `output/`;
+        existing output is refined and input is preserved. Layout and delivery are independent:
+        `--mode git --git-action commit|push|pr` works with either layout.
         The installed executable embeds its mission and metadata and needs no source checkout.
         Rebuild after editing the mission or metadata.
 

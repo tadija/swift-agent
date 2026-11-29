@@ -34,7 +34,7 @@ final class HistoryCompatibilityTests: RepositoryTestCase {
 
     func testCurrentMetadataAndHistoryPayloadSurviveRoundTrip() throws {
         var object = legacyRecord()
-        object.merge(["mode": "pr", "checkout": "/tmp/checkout", "pullRequest": "https://github.com/fixture/repo/pull/1", "sessionID": "session", "harness": "codex", "terminal": true,
+        object.merge(["mode": "git", "gitAction": "pr", "checkout": "/tmp/checkout", "pullRequest": "https://github.com/fixture/repo/pull/1", "sessionID": "session", "harness": "codex", "terminal": true,
                       "phaseSeconds": ["Harness": 1.25], "finished": 2, "phase": "Cleanup",
                       "baseline": "base", "commit": "tip", "task": "Improve fixture",
                       "paths": ["value.txt"], "detail": "Recorded detail",
@@ -43,8 +43,19 @@ final class HistoryCompatibilityTests: RepositoryTestCase {
         let record = try decode(object)
         let roundTrip = try JSONDecoder().decode(Record.self, from: JSONEncoder().encode(record))
         let encoded = try JSONEncoder().encode(roundTrip)
+        object["mode"] = "git"
+        object["gitAction"] = "pr"
+        object["layout"] = "standard"
         let actual = try JSONSerialization.jsonObject(with: encoded) as! NSDictionary
         XCTAssertEqual(actual, object as NSDictionary)
+    }
+
+    func testRemovedDeliveryModesAreRejected() throws {
+        for mode in ["commit", "push", "pr"] {
+            var object = legacyRecord()
+            object["mode"] = mode
+            XCTAssertThrowsError(try decode(object))
+        }
     }
 
     func testMalformedMetadataAndMissingRequiredFieldsStillFail() throws {

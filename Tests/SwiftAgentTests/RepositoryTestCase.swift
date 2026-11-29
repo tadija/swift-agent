@@ -55,5 +55,5 @@ class RepositoryTestCase: XCTestCase {
 extension AgentDefinition {
     static let testAgent = AgentDefinition(name: "Swift Agent", executableName: "swift-agent",
                                           mission: "Improve one fixture with a verified change.",
-                                          defaultMode: .commit, defaultBranch: "swift-agent/project")
+                                          defaultMode: .git, defaultBranch: "swift-agent/project")
 }

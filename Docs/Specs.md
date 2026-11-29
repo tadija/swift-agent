@@ -1,10 +1,43 @@
-# Repository agent engine and CLI specification
+# SwiftAgent workspace engine and CLI specification
 
 SwiftAgent is a harness-agnostic Swift framework for autonomous, iterative
-repository agents. It supplies mechanism; each application supplies its mission.
+workspace-based agents. It supplies mechanism; each application supplies its mission.
 The engine is independent of CLI parsing and particular applications.
 
-## Iteration contract
+## Execution model
+
+Mission defines the assignment. Workspace layout (`standard` by default or `io`)
+and delivery (`local` by default or `git`) are independent. Git actions are `commit`
+(default), `push`, and `pr`. Configuration encodes delivery mode and Git action
+separately.
+
+A workspace automatically detects Git capabilities. Ordinary directories run
+standard missions directly without initializing Git. Lightweight file fingerprints
+track outcomes; failed, cancelled, or rejected iterations can leave filesystem
+changes. There are no filesystem snapshots, comprehensive rollback, or conflict
+synchronization. Git delivery fails early outside a valid committed repository,
+before CLI harness discovery. Branch/base settings require Git.
+
+IO stages optional `input/` and existing `output/`, supports regular binary files
+and nested directories, rejects input mutations, and discards intermediate files.
+Only output enters the candidate. Accepted output is reused in later iterations.
+Ordinary IO verifies its proposal before replacing output; Git IO uses the same
+worktree verification and publication path as standard Git workspaces. Output
+replacement uses lightweight staging, not a transactional filesystem. Relative
+nonoverlapping path overrides are supported; symlinks and special files are
+unsupported. Arbitrary shell commands are not sandboxed. IO explicitly stages output,
+including ignored artifact files. Input need not be tracked. Use Git for stronger
+isolation and recovery.
+
+All combinations share harnesses, mission handling, bounded sessions, saturation,
+scheduling, cancellation, checks, history, and reporting. Filesystem execution and
+Git publication supply backend-specific mechanics within the common Runner.
+No assignment is required to contain code or tests; checks can validate artifacts.
+Ordinary standard workspaces detect Swift packages; otherwise checks default to none.
+IO defaults to no checks unless configured.
+Git standard layout retains its explicit verification policy for compatibility.
+
+## Git iteration contract
 
 1. Validate configuration and resolve the session's Markdown mission.
 2. Acquire the agent's repository lock across linked worktrees and data roots.
@@ -14,20 +47,21 @@ The engine is independent of CLI parsing and particular applications.
 5. Create an isolated detached worktree and capture baseline check results.
 6. Invoke a fresh harness with the execution contract, mission, guidance, and
    bounded branch history. The harness must not commit, push, or change refs.
-7. Stage and inspect the candidate. Enforce protected paths, file/diff limits,
-   binary/symlink/submodule restrictions, secret heuristics, and ref integrity.
+7. Stage and inspect the candidate. Enforce configured protected paths, file limits,
+   symlink/submodule restrictions and ref integrity. Standard layout additionally
+   enforces binary/diff/secret heuristics; IO permits arbitrary output artifacts.
 8. Run final verification on the exact proposed tree in another fresh worktree.
    Checks must succeed and leave that tree unchanged. Harness build artifacts
    are not shared with final verification.
 9. Apply verified changes without staging in local mode, or create at most one
-   commit and advance the target from its expected prior ref. Push/PR modes then
+   commit and advance the target from its expected prior ref. Push/PR actions then
    publish the branch remotely. Never publish rejected or failed candidates.
 10. Persist outcomes, paths, checks, timings, diagnostics, and commit provenance.
 
 The default is local changes on the current branch. Local mode snapshots existing
 file edits with a temporary index and checks for concurrent changes before applying
 the candidate patch; it leaves the user's index untouched. Other local branches
-use existing or retained worktrees. Commit modes exclude existing edits from the
+use existing or retained worktrees. Git delivery excludes existing edits from the
 candidate and fast-forward checked-out targets only when Git can preserve them.
 Explicit push and PR modes use non-forced pushes to origin; PR mode creates or
 reuses a GitHub PR through authenticated `gh`. `--force` never resets history or
@@ -40,7 +74,9 @@ consecutive no-candidate bounds stop work. Cancellation terminates process group
 with a bounded TERM grace period followed by KILL. Dirty implementation worktrees
 are preserved on cancellation/timeouts; interrupted candidates require inspection.
 A fresh harness starts each iteration. Reliable normalized monetary budgets are
-unavailable. Scheduling generates wrappers and native service definitions without
+unavailable. A window expiring during setup before any iteration exits successfully;
+cancellation uses exit status 130. Completion summaries report iteration/change/failure
+counts and announce consecutive-stop limits only when reached. Scheduling generates wrappers and native service definitions without
 enabling them. History uses atomic JSON files and requires no daemon or database.
 
 Outcomes: `changed`, `committed`, `pushed`, `pr_opened`, `no_candidate`, `rejected`, `verification_failed`,
@@ -71,7 +107,11 @@ remain separate; the entry point maps product defaults into `AgentDefinition`,
 and runtime overrides retain precedence. The generic executable has no default mission.
 
 The CLI exposes init, run, config, status, history, stop, doctor, harnesses,
-schedule, and an optional source updater owned by SwiftAgentCLI. Source updates
+schedule, and an optional source updater owned by SwiftAgentCLI. `doctor` validates
+the resolved mission and availability of verification configuration before probing the
+harness; it does not run checks or verify authentication. Configuration diagnostics
+identify source files and unknown setting names. Relative/empty XDG base directories
+are ignored. Repository lock files must not be followed through symlinks. Source updates
 are explicitly opted into through typed CLI configuration; optional product metadata provides plain
 repository/reference data. The core runtime and the build plugin
 perform no updates. See [source update specification](SourceUpdates.md).

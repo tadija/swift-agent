@@ -44,24 +44,24 @@ grep -q 'changed on main' "$fixture/local"
 [ -z "$(git diff --cached)" ]
 [ "$(cat value.txt)" = after ]
 git restore value.txt
-"$agent" run --mode commit > "$fixture/commit"
+"$agent" run --mode git --git-action commit > "$fixture/commit"
 grep -q 'committed on main' "$fixture/commit"
 [ -z "$(git status --porcelain)" ]
 export DELIVERY_VALUE=develop
-"$agent" run --mode commit --branch develop > "$fixture/develop"
+"$agent" run --mode git --git-action commit --branch develop > "$fixture/develop"
 grep -q 'committed on develop' "$fixture/develop"
 [ "$(git show develop:value.txt)" = develop ]
 [ "$(cat value.txt)" = after ]
 git init -q --bare "$fixture/remote.git"
 git remote add origin "$fixture/remote.git"
 export DELIVERY_VALUE=pushed
-"$agent" run --branch develop --mode push > "$fixture/push"
+"$agent" run --branch develop --mode git --git-action push > "$fixture/push"
 grep -q 'pushed on develop' "$fixture/push"
 [ "$(git --git-dir="$fixture/remote.git" rev-parse develop)" = "$(git rev-parse develop)" ]
 [ ! -e "$DELIVERY_GH_LOG" ]
 # Explicit CLI mode and branch override the repository's push/develop defaults.
 cp swift-agent.json "$fixture/original-config"
-sed 's/^{/{"mode":"push","branch":"develop",/' swift-agent.json > "$fixture/configured"
+sed 's/^{/{"mode":"git","gitAction":"push","branch":"develop",/' swift-agent.json > "$fixture/configured"
 mv "$fixture/configured" swift-agent.json
 export DELIVERY_VALUE=cli-override
 before=$(git --git-dir="$fixture/remote.git" rev-parse develop)
@@ -71,15 +71,25 @@ grep -q 'changed on main' "$fixture/override"
 cp "$fixture/original-config" swift-agent.json
 git restore value.txt
 export DELIVERY_VALUE=pr
-"$agent" run --mode pr > "$fixture/pr-run"
+"$agent" run --mode git --git-action pr > "$fixture/pr-run"
 grep -q 'pr_opened on swift-agent-change-' "$fixture/pr-run"
 topic=$(sed -n 's/^pr_opened on \([^ ]*\).*/\1/p' "$fixture/pr-run")
 grep -q -- "--head $topic --base main" "$DELIVERY_GH_LOG"
 grep -q 'https://github.com/fixture/repo/pull/1' "$fixture/pr-run"
 export DELIVERY_VALUE=updated-pr
-"$agent" run --mode pr --branch "$topic" > "$fixture/pr-update"
+"$agent" run --mode git --git-action pr --branch "$topic" > "$fixture/pr-update"
 [ "$(grep -c '^pr create ' "$DELIVERY_GH_LOG")" = 1 ]
 [ "$(git symbolic-ref --short HEAD)" = main ]
-if "$agent" run --mode branch > "$fixture/invalid" 2>&1; then exit 1; fi
-grep -q -- '--mode must be local, commit, push, or pr' "$fixture/invalid"
+# Removed delivery modes and the push property must fail instead of being normalized.
+for mode in commit push pr branch; do
+    if "$agent" run --mode "$mode" > "$fixture/invalid-mode" 2>&1; then exit 1; fi
+    grep -q -- '--mode must be local or git' "$fixture/invalid-mode"
+done
+cp swift-agent.json "$fixture/current-config"
+for setting in '"push":true' '"push":false' '"mode":"commit"' '"mode":"push"' '"mode":"pr"'; do
+    printf '{%s}\n' "$setting" > swift-agent.json
+    if "$agent" config > "$fixture/invalid-config" 2>&1; then exit 1; fi
+    grep -q 'swift-agent.json' "$fixture/invalid-config"
+done
+cp "$fixture/current-config" swift-agent.json
 printf 'Delivery CLI smoke test passed\n'
