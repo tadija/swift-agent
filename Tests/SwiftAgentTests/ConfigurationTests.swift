@@ -11,8 +11,8 @@ final class ConfigurationTests: XCTestCase {
             XCTAssertEqual(try commands.run("/usr/bin/env", ["git"] + args, cwd: fixture).status, 0)
         }
         let agent = AgentDefinition(name: "Scout", executableName: "scout", defaultMode: .git, defaultBranch: "bsa")
-        let repository = try Repository(at: fixture)
-        let defaults = try Configuration.load(repository: repository, agent: agent)
+        let repository = try Workspace(at: fixture)
+        let defaults = try Configuration.load(workspace: repository, agent: agent)
         XCTAssertEqual(defaults.mode, .git)
         XCTAssertEqual(defaults.gitAction, .commit)
         XCTAssertNil(defaults.branch)
@@ -24,7 +24,7 @@ final class ConfigurationTests: XCTestCase {
             ("{\"gitAction\":\"push\",\"branch\":\"develop\"}", .git, .push)
         ] {
             try Data(json.utf8).write(to: path)
-            let configuration = try Configuration.load(repository: repository, agent: agent)
+            let configuration = try Configuration.load(workspace: repository, agent: agent)
             XCTAssertEqual(configuration.mode, mode)
             XCTAssertEqual(configuration.gitAction, action)
             XCTAssertEqual(configuration.branch, "develop")
@@ -32,11 +32,11 @@ final class ConfigurationTests: XCTestCase {
         }
         for json in ["{\"mode\":\"local\"}", "{\"mode\":\"git\",\"gitAction\":\"pr\"}"] {
             try Data(json.utf8).write(to: path)
-            XCTAssertNil(try Configuration.load(repository: repository, agent: agent).effective(agent: agent).branch)
+            XCTAssertNil(try Configuration.load(workspace: repository, agent: agent).effective(agent: agent).branch)
         }
         for json in ["{\"mode\":\"branch\"}", "{\"mode\":42}", "{\"branch\":\"\"}"] {
             try Data(json.utf8).write(to: path)
-            XCTAssertThrowsError(try Configuration.load(repository: repository, agent: agent))
+            XCTAssertThrowsError(try Configuration.load(workspace: repository, agent: agent))
         }
     }
 
@@ -69,10 +69,10 @@ final class ConfigurationTests: XCTestCase {
         // A unique namespace keeps the fixture independent of user configuration.
         let agent = AgentDefinition(name: "Fixture", executableName: "fixture-" + UUID().uuidString)
         let path = fixture.appendingPathComponent(agent.executableName + ".json")
-        let repository = try Repository(at: fixture)
+        let repository = try Workspace(at: fixture)
         for json in ["{\"mode\":\"commit\"}", "{\"mode\":\"push\"}", "{\"mode\":\"pr\"}", "{\"push\":true}", "{\"push\":false}", "[]", "{", "{\"maxIterations\":\"three\"}", "{\"maxIterations\":0}", "{\"verificaton\":[],\"maxIteration\":3}"] {
             try Data(json.utf8).write(to: path)
-            XCTAssertThrowsError(try Configuration.load(repository: repository, agent: agent)) { error in
+            XCTAssertThrowsError(try Configuration.load(workspace: repository, agent: agent)) { error in
                 XCTAssertTrue(String(describing: error).contains(path.path), "\(error)")
                 if json.contains("verificaton") {
                     XCTAssertTrue(String(describing: error).contains("Unknown settings: maxIteration, verificaton"))
@@ -84,8 +84,8 @@ final class ConfigurationTests: XCTestCase {
     func testDefaultEncodingIncludesAutomaticSettingsAsNull() throws {
         let data = try JSONEncoder().encode(Configuration(agent: .testAgent))
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        XCTAssertEqual(object.count, 24)
-        for key in ["prompt", "ollamaModel", "harness", "customCommand", "branch", "base", "baseline", "verification"] {
+        XCTAssertEqual(object.count, 27)
+        for key in ["missionName", "completionCriteria", "harnesses", "prompt", "ollamaModel", "harness", "customCommand", "branch", "base", "baseline", "verification"] {
             XCTAssertTrue(object[key] is NSNull, "Expected null default for \(key)")
         }
         let decoded = try JSONDecoder().decode(Configuration.self, from: data)

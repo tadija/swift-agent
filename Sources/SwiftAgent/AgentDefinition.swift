@@ -7,6 +7,7 @@ public struct AgentDefinition: Sendable {
     public let name: String
     public let executableName: String
     public let mission: String?
+    public let completionCriteria: String?
     public let commitIdentity: String
     public let stateNamespace: String
     public let consecutiveNoCandidateLimit: Int
@@ -15,7 +16,7 @@ public struct AgentDefinition: Sendable {
                 commitIdentity: String? = nil,
                 stateNamespace: String? = nil, consecutiveNoCandidateLimit: Int = 2,
                 defaultMode: DeliveryMode = .local, defaultBranch: String? = nil,
-                defaultGitAction: GitAction = .commit, defaultLayout: WorkspaceLayout = .standard) {
+                defaultGitAction: GitAction = .commit, defaultLayout: WorkspaceLayout = .standard, completionCriteria: String? = nil) {
         precondition(!name.isEmpty)
         for component in [executableName, stateNamespace ?? executableName] {
             precondition(!component.isEmpty && component != "." && component != ".." &&
@@ -29,6 +30,7 @@ public struct AgentDefinition: Sendable {
         self.name = name
         self.executableName = executableName
         self.mission = mission
+        self.completionCriteria = completionCriteria
         self.commitIdentity = commitIdentity ?? "\(name) <\(executableName)@localhost>"
         self.stateNamespace = stateNamespace ?? executableName
         self.consecutiveNoCandidateLimit = consecutiveNoCandidateLimit

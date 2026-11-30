@@ -1,0 +1,48 @@
+#!/bin/sh
+set -eu
+agent=${1:?usage: missions-smoke.sh /absolute/path/to/swift-agent}
+fixture=$(mktemp -d)
+trap 'rm -rf "$fixture"' EXIT HUP INT TERM
+export XDG_CONFIG_HOME="$fixture/config"
+export XDG_DATA_HOME="$fixture/data"
+mkdir -p "$fixture/project/input" "$fixture/bin"
+cd "$fixture/project"
+printf 'name: Ada\n' > input/person.txt
+export PATH="$fixture/bin:$PATH"
+"$agent" missions | grep -q data-extraction
+"$agent" missions documentation | grep -q 'Documentation improvement'
+cat > "$fixture/bin/extract" <<'HARNESS'
+#!/bin/sh
+case "$1" in *'Structured data extraction'*'Completion criteria:'*) ;; *) exit 2;; esac
+grep -q 'name: Ada' input/person.txt
+printf '[{"name":"Ada","source":"person.txt"}]\n' > output/records.json
+printf 'Extract records\n'
+HARNESS
+cat > "$fixture/bin/claude" <<'HARNESS'
+#!/bin/sh
+if [ "$1" = --help ]; then printf '%s\n' '--print --permission-mode'; exit; fi
+test -s output/records.json
+printf 'Processed person.txt; extracted Ada with its source; no missing values or ambiguities.\n' > output/report.md
+printf 'Review extracted records\nSWIFT_AGENT_MISSION_COMPLETE\n'
+HARNESS
+chmod +x "$fixture/bin/extract" "$fixture/bin/claude"
+printf '%s\n' '{"prompt":"missing-overridden.md","harnesses":["custom","claude"],"customCommand":["extract","{prompt}"],"baseline":[],"verification":["test -s output/records.json"]}' > swift-agent.json
+if "$agent" run --mission data-extraction --prompt missing.md > "$fixture/conflict" 2>&1; then exit 1; fi
+grep -q 'Choose --mission or --prompt' "$fixture/conflict"
+"$agent" run --mission data-extraction --layout io --count 5 > "$fixture/finite"
+grep -q '2 iteration(s): 2 change(s), 0 failure(s)' "$fixture/finite"
+grep -q 'Mission completed' "$fixture/finite"
+"$agent" history > "$fixture/history"
+grep -q '\[custom\]' "$fixture/history"
+grep -q '\[claude\]' "$fixture/history"
+cat > "$fixture/bin/document" <<'HARNESS'
+#!/bin/sh
+case "$1" in *'Documentation improvement'*) ;; *) exit 2;; esac
+printf 'Document usage\nSWIFT_AGENT_MISSION_COMPLETE\n'
+HARNESS
+chmod +x "$fixture/bin/document"
+printf '%s\n' '{"harness":"custom","customCommand":["document","{prompt}"]}' > swift-agent.json
+"$agent" run --mission documentation --count 5 > "$fixture/continuous"
+grep -q '2 consecutive attempts without a candidate' "$fixture/continuous"
+if grep -q 'Mission completed' "$fixture/continuous"; then exit 1; fi
+printf 'Mission library, rotation, finite IO, and continuous CLI smoke test passed\n'

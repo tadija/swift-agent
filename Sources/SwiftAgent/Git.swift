@@ -71,6 +71,3 @@ public struct Workspace {
     }
     func refs() throws -> String { try git(["for-each-ref", "--format=%(refname) %(objectname)"]) }
 }
-
-/// Compatibility name for workspace-based APIs introduced before 0.2.2.
-public typealias Repository = Workspace

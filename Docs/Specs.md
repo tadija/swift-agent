@@ -80,13 +80,15 @@ counts and announce consecutive-stop limits only when reached. Scheduling genera
 enabling them. History uses atomic JSON files and requires no daemon or database.
 
 Outcomes: `changed`, `committed`, `pushed`, `pr_opened`, `no_candidate`, `rejected`, `verification_failed`,
-`harness_failed`, `timed_out`, `cancelled`, `interrupted`.
+`harness_failed`, `timed_out`, `cancelled`, `interrupted`, `completed`.
 
 ## Mission and security boundary
 
 Definitions provide name, executable, optional mission, commit identity, namespaces,
-and no-candidate limit, default delivery mode, and default branch. CLI prompt > repository prompt > global prompt > definition
-mission. A generic run requires an explicit mission; blank/invalid files fail.
+and no-candidate limit, default delivery mode, and default branch. Mission text uses
+configured prompt > named bundled mission > definition mission; configuration layers
+are CLI > repository > global > product defaults. A generic run requires an explicit
+mission; blank/invalid files fail.
 The engine contract cannot be overridden by mission or project instructions.
 
 Worktrees isolate Git contents, not account privileges. Harnesses, Ollama shell
@@ -106,7 +108,7 @@ identity, and embedding guarantees. Build-time metadata and runtime configuratio
 remain separate; the entry point maps product defaults into `AgentDefinition`,
 and runtime overrides retain precedence. The generic executable has no default mission.
 
-The CLI exposes init, run, config, status, history, stop, doctor, harnesses,
+The CLI exposes init, run, config, status, history, stop, doctor, missions, harnesses,
 schedule, and an optional source updater owned by SwiftAgentCLI. `doctor` validates
 the resolved mission and availability of verification configuration before probing the
 harness; it does not run checks or verify authentication. Configuration diagnostics
@@ -129,3 +131,7 @@ configuration creation without exposing project generation. Generation must be
 atomic, refuse existing destinations, and perform no builds or Git operations.
 See [build tooling](BuildTooling.md#agent-project-scaffolding) for the interface,
 templates, defaults, and generation guarantees.
+
+Bundled missions, ordered sequential harness rotation, and finite completion follow
+[Configuration](Configuration.md#reusable-missions-rotation-and-completion). All use
+the same iteration engine and acceptance checks; no execution strategy is added.

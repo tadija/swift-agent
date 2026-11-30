@@ -21,6 +21,7 @@ public enum AgentCLI {
           history          List recorded iterations for this repository
           stop             Request cancellation of the active session
           doctor           Check the repository, harness, and verification configuration
+          missions [NAME]  List bundled missions or print one as Markdown
           harnesses        List built-in harness availability
           schedule         Manage generated daily schedule files
 
@@ -28,6 +29,9 @@ public enum AgentCLI {
           --count N                         Maximum iterations (default: 1)
           --duration DURATION | --until HH:MM
                                             Execution window, e.g. 4h; or local stop time
+          --completion-criteria TEXT        Define successful completion for this run
+          --mission NAME                    Select a bundled mission (IO missions need --layout io)
+          --harnesses NAMES                 Comma-separated ordered round-robin harnesses
           --harness NAME                    codex, claude, pi, opencode, gemini, ollama, or custom
           --ollama-model NAME               Installed Ollama model with tool support
           --ollama-host URL                 Ollama server URL
@@ -82,7 +86,7 @@ public enum AgentCLI {
         Cancellation.install()
         do {
             let args = arguments
-            let commands = ["update", "init", "run", "config", "status", "history", "stop", "doctor", "harnesses", "schedule"]
+            let commands = ["update", "init", "run", "config", "status", "history", "stop", "doctor", "harnesses", "missions", "schedule"]
             let commandHelp = args.last == "--help" && (
                 (args.count == 2 && commands.contains(args[0])) ||
                 (args.count == 3 && args[0] == "schedule" && ["add", "list", "remove"].contains(args[1]))
@@ -115,8 +119,12 @@ public enum AgentCLI {
                     data.append(0x0A)
                     try data.write(to: destination, options: .withoutOverwriting)
                     print("Created \(destination.path)")
+                case "missions":
+                    guard args.count <= 2 else { throw AgentError.message("Use missions [NAME]") }
+                    if args.count == 2 { print(try Missions.named(args[1]).markdown) }
+                    else { for mission in Missions.all { print("\(mission.name): \(mission.summary)") } }
                 case "run":
-                    var configuration = try Configuration.load(repository: Repository(at: directory), agent: agent)
+                    var configuration = try Configuration.load(workspace: Workspace(at: directory), agent: agent)
                     var yolo = false
                     var force = false
                     var skipChecks = false
@@ -138,7 +146,7 @@ public enum AgentCLI {
                             index += 1
                             continue
                         }
-                        guard ["--layout", "--git-action", "--prompt", "--ollama-model", "--ollama-host", "--instructions", "--identity", "--mode", "--branch", "--base", "--count", "--harness", "--duration", "--until"].contains(args[index]), index + 1 < args.count else {
+                        guard ["--completion-criteria", "--mission", "--harnesses", "--layout", "--git-action", "--prompt", "--ollama-model", "--ollama-host", "--instructions", "--identity", "--mode", "--branch", "--base", "--count", "--harness", "--duration", "--until"].contains(args[index]), index + 1 < args.count else {
                             throw AgentError.message("Unknown or incomplete option: \(args[index]). See \(agent.executableName) --help.")
                         }
                         if args[index] == "--duration" {
@@ -172,25 +180,32 @@ public enum AgentCLI {
                         else if args[index] == "--identity" { configuration.commitIdentity = args[index + 1] }
                         else if args[index] == "--ollama-model" { configuration.ollamaModel = args[index + 1] }
                         else if args[index] == "--ollama-host" { configuration.ollamaHost = args[index + 1] }
-                        else if args[index] == "--harness" { configuration.harness = args[index + 1] }
+                        else if args[index] == "--completion-criteria" { configuration.completionCriteria = args[index + 1] }
+                        else if args[index] == "--mission" { configuration.missionName = args[index + 1]; configuration.prompt = nil }
+                        else if args[index] == "--harnesses" { configuration.harnesses = args[index + 1].components(separatedBy: ",") }
+                        else if args[index] == "--harness" { configuration.harness = args[index + 1]; configuration.harnesses = nil }
                         else {
                             guard let count = Int(args[index + 1]), count > 0 else { throw AgentError.message("--count requires a positive integer") }
                             configuration.maxIterations = count
                         }
                         index += 2
                     }
+                    guard !(args.contains("--mission") && args.contains("--prompt")),
+                          !(args.contains("--harness") && args.contains("--harnesses")) else {
+                        throw AgentError.message("Choose --mission or --prompt, and --harness or --harnesses")
+                    }
                     let workspace = try Workspace(at: directory)
                     try configuration.validate(workspace: workspace)
-                    _ = try configuration.mission(repository: workspace, agent: agent)
+                    _ = try configuration.mission(workspace: workspace, agent: agent)
                     configuration.protectedPaths.append(agent.executableName + ".json")
-                    let harness = try Harnesses.select(configuration: configuration, directory: directory, yolo: yolo)
-                    if yolo { print("YOLO mode enabled for \(harness.name).") }
-                    print("Harness: \(harness.name). Up to \(configuration.maxIterations) iterations…")
-                    let records = try runner.runSession(at: directory, configuration: configuration, harness: harness, deadline: deadline, force: force, skipChecks: skipChecks, onProgress: { message in
+                    let harnesses = try Harnesses.selectAll(configuration: configuration, directory: directory, yolo: yolo)
+                    if yolo { print("YOLO mode enabled.") }
+                    print("Harnesses: \(harnesses.map(\.name).joined(separator: ", ")). Up to \(configuration.maxIterations) iterations…")
+                    let records = try runner.runSession(at: directory, configuration: configuration, harnesses: harnesses, deadline: deadline, force: force, skipChecks: skipChecks, onProgress: { message in
                         FileHandle.standardError.write(Data((message + "\n").utf8))
                     }) { record in
-                        print("\(record.outcome) on \(record.branch)\(record.commit.map { " (\($0))" } ?? "")")
-                        if let checkout = record.checkout, record.outcome == "changed" { print("Changes left in \(checkout)") }
+                        print("\(record.outcome) on \(record.branch)\(record.commit.map { " (\($0))" } ?? "") [\(record.harness)]")
+                        if let checkout = record.checkout, record.mode == .local && !record.paths.isEmpty && record.succeeded { print("Changes left in \(checkout)") }
                         if let url = record.pullRequest { print("Pull request: \(url)") }
                         if let finished = record.finished {
                             let phases = ["Setup", "Baseline", "Harness", "Review", "Verification", "Publication", "Cleanup"]
@@ -212,7 +227,8 @@ public enum AgentCLI {
                     let changes = records.filter { $0.succeeded && !$0.paths.isEmpty }.count
                     let failures = records.filter { !$0.succeeded || $0.terminal }.count
                     print("Completed \(records.count) iteration(s): \(changes) change(s), \(failures) failure(s).")
-                    if records.count < configuration.maxIterations && !record.terminal {
+                    if record.outcome == "completed" { print("Mission completed.") }
+                    if records.count < configuration.maxIterations && !record.terminal && record.outcome != "completed" {
                         let emptyStreak = records.reversed().prefix { $0.succeeded && $0.paths.isEmpty }.count
                         let failureStreak = records.reversed().prefix { !$0.succeeded }.count
                         if emptyStreak >= configuration.saturationLimit {
@@ -256,12 +272,12 @@ public enum AgentCLI {
                     }
                     let encoder = JSONEncoder()
                     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-                    print(String(decoding: try encoder.encode(Configuration.load(repository: Repository(at: directory), agent: agent).effective(agent: agent)), as: UTF8.self))
+                    print(String(decoding: try encoder.encode(Configuration.load(workspace: Workspace(at: directory), agent: agent).effective(agent: agent)), as: UTF8.self))
                 case "harnesses":
                     guard args.count == 1 else { throw AgentError.message("harnesses takes no options") }
                     let configuration: Configuration
-                    if let repository = try? Repository(at: directory) {
-                        configuration = try Configuration.load(repository: repository, agent: agent)
+                    if let repository = try? Workspace(at: directory) {
+                        configuration = try Configuration.load(workspace: repository, agent: agent)
                     } else { configuration = Configuration(agent: agent) }
                     for adapter in Harnesses.builtins(yolo: false, configuration: configuration) {
                         do {
@@ -271,28 +287,28 @@ public enum AgentCLI {
                     }
                 case "doctor":
                     guard args.count == 1 else { throw AgentError.message("doctor takes no options") }
-                    let repository = try Repository(at: directory)
-                    let configuration = try Configuration.load(repository: repository, agent: agent)
+                    let repository = try Workspace(at: directory)
+                    let configuration = try Configuration.load(workspace: repository, agent: agent)
                     try configuration.validate(workspace: repository)
-                    _ = try configuration.mission(repository: repository, agent: agent)
+                    _ = try configuration.mission(workspace: repository, agent: agent)
                     guard !repository.isGit || configuration.layout == .io || configuration.verification != nil || FileManager.default.fileExists(atPath: repository.root.appendingPathComponent("Package.swift").path) else {
                         throw AgentError.message("No verification configured. Set verification commands in \(agent.executableName).json (or [] to explicitly skip them).")
                     }
-                    let harness = try Harnesses.select(configuration: configuration, directory: directory)
-                    try harness.detect(in: directory)
+                    let harnesses = try Harnesses.selectAll(configuration: configuration, directory: directory)
+                    for harness in harnesses { try harness.detect(in: directory) }
                     func describe(_ commands: [String]?) -> String? {
                         commands.map { $0.isEmpty ? "skipped" : $0.joined(separator: "; ") }
                     }
-                    print("Workspace (\(repository.isGit ? "Git" : "ordinary directory")) and mission OK. Harness: \(harness.name). Baseline: \(describe(configuration.baseline) ?? "same as verification"). Verification: \(describe(configuration.verification) ?? "automatic Swift detection; otherwise configure verification")")
+                    print("Workspace (\(repository.isGit ? "Git" : "ordinary directory")) and mission OK. Harnesses: \(harnesses.map(\.name).joined(separator: ", ")). Baseline: \(describe(configuration.baseline) ?? "same as verification"). Verification: \(describe(configuration.verification) ?? "automatic Swift detection; otherwise configure verification")")
                 case "history":
                     guard args.count == 1 else { throw AgentError.message("history takes no options") }
                     for record in try runner.history(at: directory) {
-                        print("\(record.started) \(record.outcome) \(record.branch) \(record.commit ?? "") [\(record.id)]")
+                        print("\(record.started) \(record.outcome) \(record.branch) \(record.commit ?? "") [\(record.harness)] [\(record.id)]")
                     }
                 case "status":
                     guard args.count == 1 else { throw AgentError.message("status takes no options") }
                     if let record = try runner.status(at: directory) {
-                        print("Session: \(record.sessionID)\nBranch: \(record.branch)\nOutcome: \(record.outcome)")
+                        print("Session: \(record.sessionID)\nBranch: \(record.branch)\nOutcome: \(record.outcome)\nHarness: \(record.harness)")
                         print("Mode: \(record.mode.rawValue). Layout: \(record.layout?.rawValue ?? "standard"). Git action: \(record.gitAction?.rawValue ?? "none")")
                         if let checkout = record.checkout { print("Checkout: \(checkout)") }
                         if let url = record.pullRequest { print("Pull request: \(url)") }

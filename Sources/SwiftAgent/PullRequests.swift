@@ -7,7 +7,7 @@ struct PullRequests {
                                 environment: ["GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"])
     }
 
-    private func run(_ arguments: [String], repository: Repository, timeout: TimeInterval) throws -> String {
+    private func run(_ arguments: [String], repository: Workspace, timeout: TimeInterval) throws -> String {
         if Cancellation.shouldStop { throw AgentError.message("cancelled") }
         guard timeout > 0 else { throw AgentError.message("timed_out") }
         let result = try command(arguments, repository.root, timeout)
@@ -18,11 +18,11 @@ struct PullRequests {
         return result.output.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    func check(repository: Repository, timeout: TimeInterval) throws {
+    func check(repository: Workspace, timeout: TimeInterval) throws {
         _ = try run(["auth", "status"], repository: repository, timeout: timeout)
     }
 
-    func publish(repository: Repository, branch: String, base: String, title: String, bodyFile: URL,
+    func publish(repository: Workspace, branch: String, base: String, title: String, bodyFile: URL,
                  timeout: TimeInterval) throws -> String {
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         let output = try run(["pr", "list", "--state", "open", "--head", branch, "--base", base,

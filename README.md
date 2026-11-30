@@ -146,7 +146,7 @@ built on SwiftAgent's shared engine and CLI.
 Add the package dependency and the `SwiftAgent` product to your target:
 
 ```swift
-.package(url: "https://github.com/tadija/swift-agent.git", .upToNextMinor(from: "0.2.2"))
+.package(url: "https://github.com/tadija/swift-agent.git", .upToNextMinor(from: "0.2.3"))
 // In your target's dependencies:
 .product(name: "SwiftAgent", package: "swift-agent")
 ```
@@ -173,3 +173,23 @@ covers results, custom harnesses, cancellation, and the optional shared `SwiftAg
 - [Documentation](Docs/README.md) — configuration, operations, product tooling, and APIs.
 - [Specification](Docs/Specs.md) — intended execution and safety guarantees.
 - [Testing](Docs/Tests.md) — complete suite and integration checks on macOS and Linux.
+
+### Reusable and finite missions
+
+```sh
+swift-agent missions
+swift-agent missions documentation
+swift-agent run --mission documentation --harnesses codex,claude --count 6
+swift-agent run --mission data-extraction --layout io --count 10
+```
+
+The bundled library includes documentation improvement, code review, release notes,
+translation, and structured data extraction. IO assignments read `input/` and refine
+`output/` across iterations. Provide translation language/schema requirements in input.
+Finite missions stop with `completed` only after a completion claim passes verification
+and acceptance, including when existing output already fulfills the objective.
+Continuous missions retain no-candidate saturation behavior. Configure artifact checks
+for stronger completion assurance. Harness rotation is sequential, advances on every
+attempt, and restarts with the first harness each session. Custom prompt files and
+embedded product missions remain supported. See [configuration](Docs/Configuration.md)
+for precedence, criteria, and rotation details.

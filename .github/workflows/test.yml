@@ -2,30 +2,32 @@ name: Swift
 on: [push, pull_request]
 permissions:
   contents: read
+concurrency:
+  group: swift-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-          - os: ubuntu-latest
+          - os: xcode-27
+          - os: ubuntu-24.04
             container: swift:6.4-noble
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
     steps:
       - uses: actions/checkout@v4
-      - name: Set up Swift on macOS
-        if: runner.os == 'macOS'
-        run: |
-          curl --fail --location --retry 3 \
-            https://download.swift.org/swift-6.4.3-release/xcode/swift-6.4.3-RELEASE/swift-6.4.3-RELEASE-osx.pkg \
-            --output "$RUNNER_TEMP/swift.pkg"
-          sudo installer -pkg "$RUNNER_TEMP/swift.pkg" -target /
-          echo '/Library/Developer/Toolchains/swift-6.4.3-RELEASE.xctoolchain/usr/bin' >> "$GITHUB_PATH"
       - run: swift --version
       - name: Complete test suite
-        run: SWIFT_AGENT_INTEGRATION_TESTS=1 swift test --parallel --num-workers 4
+        run: SWIFT_AGENT_INTEGRATION_TESTS=1 swift test --parallel --num-workers 4 --xunit-output "$RUNNER_TEMP/swift-agent-tests.xml"
+      - name: Save test timings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.os }}
+          path: ${{ runner.temp }}/swift-agent-tests.xml
+          if-no-files-found: ignore
       - run: sh Tests/Integration/build-tool-smoke.sh
       - run: sh Tests/Integration/build-stamp-smoke.sh
       - run: sh Tests/Integration/scaffolding-smoke.sh
@@ -39,6 +41,7 @@ jobs:
       - run: sh Tests/Integration/generic-cli-smoke.sh /tmp/swift-agent-bin/swift-agent
       - run: sh Tests/Integration/cli-commands-smoke.sh /tmp/swift-agent-bin/swift-agent
       - run: sh Tests/Integration/delivery-smoke.sh /tmp/swift-agent-bin/swift-agent
+      - run: sh Tests/Integration/missions-smoke.sh /tmp/swift-agent-bin/swift-agent
       - name: Package tested CLI
         run: |
           mkdir -p dist/swift-agent

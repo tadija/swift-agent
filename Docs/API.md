@@ -35,7 +35,7 @@ import SwiftAgent
 let directory = URL(fileURLWithPath: "/path/to/repository")
 let agent = AgentDefinition(name: "Documentation Agent", executableName: "doc-agent",
                             mission: "Improve one missing or incorrect usage example.")
-var configuration = try Configuration.load(repository: Workspace(at: directory), agent: agent)
+var configuration = try Configuration.load(workspace: Workspace(at: directory), agent: agent)
 configuration.maxIterations = 3
 let harness = try Harnesses.select(configuration: configuration, directory: directory)
 let records = try Runner(agent: agent).runSession(
@@ -112,8 +112,8 @@ See [source updater lifecycle and trust boundary](SourceUpdates.md).
 ## Workspace APIs
 
 `Workspace(at:)` accepts ordinary directories and Git checkouts; `isGit` reports
-capabilities. `Repository` is a source-compatible alias. Existing parameter labels
-such as `Configuration.load(repository:)` remain available.
+capabilities. Load configuration with `Configuration.load(workspace:)` and resolve
+mission text with `configuration.mission(workspace:agent:)`.
 
 Set `configuration.mode = .local` or `.git`, `configuration.gitAction = .commit`,
 and `configuration.layout = .standard` or `.io` independently. IO path overrides
@@ -125,3 +125,13 @@ Ordinary standard execution has no rollback.
 Specialized Git agents can declare `"mode": "git", "gitAction": "commit"` and a
 product branch in `agent.json`. Map generated `gitAction` and `layout` into the
 definition defaults when adopting those product fields.
+
+Mission library and finite sessions use the shared Runner. `Missions.all` and
+`Missions.named(_:)` expose compiled Markdown and optional completion criteria.
+Set `Configuration.missionName`, `completionCriteria`, or `harnesses` as needed.
+`Runner.runSession(at:configuration:...)` selects configured adapters;
+`runSession(at:configuration:harnesses:...)` accepts an ordered nonempty collection
+of adapters for embedding and deterministic tests. The existing single-adapter APIs
+remain compatible and explicitly use their supplied adapter. `Record.succeeded`
+includes `completed`; consumers switching on outcome strings should handle it.
+Completion does not set `terminal`, which continues to indicate an operational stop.

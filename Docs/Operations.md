@@ -145,3 +145,10 @@ interrupted work is not automatically rolled back. IO stages proposals and keeps
 accepted output until verification succeeds. Process crashes during output
 replacement may require inspecting the adjacent `.swift-agent-previous-*` directory.
 Avoid concurrent output writers. Use Git for history, stronger isolation, and recovery.
+
+Finite missions stop successfully with `completed` after verification and result
+acceptance. This differs from no-candidate saturation, failures, cancellation, and
+execution limits. A new invocation starts a new session and resets harness rotation
+to its first slot; completion is not a persistent scheduling disable flag. Scheduled
+runs reevaluate the mission and can complete again without changes. Finite missions
+still obey all configured execution bounds while their objective remains unfinished.

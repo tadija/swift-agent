@@ -323,3 +323,50 @@ must leave that workspace unchanged; other repository content is not copied ther
 Git cannot represent empty directories. Git checkout publication also retains its
 normal protections against overlapping user edits or untracked files; commit or
 move conflicting files, or choose another branch, before retrying.
+
+## Reusable missions, rotation, and completion
+
+`missionName` selects a compiled-in Markdown mission. `swift-agent missions` lists
+names and recommended layouts; `swift-agent missions NAME` prints the Markdown.
+The library never downloads resources. Set `layout` explicitly: documentation and
+code-review use standard; release-notes, translation, and data-extraction use io.
+Library missions do not silently change execution limits, layout, or delivery.
+
+Mission text precedence is configured `prompt` > `missionName` > embedded definition
+mission. Configuration layers remain product defaults < global < workspace < CLI.
+`--mission NAME` clears a configured prompt; `--prompt PATH` replaces the named
+mission including its built-in completion criteria. Supplying both flags is an error.
+`--completion-criteria TEXT` overrides runtime `completionCriteria`, which explicitly
+overrides built-in criteria and can accompany custom or embedded missions.
+AgentDefinition also accepts optional completion criteria.
+Custom prompts should supply criteria appropriate to their own assignment.
+
+`harnesses: ["codex", "claude"]` takes precedence over `harness`. Every selected
+adapter is validated and detected before execution. `--harnesses codex,claude`
+sets an ordered rotation; `--harness codex` clears a configured rotation. Both flags
+together are an error. Empty collections and unknown/unavailable adapters fail.
+Duplicate names are permitted and represent repeated slots. Custom and Ollama settings
+remain shared configuration; this is not per-harness model routing.
+
+Rotation starts at slot zero for each new session and advances once per attempted
+iteration, including failures and no-candidate results. There are no hidden retries.
+New invocations, including recovery after interruption or a publication retry, restart
+at slot zero. Each iteration reads previously accepted output/branch results. Existing
+ordinary standard workspace failure semantics still apply: failed edits may remain.
+
+Finite criteria appear in runtime context. A harness claims completion by ending its
+final response with the exact standalone line `SWIFT_AGENT_MISSION_COMPLETE`.
+Only missions with criteria honor this marker. Claims pass the same checks and result
+acceptance as other iterations, including unchanged completion (no empty commit).
+Successful publication precedes `completed`; commit and PR provenance remain in history.
+`completed` is successful and stops the session, independently of saturation or limits.
+Criteria are natural-language instructions, not a semantic proof: configure verification
+commands to mechanically check deliverables. `--skip-checks` retains its existing meaning.
+
+[Finite IO example](Examples/finite-io.json) shows a bounded extraction assignment
+with rotation and basic artifact checks. Copy it to `swift-agent.json`, put source
+material and any schema in `input/`, then run `swift-agent run`. Checks should be
+adapted to the actual schema; baseline is empty because deliverables may not exist
+yet. Existing failure, saturation, count, timeout, and scheduling bounds still apply
+before an objective is fulfilled. To run a custom finite assignment, use
+`swift-agent run --prompt assignment.md --layout io --completion-criteria "Every input document has a reviewed output counterpart" --count 10`.

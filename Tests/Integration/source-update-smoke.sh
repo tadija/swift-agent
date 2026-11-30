@@ -18,14 +18,16 @@ SWIFT
 git init -q -b main
 git add .
 git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm Fixture
-swift build -c release --product swift-agent
+# The seed only needs to invoke update. The updater itself must perform the real
+# release build; CI also builds and tests the packaged release CLI separately.
+swift build --product swift-agent
 mkdir -p "$fixture/bin"
-cp .build/release/swift-agent "$fixture/bin/"
+cp .build/debug/swift-agent "$fixture/bin/"
 before=$("$fixture/bin/swift-agent" --version)
 # This is the actual upstream entry point, generated metadata, CLI and updater.
 "$fixture/bin/swift-agent" update > "$fixture/update"
 grep -q 'Installed Swift Agent .*source ' "$fixture/update"
 [ "$("$fixture/bin/swift-agent" --version)" = "$before" ]
 sh Tests/Integration/generic-cli-smoke.sh "$fixture/bin/swift-agent"
-sh Tests/Integration/cli-commands-smoke.sh "$fixture/bin/swift-agent"
+# Detailed CLI command coverage runs separately against the packaged release CLI.
 printf 'Upstream source update smoke test passed\n'

@@ -147,7 +147,7 @@ extension Runner {
         return response
     }
 
-    func directIteration(repo: Repository, config: Configuration, harness: any HarnessAdapter, store: StateStore, sessionID: String, mission: String, deadline: TimeInterval, skipChecks: Bool, onProgress: (String) -> Void) throws -> Record {
+    func directIteration(repo: Workspace, config: Configuration, harness: any HarnessAdapter, store: StateStore, sessionID: String, mission: String, deadline: TimeInterval, skipChecks: Bool, onProgress: (String) -> Void) throws -> Record {
         let fm = FileManager.default
         var record = Record(id: UUID().uuidString.lowercased(), sessionID: sessionID, harness: harness.name, repository: repo.root.path, branch: "workspace", started: Date(), outcome: "running")
         record.mode = .local
@@ -220,7 +220,7 @@ extension Runner {
                 try WorkspaceFiles.validatePath(output, within: repo.root)
                 try WorkspaceFiles.deliver(proposal.appendingPathComponent(config.outputPath), to: output)
             }
-            record.outcome = record.paths.isEmpty ? "no_candidate" : "changed"
+            record.outcome = Planner.claimsCompletion(response.output, configuration: config) ? "completed" : (record.paths.isEmpty ? "no_candidate" : "changed")
         } catch {
             if record.outcome == "running" { let reason = String(describing: error); record.outcome = ["cancelled", "timed_out"].contains(reason) ? reason : "rejected" }
             record.detail = String(describing: error)

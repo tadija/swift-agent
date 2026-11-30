@@ -16,7 +16,7 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertEqual(try git(["status", "--porcelain"]), "")
     }
     func testExpiredDeadlineDoesNotInvokeHarness() throws {
-        let config = try Configuration.load(repository: Repository(at: checkout), agent: .testAgent)
+        let config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
         let records = try Runner(agent: .testAgent).runSession(at: checkout, configuration: config,
             harness: FakeHarness { _ in XCTFail("Expired session invoked harness"); return self.success() },
             dataDirectory: data, deadline: Date(timeIntervalSinceNow: -1))
@@ -28,7 +28,7 @@ final class RunnerTests: RepositoryTestCase {
     }
 
     func testSessionStopsAtSaturation() throws {
-        var config = try Configuration.load(repository: Repository(at: checkout), agent: .testAgent)
+        var config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
         config.maxIterations = 100
         let records = try Runner(agent: .testAgent).runSession(at: checkout, configuration: config,
             harness: FakeHarness(action: { _ in self.success() }), dataDirectory: data)
@@ -38,7 +38,7 @@ final class RunnerTests: RepositoryTestCase {
     }
 
     func testSessionCountUsesFreshWorktrees() throws {
-        var config = try Configuration.load(repository: Repository(at: checkout), agent: .testAgent)
+        var config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
         config.maxIterations = 2
         var seen: Set<URL> = []
         let records = try Runner(agent: .testAgent).runSession(at: checkout, configuration: config,
@@ -92,7 +92,7 @@ final class RunnerTests: RepositoryTestCase {
     func testCommitIdentitiesSetAuthorAndCommitterWithoutChangingGitConfig() throws {
         let inheritedAuthor = ProcessInfo.processInfo.environment["GIT_AUTHOR_NAME"]
         for (index, identity) in ["Swift Agent <swift-agent@localhost>", "Custom Scout <custom@example.invalid>", "git"].enumerated() {
-            var config = try Configuration.load(repository: Repository(at: checkout), agent: .testAgent)
+            var config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
             if index != 0 { config.commitIdentity = identity }
             config.branch = "identity-\(index)"
             let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
@@ -110,7 +110,7 @@ final class RunnerTests: RepositoryTestCase {
 
     func testCommitIdentityConfigAndValidation() throws {
         try write("swift-agent.json", #"{"commitIdentity":"Config Scout <config@example.invalid>"}"#)
-        let loaded = try Configuration.load(repository: Repository(at: checkout), agent: .testAgent)
+        let loaded = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
         XCTAssertEqual(loaded.commitIdentity, "Config Scout <config@example.invalid>")
         XCTAssertEqual(try loaded.commitEnvironment()["GIT_AUTHOR_EMAIL"], "config@example.invalid")
         for identity in ["", "Scout", "<email>", "Scout <>", "Scout <a b>", "Scout <a> trailing", "Scout\nOther <email>", "Scout <a\0b>", "Scout <<email>>"] {
@@ -173,11 +173,11 @@ final class RunnerTests: RepositoryTestCase {
 
     func testBaselineConfigRejectsEmptyCommandsButAcceptsEmptyArray() throws {
         try write("swift-agent.json", #"{"baseline":[],"verification":[]}"#)
-        let config = try Configuration.load(repository: Repository(at: checkout), agent: .testAgent)
+        let config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
         XCTAssertEqual(config.baseline, [])
         XCTAssertEqual(config.verification, [])
         try write("swift-agent.json", #"{"baseline":["  "],"verification":[]}"#)
-        XCTAssertThrowsError(try Configuration.load(repository: Repository(at: checkout), agent: .testAgent))
+        XCTAssertThrowsError(try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent))
     }
 
     func testHarnessFailureDoesNotCommitAndCleansWorktree() throws {
@@ -254,7 +254,7 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertEqual(record.outcome, "cancelled")
         XCTAssertEqual(try git(["rev-list", "--all", "--count"]), "1")
         Cancellation.requested = 0
-        let store = try StateStore(repository: Repository(at: checkout), dataDirectory: data)
+        let store = try StateStore(repository: Workspace(at: checkout), dataDirectory: data)
         let partial = store.directory.appendingPathComponent("worktree-" + record.id).appendingPathComponent("value.txt")
         XCTAssertEqual(try String(contentsOf: partial, encoding: .utf8), "after\n")
     }
@@ -285,13 +285,13 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertEqual(try git(["rev-parse", first.branch]), first.commit)
     }
     func testRepositoryLockSpansDifferentStateRoots() throws {
-        let repo = try Repository(at: checkout)
+        let repo = try Workspace(at: checkout)
         let lock = try RepositoryLock(at: repo.commonDirectory.appendingPathComponent("swift-agent.lock"))
         defer { lock.release() }
         XCTAssertThrowsError(try run { _ in self.success() })
     }
     func testInterruptedRecordIsReconciledBeforeRestart() throws {
-        let repo = try Repository(at: checkout)
+        let repo = try Workspace(at: checkout)
         let store = try StateStore(repository: repo, dataDirectory: data)
         try store.save(Record(id: "interrupted-test", sessionID: "interrupted-session", harness: "fixture", repository: checkout.path, branch: "swift-agent/project", started: Date(), outcome: "running"))
         let record = try run { _ in self.success() }
@@ -309,7 +309,7 @@ final class RunnerTests: RepositoryTestCase {
     }
     func testUnknownConfigurationKeyIsRejected() throws {
         try write("swift-agent.json", "{\"verificaton\":[\"true\"]}")
-        XCTAssertThrowsError(try Configuration.load(repository: Repository(at: checkout), agent: .testAgent))
+        XCTAssertThrowsError(try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent))
     }
 
     func testExistingUnownedBranchIsNeverAdopted() throws {
@@ -327,7 +327,7 @@ final class RunnerTests: RepositoryTestCase {
         try git(["add", "."])
         try git(["commit", "-m", "Diverge from target"])
         let head = try git(["rev-parse", "HEAD"])
-        var config = try Configuration.load(repository: Repository(at: checkout), agent: .testAgent)
+        var config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
         config.branch = "existing"
         let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
             XCTAssertEqual(try String(contentsOf: cwd.appendingPathComponent("value.txt"), encoding: .utf8), "existing work\n")
@@ -377,7 +377,7 @@ final class RunnerTests: RepositoryTestCase {
     func testForceDoesNotOverwriteConcurrentBranchChanges() throws {
         try git(["branch", "existing"])
         let original = try git(["rev-parse", "HEAD"])
-        var config = try Configuration.load(repository: Repository(at: checkout), agent: .testAgent)
+        var config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
         config.branch = "existing"
         let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
             try self.write("value.txt", "improvement\n", at: cwd)
@@ -394,8 +394,8 @@ final class RunnerTests: RepositoryTestCase {
         let linked = temporary.appendingPathComponent("linked")
         try git(["worktree", "add", "--detach", linked.path])
         defer { _ = try? git(["worktree", "remove", "--force", linked.path]) }
-        let main = try Repository(at: checkout)
-        let other = try Repository(at: linked)
+        let main = try Workspace(at: checkout)
+        let other = try Workspace(at: linked)
         XCTAssertEqual(main.commonDirectory, other.commonDirectory)
         let lock = try RepositoryLock(at: main.commonDirectory.appendingPathComponent("swift-agent.lock"))
         defer { lock.release() }
@@ -408,17 +408,17 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertEqual(try git(["rev-parse", "--abbrev-ref", "HEAD"]), "HEAD")
     }
     func testOrdinaryDirectoryIsDetected() throws {
-        XCTAssertFalse(try Repository(at: temporary).isGit)
+        XCTAssertFalse(try Workspace(at: temporary).isGit)
     }
     func testEmptyRepositoryIsRejected() throws {
         let empty = temporary.appendingPathComponent("empty")
         try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
         try git(["init"], at: empty)
-        XCTAssertThrowsError(try Repository(at: empty))
+        XCTAssertThrowsError(try Workspace(at: empty))
     }
     func testConfigurationRejectsBooleanLimits() throws {
         try write("swift-agent.json", "{\"timeoutSeconds\":true}")
-        XCTAssertThrowsError(try Configuration.load(repository: Repository(at: checkout), agent: .testAgent))
+        XCTAssertThrowsError(try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent))
     }
     func testNewSymlinkIsRejected() throws {
         let record = try run { cwd in
@@ -458,7 +458,7 @@ final class RunnerTests: RepositoryTestCase {
         try assertNoCommit()
     }
     func testCorruptHistoryBlocksUnsafeRestart() throws {
-        let store = try StateStore(repository: Repository(at: checkout), dataDirectory: data)
+        let store = try StateStore(repository: Workspace(at: checkout), dataDirectory: data)
         try Data("invalid JSON".utf8).write(to: store.directory.appendingPathComponent("latest.json"))
         XCTAssertThrowsError(try run { _ in XCTFail("Must not resume with corrupt history"); return self.success() })
     }

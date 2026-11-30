@@ -30,7 +30,7 @@ public struct Scheduler {
     public func add(repository: URL, executable: String, at: String, duration: String) throws -> LocalSchedule {
         _ = try ExecutionWindow.until(at)
         _ = try ExecutionWindow.duration(duration)
-        let repo = try Repository(at: repository)
+        let repo = try Workspace(at: repository)
         let schedule = LocalSchedule(id: UUID().uuidString.lowercased(), repository: repo.root.path,
                                      executable: executable, at: at, duration: duration, timezone: TimeZone.current.identifier)
         let stem = directory.appendingPathComponent(schedule.id)

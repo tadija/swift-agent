@@ -15,6 +15,9 @@ public struct Configuration: Codable {
     public var outputPath: String = "output"
     public var mode: DeliveryMode = .local
     public var commitIdentity: String = AgentDefinition.generic.commitIdentity
+    public var missionName: String?
+    public var completionCriteria: String?
+    public var harnesses: [String]?
     public var harness: String?
     public var ollamaModel: String?
     public var ollamaHost: String = "http://127.0.0.1:11434"
@@ -35,6 +38,7 @@ public struct Configuration: Codable {
     public var maxChangedFiles: Int = 12
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case gitAction, layout, inputPath, outputPath
+        case missionName, completionCriteria, harnesses
         case mode, commitIdentity, harness, customCommand, protectedPaths, instructions, prompt
         case ollamaModel, ollamaHost, ollamaMaxTurns, ollamaContextLength
         case maxIterations, failureLimit, saturationLimit, branch, base, baseline, verification
@@ -42,6 +46,7 @@ public struct Configuration: Codable {
     }
 
     public init(agent: AgentDefinition = .generic) {
+        completionCriteria = agent.completionCriteria
         mode = agent.defaultMode
         gitAction = agent.defaultGitAction
         layout = agent.defaultLayout
@@ -71,6 +76,9 @@ public struct Configuration: Codable {
         outputPath = try values.decodeIfPresent(String.self, forKey: .outputPath) ?? defaults.outputPath
         mode = try values.decodeIfPresent(DeliveryMode.self, forKey: .mode) ?? defaults.mode
         commitIdentity = try values.decodeIfPresent(String.self, forKey: .commitIdentity) ?? defaults.commitIdentity
+        missionName = try values.decodeIfPresent(String.self, forKey: .missionName)
+        completionCriteria = try values.decodeIfPresent(String.self, forKey: .completionCriteria)
+        harnesses = try values.decodeIfPresent([String].self, forKey: .harnesses)
         harness = try values.decodeIfPresent(String.self, forKey: .harness)
         ollamaModel = try values.decodeIfPresent(String.self, forKey: .ollamaModel)
         ollamaHost = try values.decodeIfPresent(String.self, forKey: .ollamaHost) ?? defaults.ollamaHost
@@ -99,6 +107,9 @@ public struct Configuration: Codable {
         try container.encode(layout, forKey: .layout)
         try container.encode(inputPath, forKey: .inputPath)
         try container.encode(outputPath, forKey: .outputPath)
+        try container.encode(missionName, forKey: .missionName)
+        try container.encode(completionCriteria, forKey: .completionCriteria)
+        try container.encode(harnesses, forKey: .harnesses)
         try container.encode(harness, forKey: .harness)
         try container.encode(ollamaModel, forKey: .ollamaModel)
         try container.encode(ollamaHost, forKey: .ollamaHost)
@@ -119,10 +130,10 @@ public struct Configuration: Codable {
         try container.encode(maxChangedFiles, forKey: .maxChangedFiles)
     }
 
-    public static func load(repository: Repository, agent: AgentDefinition = .generic) throws -> Configuration {
+    public static func load(workspace: Workspace, agent: AgentDefinition = .generic) throws -> Configuration {
         let xdgConfig = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil }
         let configBase = xdgConfig ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config").path
-        let urls = [URL(fileURLWithPath: configBase).appendingPathComponent(agent.stateNamespace + "/config.json"), repository.root.appendingPathComponent(agent.executableName + ".json")]
+        let urls = [URL(fileURLWithPath: configBase).appendingPathComponent(agent.stateNamespace + "/config.json"), workspace.root.appendingPathComponent(agent.executableName + ".json")]
         var dictionary: [String: Any] = [:]
         let supportedKeys = Set(CodingKeys.allCases.map(\.rawValue))
         var sources: [String] = []
@@ -152,9 +163,6 @@ public struct Configuration: Codable {
         } catch {
             throw AgentError.message("Invalid configuration (\(sources.joined(separator: ", "))): \(error)")
         }
-    }
-    public static func load(workspace: Workspace, agent: AgentDefinition = .generic) throws -> Configuration {
-        try load(repository: workspace, agent: agent)
     }
 
     /// Settings as a run applies them. An application default branch fills an unset
@@ -195,6 +203,13 @@ public struct Configuration: Codable {
 
     func validate() throws {
         _ = try commitEnvironment()
+        if let missionName { _ = try Missions.named(missionName) }
+        if let harnesses, harnesses.isEmpty || harnesses.contains(where: { $0.isEmpty }) {
+            throw AgentError.message("harnesses must contain at least one nonempty harness name")
+        }
+        if let completionCriteria, completionCriteria.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw AgentError.message("completionCriteria must not be empty")
+        }
         if layout == .io {
             for path in [inputPath, outputPath] {
                 guard !path.isEmpty, !path.contains("\0"), !path.hasPrefix("/"), !path.split(separator: "/").contains(where: { $0 == ".." || $0.lowercased() == ".git" }), path != "." else {

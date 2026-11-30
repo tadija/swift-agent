@@ -72,7 +72,7 @@ final class HistoryCompatibilityTests: RepositoryTestCase {
     }
 
     func testLegacyHistorySupportsStatusPromptAndContinuedRuns() throws {
-        let store = try StateStore(repository: Repository(at: checkout), dataDirectory: data)
+        let store = try StateStore(repository: Workspace(at: checkout), dataDirectory: data)
         let bytes = try JSONSerialization.data(withJSONObject: legacyRecord())
         try bytes.write(to: store.directory.appendingPathComponent("legacy-record.json"))
         try bytes.write(to: store.directory.appendingPathComponent("latest.json"))
@@ -87,7 +87,7 @@ final class HistoryCompatibilityTests: RepositoryTestCase {
     }
 
     func testLegacyInterruptedRecordIsRecoveredBeforeContinuedRun() throws {
-        let store = try StateStore(repository: Repository(at: checkout), dataDirectory: data)
+        let store = try StateStore(repository: Workspace(at: checkout), dataDirectory: data)
         var object = legacyRecord()
         object["outcome"] = "running"
         let bytes = try JSONSerialization.data(withJSONObject: object)

@@ -5,18 +5,18 @@ final class PromptTests: RepositoryTestCase {
     func testMissionOverrideKeepsContractAndGuidanceSeparate() throws {
         try write("mission.md", "Custom mission: document the importer.\n")
         try write("swift-agent.json", #"{"prompt":"mission.md","instructions":"Keep examples concise."}"#)
-        let repo = try Repository(at: checkout)
-        var config = try Configuration.load(repository: repo, agent: .testAgent)
-        XCTAssertEqual(try config.mission(repository: repo, agent: .testAgent), "Custom mission: document the importer.\n")
+        let repo = try Workspace(at: checkout)
+        var config = try Configuration.load(workspace: repo, agent: .testAgent)
+        XCTAssertEqual(try config.mission(workspace: repo, agent: .testAgent), "Custom mission: document the importer.\n")
         let prompt = try Runner(agent: .testAgent).prompt(at: checkout, configuration: config, dataDirectory: data)
         XCTAssertTrue(prompt.hasPrefix(Planner.executionContract))
         XCTAssertTrue(prompt.contains("Keep examples concise."))
         XCTAssertFalse(prompt.contains("correctness, reliability, warnings"))
         try write("cli.md", "CLI mission")
         config.prompt = checkout.appendingPathComponent("cli.md").path
-        XCTAssertEqual(try config.mission(repository: repo, agent: .testAgent), "CLI mission")
+        XCTAssertEqual(try config.mission(workspace: repo, agent: .testAgent), "CLI mission")
         config.prompt = nil
-        XCTAssertEqual(try config.mission(repository: repo, agent: .testAgent), AgentDefinition.testAgent.mission)
+        XCTAssertEqual(try config.mission(workspace: repo, agent: .testAgent), AgentDefinition.testAgent.mission)
     }
 
     func testInvalidExplicitPromptsFailBeforeHarnessExecutionOrStateChanges() throws {

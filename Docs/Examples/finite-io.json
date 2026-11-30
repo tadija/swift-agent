@@ -1,0 +1,12 @@
+{
+  "missionName": "data-extraction",
+  "layout": "io",
+  "mode": "local",
+  "harnesses": ["codex", "claude"],
+  "maxIterations": 10,
+  "baseline": [],
+  "verification": [
+    "test -s output/records.json",
+    "test -s output/report.md"
+  ]
+}

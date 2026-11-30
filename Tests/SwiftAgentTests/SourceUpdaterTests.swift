@@ -156,7 +156,12 @@ final class SourceUpdaterTests: XCTestCase {
         XCTAssertEqual(AgentCLI.run(agent: agent, arguments: ["update"]), 1)
     }
 
+    /// Three clean release builds belong to the opt-in integration suite, alongside
+    /// ExternalIntegrationTests. Command/argument and failure cases above stay fast.
     func testLocalRepositoryEndToEnd() throws {
+        guard ProcessInfo.processInfo.environment["SWIFT_AGENT_INTEGRATION_TESTS"] == "1" else {
+            throw XCTSkip("Run with SWIFT_AGENT_INTEGRATION_TESTS=1 to enable external integration tests")
+        }
         try fixture { root, destination, _, _ in
             let source = root.appendingPathComponent("source")
             try files.createDirectory(at: source.appendingPathComponent("Sources/fixture"), withIntermediateDirectories: true)

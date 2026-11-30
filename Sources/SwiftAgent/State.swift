@@ -51,7 +51,7 @@ public struct Record: Codable {
 }
 
 extension Record {
-    public var succeeded: Bool { ["changed", "committed", "pushed", "pr_opened", "no_candidate"].contains(outcome) }
+    public var succeeded: Bool { ["completed", "changed", "committed", "pushed", "pr_opened", "no_candidate"].contains(outcome) }
 
     private enum CodingKeys: String, CodingKey {
         case gitAction, layout
@@ -91,7 +91,7 @@ extension Record {
 
 struct StateStore {
     let directory: URL
-    init(repository: Repository, dataDirectory: URL?, agent: AgentDefinition = .generic) throws {
+    init(repository: Workspace, dataDirectory: URL?, agent: AgentDefinition = .generic) throws {
         // Hex encoding is stable and collision-free, unlike Swift's randomized Hasher.
         let identity = repository.commonDirectory.path.utf8.map { String(format: "%02x", $0) }.joined()
         // Split long identities into path components to respect filesystem component limits.

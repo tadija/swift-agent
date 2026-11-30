@@ -24,7 +24,7 @@ let package = Package(
     platforms: [.macOS(.v13)],
     products: [.executable(name: "doc-agent", targets: ["doc-agent"])],
     dependencies: [
-        .package(url: "https://github.com/tadija/swift-agent.git", .upToNextMinor(from: "0.2.2"))
+        .package(url: "https://github.com/tadija/swift-agent.git", .upToNextMinor(from: "0.2.3"))
     ],
     targets: [
         .executableTarget(
@@ -275,3 +275,10 @@ Generation validates inputs, writes into a temporary sibling directory, and move
 it into place only after all six files are complete. Existing destinations,
 including empty directories and symlinks, are refused. The parent must exist.
 No Git initialization, builds, commits, or remote operations occur during init.
+
+Generated products continue to own their embedded Markdown mission and defaults.
+They inherit mission selection, rotation, and completion through SwiftAgentCLI;
+no new product metadata keys or generated strategies are required. Finite products
+can pass `completionCriteria:` to `AgentDefinition`, or configure runtime criteria.
+Keep specialized mission text in the product. For an IO product, use `--layout io`
+when scaffolding and describe completion in its prompt and runtime criteria.

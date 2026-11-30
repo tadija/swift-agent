@@ -16,10 +16,12 @@ sh Tests/Integration/generic-cli-smoke.sh /tmp/swift-agent-bin/swift-agent
 sh Tests/Integration/cli-commands-smoke.sh /tmp/swift-agent-bin/swift-agent
 sh Tests/Integration/delivery-smoke.sh /tmp/swift-agent-bin/swift-agent
 sh Tests/Integration/workspace-smoke.sh /tmp/swift-agent-bin/swift-agent
+sh Tests/Integration/missions-smoke.sh /tmp/swift-agent-bin/swift-agent
 ```
 
-`swift test` skips the opt-in external Swift package fixture. The full command
-above includes it. Tests use local Git repositories, temporary directories, fake
+`swift test` skips the two opt-in clean-build fixtures: automatic Swift-package
+verification and real source updates through a tag, branch, and commit. The full
+command above includes both. Tests use local Git repositories, temporary directories, fake
 harnesses, simulated Ollama conversations, and mock HTTP transport. No live
 models, paid APIs, installed agent CLIs, or Ollama server are needed.
 
@@ -74,8 +76,10 @@ points that copy's metadata to itself, installs it, and invokes the actual
 repository. Permission tests skip under privileged users; run them unprivileged
 to exercise directory permission errors.
 
-CI runs these checks on macOS and Linux, installs the release executable outside
-the checkout, and packages it as a workflow artifact. Product-specific tests
+CI uses the preinstalled Swift toolchain on `xcode-27` and the official
+`swift:6.4-noble` container on `ubuntu-24.04`, without downloading a custom
+toolchain. The macOS runner produces ARM64 artifacts. CI installs the release
+executable outside the checkout and packages it as a workflow artifact. Product-specific tests
 belong in the consuming application's repository.
 
 ## Delivery modes
@@ -100,7 +104,7 @@ and action defaults and programmatic IO use. `workspace-smoke.sh` exercises actu
 CLI parsing, ordinary workspaces, repeated IO delivery, all Git actions, diagnostics,
 status, and history without contacting a remote service.
 
-### 0.2.2 verification
+### Release verification
 
 Validated on macOS arm64 with `SWIFT_AGENT_INTEGRATION_TESTS=1 swift test --parallel
 --num-workers 4`: all 135 tests passed, including the external Swift-package
@@ -108,3 +112,43 @@ fixture. All nine integration smoke scripts passed: build tooling, build stamps,
 scaffolding, independent package consumer, source updates, generic CLI, CLI commands,
 delivery, and workspace/IO. Git pushes used disposable local bare repositories;
 GitHub PR calls used fixtures. Linux and live harness services were not exercised.
+
+
+## Mission library, rotation, and completion
+
+`MissionExecutionTests` covers catalog discovery, custom/named/embedded resolution,
+criteria replacement, configuration round trips, deterministic rotation after failures,
+session restart, multi-iteration IO completion, unchanged verified completion, failed
+verification, rejected input mutations, and accepted local/Git completion. Continuous
+missions ignore completion markers. `missions-smoke.sh` exercises the actual CLI with
+custom and Claude stand-ins, a bundled finite IO assignment, history provenance, and
+continuous no-candidate saturation. No live model service is required.
+
+Validated on macOS arm64 for the mission-library changes with
+`SWIFT_AGENT_INTEGRATION_TESTS=1 swift test --parallel --num-workers 4`: all 142 tests
+passed. Representative smoke checks passed for missions/rotation/finite IO/continuous
+behavior, generic CLI, CLI commands, delivery, workspace/IO, scaffolding, and independent
+package consumption. Harnesses were deterministic stand-ins; no live model services
+were exercised. Linux was not exercised locally.
+
+
+## Test runtime and CI timing
+
+Real source-update builds use the same `SWIFT_AGENT_INTEGRATION_TESTS=1` opt-in as
+external Swift-package verification. Unit tests for update arguments, atomic replacement,
+failures, and cancellation still run by default. The full CI suite retains all coverage.
+The source-update smoke test builds a debug seed executable, then exercises the actual
+updater's release build. Detailed CLI command checks run once against the packaged
+release CLI; the updated executable still runs the generic CLI smoke checks.
+
+To collect per-test durations locally:
+
+```sh
+swift test --parallel --num-workers 4 --xunit-output /tmp/swift-agent-tests.xml
+SWIFT_AGENT_INTEGRATION_TESTS=1 swift test --parallel --num-workers 4 --xunit-output /tmp/swift-agent-full-tests.xml
+```
+
+CI uploads these XML timings even when tests fail and cancels superseded runs on the
+same ref. Compare job queue time separately from step execution time: a long wait for
+a macOS runner cannot be addressed by shortening test bodies. Timing comparisons
+should use the same toolchain, worker count, integration flag, and warm/cold build state.

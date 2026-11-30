@@ -76,6 +76,20 @@ public enum Harnesses {
                 requiredFlags: ["--approval-mode", "--prompt", yolo ? "yolo" : "auto_edit"]),
             OllamaAdapter(configuration: configuration)]
     }
+    /// Ordered selection; detection of every adapter occurs before session execution.
+    public static func selectAll(configuration: Configuration, directory: URL, yolo: Bool = false) throws -> [any HarnessAdapter] {
+        guard let names = configuration.harnesses else {
+            return [try select(configuration: configuration, directory: directory, yolo: yolo)]
+        }
+        try configuration.validate()
+        return try names.map { name in
+            var single = configuration
+            single.harnesses = nil
+            single.harness = name
+            return try select(configuration: single, directory: directory, yolo: yolo)
+        }
+    }
+
     public static func select(configuration: Configuration, directory: URL, yolo: Bool = false) throws -> any HarnessAdapter {
         try configuration.validate()
         let adapters = builtins(yolo: yolo, configuration: configuration)
