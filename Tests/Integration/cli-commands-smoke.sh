@@ -141,7 +141,7 @@ if grep -q FIXTURE_MISSION "$SWIFT_AGENT_TEST_PROMPT"; then exit 1; fi
 for path in "$fixture/missing.md" "$fixture/empty.md"; do
   : > "$fixture/empty.md"
   if "$agent" run --prompt "$path" > "$fixture/bad-prompt" 2>&1; then exit 1; fi
-  grep -q 'Cannot load prompt' "$fixture/bad-prompt"
+  grep -q 'Cannot load mission' "$fixture/bad-prompt"
 done
 if "$agent" run --prompt > "$fixture/missing-prompt-option" 2>&1; then exit 1; fi
 unset SWIFT_AGENT_TEST_PROMPT

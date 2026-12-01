@@ -21,7 +21,7 @@ final class GenerationTests: XCTestCase {
 
     func testIndependentLayoutAndGitActionMetadata() throws {
         for mode in ["local", "git"] {
-            for layout in ["standard", "io"] {
+            for layout in ["standard", "io", "tasks"] {
                 for action in ["commit", "push", "pr"] {
                     let product = try metadata(["mode": mode, "layout": layout, "gitAction": action])
                     XCTAssertEqual(product.gitAction, action)

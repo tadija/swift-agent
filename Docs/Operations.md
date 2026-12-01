@@ -152,3 +152,18 @@ execution limits. A new invocation starts a new session and resets harness rotat
 to its first slot; completion is not a persistent scheduling disable flag. Scheduled
 runs reevaluate the mission and can complete again without changes. Finite missions
 still obey all configured execution bounds while their objective remains unfinished.
+
+
+## Review and task recovery
+
+Independent review rejection/failure counts toward consecutive failures. Direct
+ordinary standard/tasks runs can retain executor edits after rejection; inspect
+them before retrying. Reviewer changes stay in a disposable copy and are not delivered.
+
+An active task remains in `tasks/wip/` after an interrupted or exhausted run.
+Restart with the same invocation workspace and delivery settings to resume it.
+If push/PR failed, the existing publication retry path can deliver the retained
+commit before the task finishes. A terminal `task_transition_failed` means delivery
+may already have succeeded: inspect the active task and destination collision,
+then rerun to verify completion. Never overwrite a done file to hide a collision.
+See [workflows](Workflows.md) for queue locks, filesystem state, and JSONL events.

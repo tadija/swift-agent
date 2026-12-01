@@ -5,6 +5,8 @@ an agent product, or integrate the engine.
 
 | Reference | Covers |
 | --- | --- |
+| [Workflows](Workflows.md) | Independent review, JSONL events, persistent tasks, and composition scope |
+| [Missions](Missions.md) | Bundled examples, custom Markdown, and finite assignments |
 | [Configuration](Configuration.md) | Runtime settings, precedence, harnesses, delivery, and verification |
 | [Operations](Operations.md) | Limits, daily schedules, diagnostics, cancellation, and recovery |
 | [Build tooling](BuildTooling.md) | Scaffolding, product metadata, embedded missions, and distribution |
@@ -21,9 +23,11 @@ an agent product, or integrate the engine.
 | `Sources/my-agent/prompt.md` | Build | Mission embedded in the standalone executable |
 | `my-agent.json` in the target workspace | Runtime | Project checks, harness, limits, mission override, and delivery settings |
 | `$XDG_CONFIG_HOME/my-agent/config.json` | Runtime | User defaults, normally under `~/.config` |
+| `missions/NAME.md` | Runtime | Reusable workspace mission, shared by products |
+| `$XDG_CONFIG_HOME/my-agent/missions/NAME.md` | Runtime | Personal missions in the product namespace |
 | Markdown selected by `--prompt` or runtime `prompt` | Runtime | Replacement mission; no product rebuild required |
 
 Build-time changes require rebuilding the product. Runtime CLI options override
 repository settings, user settings, and application defaults. Generic SwiftAgent
-uses `swift-agent.json` and requires a runtime mission. See the
+uses `swift-agent.json`; select a mission or use tasks layout. See the
 [example mission](Examples/PROMPT.md) and [example configuration](Examples/swift-agent.json).

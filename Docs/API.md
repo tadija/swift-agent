@@ -113,7 +113,9 @@ See [source updater lifecycle and trust boundary](SourceUpdates.md).
 
 `Workspace(at:)` accepts ordinary directories and Git checkouts; `isGit` reports
 capabilities. Load configuration with `Configuration.load(workspace:)` and resolve
-mission text with `configuration.mission(workspace:agent:)`.
+mission text, completion criteria, and provenance together with
+`configuration.resolvedMission(workspace:agent:)`. The text-only `mission` method
+uses this same resolver.
 
 Set `configuration.mode = .local` or `.git`, `configuration.gitAction = .commit`,
 and `configuration.layout = .standard` or `.io` independently. IO path overrides
@@ -135,3 +137,55 @@ of adapters for embedding and deterministic tests. The existing single-adapter A
 remain compatible and explicitly use their supplied adapter. `Record.succeeded`
 includes `completed`; consumers switching on outcome strings should handle it.
 Completion does not set `terminal`, which continues to indicate an operational stop.
+
+## Product CLI help
+
+Pass `help: CLIHelp(...)` to `AgentCLI.run` to give a product its own summary,
+example command lines, and documentation link. Commands, options, and defaults
+continue to come from the shared CLI. Existing callers retain the generic help.
+
+```swift
+exit(AgentCLI.run(agent: agent, version: product.displayVersion,
+    help: CLIHelp(
+        summary: "small, verified codebase improvements.",
+        examples: ["my-agent run", "my-agent run --count 5"],
+        documentationURL: "https://github.com/your-organization/my-agent#usage")))
+```
+
+Examples are complete command lines, printed verbatim. Omit `examples` to use the
+generic mission examples. Help customization belongs in the executable entry
+point; it does not change parsing, mission selection, or runtime configuration.
+
+
+## Review, tasks, and execution events
+
+Runner session overloads accept an optional `reviewer: any HarnessAdapter` and
+`onEvent: (ExecutionEvent) -> Void` callback. Omitted reviewer adapters are selected
+from `Configuration.reviewerHarness`; custom review uses `reviewerCommand`.
+Callbacks execute synchronously. Existing `onProgress` and trailing `onIteration`
+callbacks remain supported. `run` uses the same session machinery for one attempt.
+
+```swift
+var configuration = Configuration()
+configuration.layout = .tasks
+configuration.maxIterations = 10
+configuration.reviewerHarness = "claude"
+let records = try Runner().runSession(
+    at: directory, configuration: configuration,
+    onEvent: { event in print(event.type, event.sessionID) })
+```
+
+`Missions.discover(workspace:agent:)` and the workspace-aware `Missions.named`
+resolve the effective personal library; `Missions.all` and `Missions.named(_:)`
+retain the bundled-only API. Mission values expose immutable `origin` and optional `sourcePath`.
+`Configuration.resolvedMission` returns the effective criteria after applying
+runtime overrides; there is no separate bundled-only criteria property.
+`Record.review` and `Record.taskPath` decode as nil for existing history.
+`ExecutionEvent` is Codable; CLI encoding uses ISO-8601 dates. See
+[workflows](Workflows.md) for the event schema and lifecycle guarantees.
+
+Products can select `.tasks` through `AgentDefinition.defaultLayout` or generated
+`agent.json` layout metadata. Queue path and reviewer are runtime settings, as
+with executor harness selection. Downstream callers need no source changes to
+keep existing behavior. Exhaustive layout switches must add `.tasks`; consumers
+interpreting outcomes should handle review and task-transition failures.

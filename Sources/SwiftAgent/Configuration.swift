@@ -6,11 +6,14 @@ public enum DeliveryMode: String, Codable, Sendable, CaseIterable {
 }
 
 public enum GitAction: String, Codable, Sendable, CaseIterable { case commit, push, pr }
-public enum WorkspaceLayout: String, Codable, Sendable, CaseIterable { case standard, io }
+public enum WorkspaceLayout: String, Codable, Sendable, CaseIterable { case standard, io, tasks }
 
 public struct Configuration: Codable {
     public var gitAction: GitAction = .commit
     public var layout: WorkspaceLayout = .standard
+    public var tasksPath: String = "tasks"
+    public var reviewerHarness: String?
+    public var reviewerCommand: [String]?
     public var inputPath: String = "input"
     public var outputPath: String = "output"
     public var mode: DeliveryMode = .local
@@ -37,7 +40,7 @@ public struct Configuration: Codable {
     public var timeoutSeconds: Double = 1800
     public var maxChangedFiles: Int = 12
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case gitAction, layout, inputPath, outputPath
+        case gitAction, layout, inputPath, outputPath, tasksPath, reviewerHarness, reviewerCommand
         case missionName, completionCriteria, harnesses
         case mode, commitIdentity, harness, customCommand, protectedPaths, instructions, prompt
         case ollamaModel, ollamaHost, ollamaMaxTurns, ollamaContextLength
@@ -72,6 +75,9 @@ public struct Configuration: Codable {
         let defaults = Configuration()
         gitAction = try values.decodeIfPresent(GitAction.self, forKey: .gitAction) ?? defaults.gitAction
         layout = try values.decodeIfPresent(WorkspaceLayout.self, forKey: .layout) ?? defaults.layout
+        tasksPath = try values.decodeIfPresent(String.self, forKey: .tasksPath) ?? defaults.tasksPath
+        reviewerHarness = try values.decodeIfPresent(String.self, forKey: .reviewerHarness)
+        reviewerCommand = try values.decodeIfPresent([String].self, forKey: .reviewerCommand)
         inputPath = try values.decodeIfPresent(String.self, forKey: .inputPath) ?? defaults.inputPath
         outputPath = try values.decodeIfPresent(String.self, forKey: .outputPath) ?? defaults.outputPath
         mode = try values.decodeIfPresent(DeliveryMode.self, forKey: .mode) ?? defaults.mode
@@ -105,6 +111,9 @@ public struct Configuration: Codable {
         try container.encode(mode, forKey: .mode)
         try container.encode(gitAction, forKey: .gitAction)
         try container.encode(layout, forKey: .layout)
+        try container.encode(tasksPath, forKey: .tasksPath)
+        try container.encode(reviewerHarness, forKey: .reviewerHarness)
+        try container.encode(reviewerCommand, forKey: .reviewerCommand)
         try container.encode(inputPath, forKey: .inputPath)
         try container.encode(outputPath, forKey: .outputPath)
         try container.encode(missionName, forKey: .missionName)
@@ -130,10 +139,16 @@ public struct Configuration: Codable {
         try container.encode(maxChangedFiles, forKey: .maxChangedFiles)
     }
 
+    /// Shared by runtime settings and personal mission discovery.
+    static func directory(for agent: AgentDefinition) -> URL {
+        let base = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
+            .flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config")
+        return base.appendingPathComponent(agent.stateNamespace)
+    }
+
     public static func load(workspace: Workspace, agent: AgentDefinition = .generic) throws -> Configuration {
-        let xdgConfig = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil }
-        let configBase = xdgConfig ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config").path
-        let urls = [URL(fileURLWithPath: configBase).appendingPathComponent(agent.stateNamespace + "/config.json"), workspace.root.appendingPathComponent(agent.executableName + ".json")]
+        let urls = [directory(for: agent).appendingPathComponent("config.json"), workspace.root.appendingPathComponent(agent.executableName + ".json")]
         var dictionary: [String: Any] = [:]
         let supportedKeys = Set(CodingKeys.allCases.map(\.rawValue))
         var sources: [String] = []
@@ -203,13 +218,15 @@ public struct Configuration: Codable {
 
     func validate() throws {
         _ = try commitEnvironment()
-        if let missionName { _ = try Missions.named(missionName) }
+        if let missionName { try Missions.validateName(missionName) }
         if let harnesses, harnesses.isEmpty || harnesses.contains(where: { $0.isEmpty }) {
             throw AgentError.message("harnesses must contain at least one nonempty harness name")
         }
         if let completionCriteria, completionCriteria.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw AgentError.message("completionCriteria must not be empty")
         }
+        if layout == .tasks { try TaskQueue.validateRelativePath(tasksPath) }
+        if let reviewerHarness, reviewerHarness.isEmpty { throw AgentError.message("reviewerHarness must not be empty") }
         if layout == .io {
             for path in [inputPath, outputPath] {
                 guard !path.isEmpty, !path.contains("\0"), !path.hasPrefix("/"), !path.split(separator: "/").contains(where: { $0 == ".." || $0.lowercased() == ".git" }), path != "." else {

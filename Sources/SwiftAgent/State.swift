@@ -48,13 +48,15 @@ public struct Record: Codable {
     public var baselineChecks: [Check] = []
     public var checks: [Check] = []
     public var detail: String?
+    public var review: ReviewResult?
+    public var taskPath: String?
 }
 
 extension Record {
     public var succeeded: Bool { ["completed", "changed", "committed", "pushed", "pr_opened", "no_candidate"].contains(outcome) }
 
     private enum CodingKeys: String, CodingKey {
-        case gitAction, layout
+        case gitAction, layout, review, taskPath
         case id, mode, checkout, pullRequest, sessionID, harness, terminal, repository, branch, started, finished, phase
         case phaseSeconds, outcome, baseline, commit, task, paths, baselineChecks, checks, detail
     }
@@ -85,6 +87,8 @@ extension Record {
         paths = try values.decode([String].self, forKey: .paths)
         baselineChecks = try values.decode([Check].self, forKey: .baselineChecks)
         checks = try values.decode([Check].self, forKey: .checks)
+        review = try values.decodeIfPresent(ReviewResult.self, forKey: .review)
+        taskPath = try values.decodeIfPresent(String.self, forKey: .taskPath)
         detail = try values.decodeIfPresent(String.self, forKey: .detail)
     }
 }

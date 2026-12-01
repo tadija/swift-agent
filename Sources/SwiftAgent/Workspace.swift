@@ -1,7 +1,25 @@
 import Foundation
 
 /// Lightweight filesystem support; ordinary workspaces deliberately have no rollback layer.
-private enum WorkspaceFiles {
+enum WorkspaceFiles {
+    /// A detached filesystem copy: reviewer mutations are never used for delivery.
+    static func copyForReview(_ source: URL, to target: URL) throws {
+        let source = source.standardizedFileURL.resolvingSymlinksInPath()
+        let fm = FileManager.default
+        try fm.createDirectory(at: target, withIntermediateDirectories: true)
+        guard let entries = fm.enumerator(at: source, includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]) else { return }
+        for case let url as URL in entries {
+            if [".git", ".build"].contains(url.lastPathComponent) { entries.skipDescendants(); continue }
+            let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isSymbolicLink != true else { entries.skipDescendants(); continue }
+            let canonical = url.standardizedFileURL.resolvingSymlinksInPath()
+            let relative = String(canonical.path.dropFirst(source.path.count + 1))
+            let destination = target.appendingPathComponent(relative)
+            if values.isDirectory == true { try fm.createDirectory(at: destination, withIntermediateDirectories: true) }
+            else if values.isRegularFile == true { try fm.copyItem(at: url, to: destination) }
+        }
+    }
+
     static func validatePath(_ path: URL, within root: URL? = nil) throws {
         let base = root ?? path.deletingLastPathComponent()
         var current = base
@@ -114,6 +132,7 @@ extension Runner {
             let check = Check(command: command, status: response.status, output: response.output)
             if baseline { record.baselineChecks.append(check) } else { record.checks.append(check) }
             try store.save(record)
+            emit(baseline ? "baseline_check_finished" : "verification_check_finished", record: record)
             _ = try budget()
             if response.timedOut { throw AgentError.message("timed_out") }
         }
@@ -147,12 +166,14 @@ extension Runner {
         return response
     }
 
-    func directIteration(repo: Workspace, config: Configuration, harness: any HarnessAdapter, store: StateStore, sessionID: String, mission: String, deadline: TimeInterval, skipChecks: Bool, onProgress: (String) -> Void) throws -> Record {
+    func directIteration(repo: Workspace, config: Configuration, harness: any HarnessAdapter, reviewer: (any HarnessAdapter)?, store: StateStore, sessionID: String, mission: String, taskPath: String?, deadline: TimeInterval, skipChecks: Bool, onProgress: (String) -> Void) throws -> Record {
         let fm = FileManager.default
         var record = Record(id: UUID().uuidString.lowercased(), sessionID: sessionID, harness: harness.name, repository: repo.root.path, branch: "workspace", started: Date(), outcome: "running")
+        record.taskPath = taskPath
         record.mode = .local
         record.layout = config.layout
         record.checkout = repo.root.path
+        emit("iteration_started", record: record)
         let proposal = store.directory.resolvingSymlinksInPath().appendingPathComponent("proposal-" + record.id)
         let workspace = config.layout == .io ? proposal : repo.root
         func inventory() throws -> [String: Int] { try WorkspaceFiles.inventory(workspace, excludingMetadata: config.layout != .io) }
@@ -173,6 +194,10 @@ extension Runner {
             phaseStarted = ProcessInfo.processInfo.systemUptime
             try store.save(record)
             onProgress(value + "…")
+            emit("phase_started", record: record)
+            if value == "Harness" { emit("harness_started", record: record) }
+            if value == "Verification" { emit("verification_started", record: record) }
+            if value == "Independent review" { emit("review_started", record: record) }
         }
         func checks(_ values: [String], baseline: Bool) throws {
             try executeChecks(values, at: workspace, baseline: baseline, record: &record, store: store, deadline: deadline, configuration: config, sourceRoot: workspace)
@@ -202,6 +227,7 @@ extension Runner {
                 record.outcome = Cancellation.shouldStop ? "cancelled" : (config.layout == .io ? "rejected" : "harness_failed")
                 throw error
             }
+            emit("harness_finished", record: record)
             record.task = String(response.output.suffix(8192))
             _ = try remaining()
             guard !response.timedOut else { throw AgentError.message("timed_out") }
@@ -212,15 +238,24 @@ extension Runner {
             for path in record.paths { try ChangePolicy.validate(path: path, protectedPaths: config.protectedPaths, allowArtifacts: config.layout == .io) }
             try phase("Verification")
             try checks(verification, baseline: false)
+            emit("verification_finished", record: record)
             guard record.checks.allSatisfy({ $0.status == 0 }) else { record.outcome = "verification_failed"; throw AgentError.message("Required verification failed") }
             guard try inventory() == after else { throw AgentError.message("Verification modified the proposed change") }
+            if let reviewer, !record.paths.isEmpty || Planner.claimsCompletion(response.output, configuration: config) {
+                try phase("Independent review")
+                try review(reviewer, record: &record, mission: mission + "\n" + Planner.completionContext(config), workspace: workspace,
+                    staging: store.directory, configuration: config, sourceRoot: workspace, changes: "Changed paths: " + record.paths.joined(separator: ", "), deadline: deadline)
+                guard try inventory() == after else { throw AgentError.message("Candidate changed during review") }
+            }
             _ = try remaining()
             if config.layout == .io, !record.paths.isEmpty {
                 let output = repo.root.appendingPathComponent(config.outputPath)
                 try WorkspaceFiles.validatePath(output, within: repo.root)
                 try WorkspaceFiles.deliver(proposal.appendingPathComponent(config.outputPath), to: output)
             }
+            emit("delivery_finished", record: record)
             record.outcome = Planner.claimsCompletion(response.output, configuration: config) ? "completed" : (record.paths.isEmpty ? "no_candidate" : "changed")
+            if record.outcome == "completed" { emit("mission_completed", record: record) }
         } catch {
             if record.outcome == "running" { let reason = String(describing: error); record.outcome = ["cancelled", "timed_out"].contains(reason) ? reason : "rejected" }
             record.detail = String(describing: error)

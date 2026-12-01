@@ -2,194 +2,96 @@
 
 You define the mission. SwiftAgent handles the execution.
 
-SwiftAgent is a harness-agnostic Swift framework and CLI for autonomous, iterative
-workspace-based agents. Give it a Markdown mission and a harness; it runs bounded
-iterations, verifies results, records outcomes, and handles delivery. Work with
-ordinary directories, Git repositories, or input/output assignments.
+SwiftAgent is a Swift framework and CLI for iterative workspace automation.
+Give it a Markdown mission: it runs bounded attempts, verifies results, records
+outcomes, and delivers accepted changes. Work in a Git repository or an ordinary
+directory, refine artifacts, or process a queue of finite tasks.
 
-Choose Codex, Claude Code, Pi, OpenCode, Gemini, a custom command, or native Ollama.
+Choose Codex, Claude Code, Pi, OpenCode, Gemini, native Ollama, or a custom command.
 There are no external Swift package dependencies.
-
-- **Run** Markdown missions against existing workspaces.
-- **Create** independently distributable agent products with `swift-agent init`.
-- **Integrate** the shared execution engine into your Swift application.
-
-## Workspace layout and delivery
-
-Mission, layout, and delivery are independent. Layout defaults to `standard`;
-delivery defaults to `local`.
-
-| Setting | Choices |
-| --- | --- |
-| Mission | Markdown selected by `--prompt`, configuration, or an embedded product mission |
-| `--layout` | `standard`: existing workspace content; `io`: source material and deliverables |
-| `--mode` | `local`: filesystem changes; `git`: Git delivery |
-| `--git-action` | `commit` (default), `push`, or `pr` |
-
-```sh
-swift-agent run --mode local --prompt mission.md
-swift-agent run --mode git --prompt mission.md
-swift-agent run --mode git --git-action pr --prompt mission.md
-swift-agent run --layout io --mode local --prompt mission.md
-swift-agent run --layout io --mode git --prompt mission.md
-```
-
-An IO workspace conventionally contains:
-
-```text
-my-task/
-    mission.md
-    input/       # optional source files, including binary files and nested directories
-    output/      # independently usable deliverables, created when needed
-```
-
-IO preserves input and refines existing output across iterations and runs. Only
-output artifacts are delivered; intermediate files are discarded. Binary files and
-nested directories are supported.
-
-Ordinary directories execute directly; failed iterations may leave edits behind.
-Git workspaces use isolated worktrees for verified delivery, including local mode.
-Use Git for stronger isolation, history, and recovery. Git delivery requires an
-existing repository with an initial commit.
 
 ## Install
 
-Requires Swift on macOS or Linux and a supported harness. Git is optional for
-ordinary workspaces. Install and authenticate a coding agent CLI, or
-[configure Ollama](Docs/Configuration.md#ollama).
+Requires Swift 6.4+ on macOS or Linux and an authenticated coding agent CLI, or
+[configured Ollama](Docs/Configuration.md#ollama). Git is required for Git delivery.
 
 ```sh
 git clone https://github.com/tadija/swift-agent.git
 cd swift-agent
-swift build -c release --product swift-agent
+swift build -c release
+
 mkdir -p "$HOME/.local/bin"
 cp "$(swift build -c release --show-bin-path)/swift-agent" "$HOME/.local/bin/"
 export PATH="$HOME/.local/bin:$PATH"
+
 swift-agent --version
 ```
 
-The installed executable needs no source checkout. `swift-agent update` rebuilds
-from `main`; see [source updates](Docs/SourceUpdates.md) for details.
+The installed executable needs no checkout. `swift-agent update` rebuilds from
+`main`; see [source updates](Docs/SourceUpdates.md).
 
-## Run a mission
+## Give it a mission
 
-```sh
-cat > /tmp/documentation.md <<'MISSION'
-# Documentation agent
-Improve one missing or incorrect usage example.
-Check examples against the implementation and preserve public behavior.
-MISSION
-
-cd /path/to/your/repository
-swift-agent run --prompt /tmp/documentation.md --harness codex --count 3
-git diff
-```
-
-Changes stay local by default. Each iteration starts a fresh agent; repeated
-empty attempts or failures stop the session early.
-
-Standard Swift workspaces use `swift test` automatically. Configure other checks
-in `swift-agent.json`; Git standard layout requires checks or explicit `[]`:
-
-```json
-{
-  "prompt": "missions/documentation.md",
-  "verification": ["python3 -m unittest discover -s tests"],
-  "maxIterations": 3
-}
-```
-
-Save the mission at the configured path, then use `swift-agent run`. CLI options
-override configuration.
+A mission describes the objective, constraints, and expected result. Built-in
+examples cover documentation, code review, release notes, translation, and data
+extraction. Run these commands from the workspace you want to improve:
 
 ```sh
-swift-agent run --mode git                     # Create local commits
-swift-agent run --mode git --git-action pr     # Push a topic branch and open a PR (requires gh)
-swift-agent run --count 100 --duration 1h       # Bound repeated work
-swift-agent config --prompt                    # Preview the resolved mission and contract
-swift-agent status
-swift-agent history
-swift-agent stop
+# Keep the documentation honest.
+swift-agent run --mission documentation --count 3
+
+# Turn source material in input/ into release notes in output/.
+swift-agent run --mission release-notes --layout io --count 5
+
+# Work through Markdown assignments in tasks/, resuming unfinished work.
+swift-agent run --layout tasks --count 10
+
+# Get an independent review and stream lifecycle events for scripts.
+swift-agent run --mission code-review --reviewer claude --format jsonl
+
+# Commit accepted changes, push a topic branch, and open a PR (requires gh).
+swift-agent run --mission documentation --mode git --git-action pr
 ```
 
-See [configuration](Docs/Configuration.md) for harnesses and checks, and
-[operations](Docs/Operations.md) for scheduling and recovery. Harnesses and checks
-run with your account's permissions; worktrees are not a filesystem sandbox.
+Changes stay local by default. Git workspaces use isolated worktrees; ordinary
+standard/tasks runs edit directly and can retain edits after failure or rejection.
+Finite missions stop after verified completion; ongoing missions stop at execution
+limits or repeated empty attempts or failures. Tasks move through `tasks/wip/` to
+`tasks/done/` after completion and successful delivery; those moves stay unstaged.
+See [workflows](Docs/Workflows.md) for review, events, layouts, and recovery.
 
-## Create an agent product
+## Make it yours
 
-```sh
-swift-agent init my-agent --name "My Agent"
-cd my-agent
-# Edit Sources/my-agent/prompt.md to define your mission.
-swift run my-agent --help
-swift build -c release --product my-agent
-mkdir -p "$HOME/.local/bin"
-cp "$(swift build -c release --show-bin-path)/my-agent" "$HOME/.local/bin/"
-cd /path/to/your/repository
-my-agent run
-```
-
-The generated package embeds your mission and product metadata in a standalone
-executable. Customize `Sources/my-agent/prompt.md` and `agent.json`, then rebuild.
-Runtime settings belong in `my-agent.json`.
-
-Add `--repository URL` when scaffolding to enable source updates. `swift-agent init`
-without a name creates runtime configuration. See [build tooling](Docs/BuildTooling.md)
-for details.
-
-[Boy Scout Agent](https://github.com/tadija/boy-scout-agent) is a specialized product
-built on SwiftAgent's shared engine and CLI.
-
-## Integrate in Swift
-
-Add the package dependency and the `SwiftAgent` product to your target:
-
-```swift
-.package(url: "https://github.com/tadija/swift-agent.git", .upToNextMinor(from: "0.2.3"))
-// In your target's dependencies:
-.product(name: "SwiftAgent", package: "swift-agent")
-```
-
-```swift
-import Foundation
-import SwiftAgent
-
-let directory = URL(fileURLWithPath: "/path/to/workspace")
-let agent = AgentDefinition(name: "Documentation Agent", executableName: "doc-agent",
-                            mission: "Improve one missing usage example.")
-let configuration = try Configuration.load(workspace: Workspace(at: directory), agent: agent)
-let harness = try Harnesses.select(configuration: configuration, directory: directory)
-let records = try Runner(agent: agent).runSession(
-    at: directory, configuration: configuration, harness: harness,
-    onProgress: { print($0) })
-```
-
-The engine is synchronous; run one session per process. [API integration](Docs/API.md)
-covers results, custom harnesses, cancellation, and the optional shared `SwiftAgentCLI`.
-
-## Reference and development
-
-- [Documentation](Docs/README.md) — configuration, operations, product tooling, and APIs.
-- [Specification](Docs/Specs.md) — intended execution and safety guarantees.
-- [Testing](Docs/Tests.md) — complete suite and integration checks on macOS and Linux.
-
-### Reusable and finite missions
+Inspect an example, then adapt its Markdown to your project:
 
 ```sh
 swift-agent missions
-swift-agent missions documentation
-swift-agent run --mission documentation --harnesses codex,claude --count 6
-swift-agent run --mission data-extraction --layout io --count 10
+swift-agent missions documentation > mission.md
+# Edit mission.md, then run your version.
+swift-agent run --prompt mission.md --count 3
 ```
 
-The bundled library includes documentation improvement, code review, release notes,
-translation, and structured data extraction. IO assignments read `input/` and refine
-`output/` across iterations. Provide translation language/schema requirements in input.
-Finite missions stop with `completed` only after a completion claim passes verification
-and acceptance, including when existing output already fulfills the objective.
-Continuous missions retain no-candidate saturation behavior. Configure artifact checks
-for stronger completion assurance. Harness rotation is sequential, advances on every
-attempt, and restarts with the first harness each session. Custom prompt files and
-embedded product missions remain supported. See [configuration](Docs/Configuration.md)
-for precedence, criteria, and rotation details.
+Store reusable missions in `missions/NAME.md` and select them with `--mission NAME`.
+Workspace names override user missions under `~/.config/swift-agent/missions/`,
+then built-in names. See [missions](Docs/Missions.md) for discovery, completion
+criteria, and custom examples.
+
+Configure checks, harnesses, and limits in `swift-agent.json`; CLI options override
+settings. Standard/tasks Swift packages use `swift test` automatically. Other Git
+standard/tasks workspaces need verification commands or explicit `[]`.
+Use `swift-agent config --prompt` to preview the execution contract and mission,
+`status` or `history` to inspect work, and `stop` to request cancellation.
+Harnesses and checks run with your account's permissions; worktrees are not a sandbox.
+See [configuration](Docs/Configuration.md) and [operations](Docs/Operations.md).
+
+To distribute a specialized agent, run `swift-agent init my-agent`, edit the
+generated `Sources/my-agent/prompt.md`, and build it. [Build tooling](Docs/BuildTooling.md)
+covers product identity and distribution; [Boy Scout Agent](https://github.com/tadija/boy-scout-agent)
+is a working example. Embed the same engine in a Swift application with the
+`SwiftAgent` library; see [API integration](Docs/API.md).
+
+[Documentation](Docs/README.md) · [Specification](Docs/Specs.md) · [Testing](Docs/Tests.md)
+
+---
+
+`done for fun`

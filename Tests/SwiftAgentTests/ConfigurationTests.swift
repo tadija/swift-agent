@@ -84,8 +84,8 @@ final class ConfigurationTests: XCTestCase {
     func testDefaultEncodingIncludesAutomaticSettingsAsNull() throws {
         let data = try JSONEncoder().encode(Configuration(agent: .testAgent))
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        XCTAssertEqual(object.count, 27)
-        for key in ["missionName", "completionCriteria", "harnesses", "prompt", "ollamaModel", "harness", "customCommand", "branch", "base", "baseline", "verification"] {
+        XCTAssertEqual(object.count, 30)
+        for key in ["reviewerHarness", "reviewerCommand", "missionName", "completionCriteria", "harnesses", "prompt", "ollamaModel", "harness", "customCommand", "branch", "base", "baseline", "verification"] {
             XCTAssertTrue(object[key] is NSNull, "Expected null default for \(key)")
         }
         let decoded = try JSONDecoder().decode(Configuration.self, from: data)

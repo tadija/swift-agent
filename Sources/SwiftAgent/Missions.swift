@@ -1,9 +1,23 @@
-/// A small, compiled-in Markdown library. No resource bundle or network is required.
+import Foundation
+
+/// A resolved Markdown mission and its provenance.
 public struct Mission: Sendable {
     public let name: String
     public let summary: String
     public let markdown: String
+    public let origin: String
+    public let sourcePath: String?
     public let completionCriteria: String?
+
+    init(name: String, summary: String, markdown: String, completionCriteria: String?,
+         origin: String = "bundled", sourcePath: String? = nil) {
+        self.name = name
+        self.summary = summary
+        self.markdown = markdown
+        self.completionCriteria = completionCriteria
+        self.origin = origin
+        self.sourcePath = sourcePath
+    }
 }
 
 public enum Missions {
@@ -41,18 +55,56 @@ public enum Missions {
         """, completionCriteria: "All input sources have been processed, output/records.json is valid JSON conforming to the supplied or documented schema, and output/report.md documents sources, missing values, and ambiguities.")
     ]
 
+    /// Effective library, with workspace > user > bundled precedence. Only direct .md files are discovered.
+    public static func discover(workspace: Workspace, agent: AgentDefinition = .generic,
+                                userDirectory: URL? = nil) throws -> [Mission] {
+        let user = userDirectory ?? Configuration.directory(for: agent).appendingPathComponent("missions")
+        let local = workspace.root.appendingPathComponent("missions")
+        var library = Dictionary(uniqueKeysWithValues: all.map { ($0.name, $0) })
+        for (directory, origin) in [(user, "user"), (local, "workspace")] {
+            guard FileManager.default.fileExists(atPath: directory.path) else { continue }
+            for url in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]).sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) where url.pathExtension == "md" {
+                let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
+                let name = url.deletingPathExtension().lastPathComponent
+                try validateName(name)
+                let markdown = try read(url)
+                let mission = Mission(name: name, summary: markdown.split(separator: "\n").first.map(String.init) ?? name,
+                                      markdown: markdown, completionCriteria: nil, origin: origin, sourcePath: url.path)
+                library[name] = mission
+            }
+        }
+        return library.values.sorted { $0.name < $1.name }
+    }
+
+    public static func named(_ name: String, workspace: Workspace, agent: AgentDefinition = .generic,
+                             userDirectory: URL? = nil) throws -> Mission {
+        try validateName(name)
+        guard let mission = try discover(workspace: workspace, agent: agent, userDirectory: userDirectory).first(where: { $0.name == name }) else {
+            throw AgentError.message("Unknown mission: \(name). Use missions to list available missions.")
+        }
+        return mission
+    }
+
+    static func validateName(_ name: String) throws {
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\\"),
+              !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+            throw AgentError.message("Mission names must be nonempty filenames without path separators")
+        }
+    }
+
+    static func read(_ url: URL) throws -> String {
+        do {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw AgentError.message("Mission is empty") }
+            return text
+        } catch { throw AgentError.message("Cannot load mission at \(url.path): \(error)") }
+    }
+
     public static func named(_ name: String) throws -> Mission {
         guard let mission = all.first(where: { $0.name == name }) else {
             throw AgentError.message("Unknown mission: \(name). Use missions to list available missions.")
         }
         return mission
-    }
-}
-
-extension Configuration {
-    /// Custom prompts replace the entire named mission, including its completion criteria.
-    /// Explicit runtime criteria apply to any mission source.
-    public var resolvedCompletionCriteria: String? {
-        completionCriteria ?? (prompt == nil ? missionName.flatMap { try? Missions.named($0).completionCriteria } : nil)
     }
 }

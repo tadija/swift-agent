@@ -69,7 +69,7 @@ struct ProductMetadata: Decodable, Equatable {
             throw GenerationError("mode must be local or git")
         }
         if let action = metadata.gitAction, !["commit", "push", "pr"].contains(action) { throw GenerationError("gitAction must be commit, push, or pr") }
-        if let layout = metadata.layout, !["standard", "io"].contains(layout) { throw GenerationError("layout must be standard or io") }
+        if let layout = metadata.layout, !["standard", "io", "tasks"].contains(layout) { throw GenerationError("layout must be standard, io, or tasks") }
         if let branch = metadata.branch {
             guard !branch.isEmpty, !branch.hasPrefix("-"),
                   !branch.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }) else {

@@ -16,13 +16,13 @@ final class MissionExecutionTests: RepositoryTestCase {
         XCTAssertEqual(try config.mission(workspace: Workspace(at: checkout), agent: .testAgent), AgentDefinition.testAgent.mission)
         config.missionName = "translation"
         XCTAssertEqual(try config.mission(workspace: Workspace(at: checkout)), try Missions.named("translation").markdown)
-        XCTAssertNotNil(config.resolvedCompletionCriteria)
+        XCTAssertNotNil(try config.resolvedMission(workspace: Workspace(at: checkout)).completionCriteria)
         try write("custom.md", "Custom assignment")
         config.prompt = "custom.md"
         XCTAssertEqual(try config.mission(workspace: Workspace(at: checkout), agent: .testAgent), "Custom assignment")
-        XCTAssertNil(config.resolvedCompletionCriteria)
+        XCTAssertNil(try config.resolvedMission(workspace: Workspace(at: checkout)).completionCriteria)
         config.completionCriteria = "Reviewed"
-        XCTAssertEqual(config.resolvedCompletionCriteria, "Reviewed")
+        XCTAssertEqual(try config.resolvedMission(workspace: Workspace(at: checkout)).completionCriteria, "Reviewed")
         let decoded = try JSONDecoder().decode(Configuration.self, from: JSONEncoder().encode(config))
         XCTAssertEqual(decoded.completionCriteria, "Reviewed")
     }

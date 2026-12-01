@@ -8,7 +8,7 @@ struct Scaffolding {
     Generate a specialized agent package without network access.
     IDENTIFIER: lowercase ASCII letter followed by letters, digits, or hyphens.
     Defaults: title-cased identifier, ./IDENTIFIER, source updates disabled.
-    With no arguments, init creates runtime configuration (legacy behavior).
+    With no arguments, init creates runtime configuration.
     """
 
     static func generate(arguments: [String], version: String, directory: URL,
@@ -142,7 +142,10 @@ struct Scaffolding {
         execute directly and unsuccessful iterations can leave edits. Use Git for stronger isolation
         and recovery. Use `--layout io` for source material in `input/` and deliverables in `output/`;
         existing output is refined and input is preserved. Layout and delivery are independent:
-        `--mode git --git-action commit|push|pr` works with either layout.
+        `--layout tasks` processes finite Markdown assignments in `tasks/`, resuming `tasks/wip/`
+        before claiming another task. `--reviewer NAME` adds independent evaluation;
+        `--format jsonl` emits lifecycle events for scripts.
+        `--mode git --git-action commit|push|pr` works with every layout.
         The installed executable embeds its mission and metadata and needs no source checkout.
         Rebuild after editing the mission or metadata.
 

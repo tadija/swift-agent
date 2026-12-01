@@ -24,7 +24,7 @@ let package = Package(
     platforms: [.macOS(.v13)],
     products: [.executable(name: "doc-agent", targets: ["doc-agent"])],
     dependencies: [
-        .package(url: "https://github.com/tadija/swift-agent.git", .upToNextMinor(from: "0.2.3"))
+        .package(url: "https://github.com/tadija/swift-agent.git", .upToNextMinor(from: "0.2.4"))
     ],
     targets: [
         .executableTarget(
@@ -169,7 +169,7 @@ are rejected to catch misspellings and accidental runtime settings.
 | `commitIdentity` | String or null, optional | Default author and committer: `Name <email>` or `git`. Omission/null preserves the identity derived by `AgentDefinition`; control characters and malformed identities fail generation. |
 | `mode` | String or null, optional | Application delivery default: `local` or `git`. Omission/null uses the engine's `local` default. |
 | `gitAction` | String or null, optional | `commit` (default), `push`, or `pr`. |
-| `layout` | String or null, optional | `standard` (default) or `io`. |
+| `layout` | String or null, optional | `standard` (default), `io`, or `tasks`. |
 | `branch` | String or null, optional | Application default branch for commit/push and naming prefix for generated PR branches. Nonempty without whitespace, controls, or a leading hyphen; Git validates the complete ref at runtime. |
 | `update` | Object or null, optional | Trusted `repository` URL and optional `reference` (default `main`). Generated as plain data; no runtime dependency. |
 
@@ -282,3 +282,9 @@ no new product metadata keys or generated strategies are required. Finite produc
 can pass `completionCriteria:` to `AgentDefinition`, or configure runtime criteria.
 Keep specialized mission text in the product. For an IO product, use `--layout io`
 when scaffolding and describe completion in its prompt and runtime criteria.
+
+
+Tasks layout is supported by product metadata and the generated entry point's
+existing `WorkspaceLayout` conversion. Reviewer selection, personal mission paths,
+and `tasksPath` belong in runtime configuration. The shared CLI exposes review
+and JSONL events to existing products without new entry-point arguments.

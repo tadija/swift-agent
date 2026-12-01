@@ -40,7 +40,9 @@ swift build --package-path "$fixture" --product doc-agent
 binary_directory=$(swift build --package-path "$fixture" --show-bin-path)
 "$binary_directory/doc-agent" --help > "$fixture/without-update"
 if grep -q 'update .*configured source' "$fixture/without-update"; then exit 1; fi
-grep -q 'Documentation Agent <doc-agent@localhost>' "$fixture/without-update"
+# Product identity is runtime configuration; concise help need not repeat it.
+"$binary_directory/doc-agent" config > "$fixture/without-update-config"
+grep -q 'Documentation Agent <doc-agent@localhost>' "$fixture/without-update-config"
 if "$binary_directory/doc-agent" update > "$fixture/unsupported-update" 2>&1; then exit 1; fi
 grep -q 'Self-update is unavailable' "$fixture/unsupported-update"
 # The entry point stays unchanged when optional metadata enables source updates.

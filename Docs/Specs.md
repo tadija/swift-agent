@@ -6,7 +6,7 @@ The engine is independent of CLI parsing and particular applications.
 
 ## Execution model
 
-Mission defines the assignment. Workspace layout (`standard` by default or `io`)
+Mission defines the assignment. Workspace layout (`standard` by default, `io`, or `tasks`)
 and delivery (`local` by default or `git`) are independent. Git actions are `commit`
 (default), `push`, and `pr`. Configuration encodes delivery mode and Git action
 separately.
@@ -53,10 +53,12 @@ Git standard layout retains its explicit verification policy for compatibility.
 8. Run final verification on the exact proposed tree in another fresh worktree.
    Checks must succeed and leave that tree unchanged. Harness build artifacts
    are not shared with final verification.
-9. Apply verified changes without staging in local mode, or create at most one
+9. If configured, independently evaluate a disposable copy of the verified candidate.
+   Reviewer edits invalidate evaluation; rejection or failure prevents delivery.
+10. Apply verified changes without staging in local mode, or create at most one
    commit and advance the target from its expected prior ref. Push/PR actions then
    publish the branch remotely. Never publish rejected or failed candidates.
-10. Persist outcomes, paths, checks, timings, diagnostics, and commit provenance.
+11. Persist outcomes, paths, checks, timings, diagnostics, and commit provenance.
 
 The default is local changes on the current branch. Local mode snapshots existing
 file edits with a temporary index and checks for concurrent changes before applying
@@ -80,13 +82,14 @@ counts and announce consecutive-stop limits only when reached. Scheduling genera
 enabling them. History uses atomic JSON files and requires no daemon or database.
 
 Outcomes: `changed`, `committed`, `pushed`, `pr_opened`, `no_candidate`, `rejected`, `verification_failed`,
-`harness_failed`, `timed_out`, `cancelled`, `interrupted`, `completed`.
+`harness_failed`, `review_rejected`, `review_failed`, `task_transition_failed`,
+`timed_out`, `cancelled`, `interrupted`, `completed`.
 
 ## Mission and security boundary
 
 Definitions provide name, executable, optional mission, commit identity, namespaces,
 and no-candidate limit, default delivery mode, and default branch. Mission text uses
-configured prompt > named bundled mission > definition mission; configuration layers
+configured prompt > named workspace/user/bundled mission > definition mission; configuration layers
 are CLI > repository > global > product defaults. A generic run requires an explicit
 mission; blank/invalid files fail.
 The engine contract cannot be overridden by mission or project instructions.
@@ -135,3 +138,40 @@ templates, defaults, and generation guarantees.
 Bundled missions, ordered sequential harness rotation, and finite completion follow
 [Configuration](Configuration.md#reusable-missions-rotation-and-completion). All use
 the same iteration engine and acceptance checks; no execution strategy is added.
+
+
+## Mission discovery, independent review, events, and tasks
+
+[Mission discovery](Missions.md#personal-mission-discovery) uses direct regular
+Markdown files under `missions/` in the invocation workspace and
+`$XDG_CONFIG_HOME/<namespace>/missions` globally. The visible `missions/` directory
+is shared across products in the workspace. Workspace names shadow user names,
+which shadow bundled names. Explicit prompt files and embedded fallback missions
+remain supported. Discovered missions never inherit shadowed bundled criteria.
+Session resolution freezes both selected mission text and criteria.
+
+[Workflows](Workflows.md) defines optional independent review, the versioned JSONL
+event schema, and tasks lifecycle semantics. Review follows deterministic checks,
+is independent of executor rotation, and requires an explicit verdict and reasoning.
+History stores reviewer identity/outcome/reason and the active task path with
+backward-compatible optional fields. Review failure/rejection consumes an attempt
+and counts toward failure limits; cancellation/timeout stops the session.
+
+`tasks` treats each direct Markdown file as a finite workspace assignment, claims
+in filename order, resumes a single active file, and retains unfinished tasks across
+runs. Tasks use the selected mission as reusable guidance, or task-only guidance
+when no mission exists. Limits apply to the whole run. A task is completed only
+after verified finite completion and successful required delivery. Task lifecycle
+moves remain unstaged filesystem control state in the invocation workspace; they
+are excluded from isolated candidate changes. Failed final moves are terminal,
+retain active work, and never overwrite existing done files. Queue locking is
+filesystem-based and independent of product state namespaces.
+
+Structured output is opt-in; default terminal behavior and exit codes remain.
+Events contain identifiers, lifecycle state, and check counts, not model output,
+commands, prompts, configuration values, or review reasoning. Existing history
+remains the diagnostic record; no telemetry or separate artifact store is added.
+
+Sequential mission composition is deferred: continuous-stage advancement,
+per-stage limits, recovery, and nesting with task state require a separate contract.
+No sequence or partial workflow API is exposed.

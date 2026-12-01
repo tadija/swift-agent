@@ -42,6 +42,7 @@ jobs:
       - run: sh Tests/Integration/cli-commands-smoke.sh /tmp/swift-agent-bin/swift-agent
       - run: sh Tests/Integration/delivery-smoke.sh /tmp/swift-agent-bin/swift-agent
       - run: sh Tests/Integration/missions-smoke.sh /tmp/swift-agent-bin/swift-agent
+      - run: swift Tests/Integration/workflows-smoke.swift /tmp/swift-agent-bin/swift-agent
       - name: Package tested CLI
         run: |
           mkdir -p dist/swift-agent

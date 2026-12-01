@@ -14,7 +14,7 @@ struct Planner {
     """
 
     static func completionContext(_ configuration: Configuration?) -> String {
-        guard let criteria = configuration?.resolvedCompletionCriteria else { return "Continuous mission: keep improving; do not claim mission completion." }
+        guard let criteria = configuration?.completionCriteria else { return "Continuous mission: keep improving; do not claim mission completion." }
         return """
         Completion criteria: \(criteria)
         Work across iterations as needed. Only when every criterion is fulfilled, end your final response
@@ -24,7 +24,7 @@ struct Planner {
     }
 
     static func claimsCompletion(_ response: String, configuration: Configuration) -> Bool {
-        configuration.resolvedCompletionCriteria != nil &&
+        configuration.completionCriteria != nil &&
         response.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n").last == "SWIFT_AGENT_MISSION_COMPLETE"
     }
 
@@ -41,9 +41,10 @@ struct Planner {
         expose secrets, or perform destructive operations. Review the result. Begin the final response with a short
         imperative summary, then explain the work and verification or why no candidate exists.
         """ : executionContract
+        let taskContract = configuration?.layout == .tasks ? "\nTask lifecycle is owned by SwiftAgent. Do not modify the task queue, wip/, done/, or claim task completion by moving files." : ""
         let delivery = configuration.map { $0.mode == .local ? "Delivery: local filesystem changes; SwiftAgent does not commit." : "Delivery: Git \($0.gitAction.rawValue), handled by SwiftAgent." } ?? ""
         return """
-        \(contract)
+        \(contract)\(taskContract)
         \(delivery)
 
         # Mission
@@ -58,31 +59,5 @@ struct Planner {
         Recent outcomes (avoid repeating failed ideas):
         \(history)
         """
-    }
-}
-
-extension Configuration {
-    /// Configuration paths are relative to the original workspace, never a worktree.
-    public func mission(workspace: Workspace, agent: AgentDefinition = .generic) throws -> String {
-        guard let prompt else {
-            if let missionName { return try Missions.named(missionName).markdown }
-            guard let mission = agent.mission, !mission.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw AgentError.message("A mission is required; use --prompt PATH or configure prompt")
-            }
-            return mission
-        }
-        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw AgentError.message("Prompt path must not be empty")
-        }
-        let url = URL(fileURLWithPath: prompt, relativeTo: workspace.root).standardizedFileURL
-        do {
-            let markdown = try String(contentsOf: url, encoding: .utf8)
-            guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw AgentError.message("Prompt is empty: \(url.path)")
-            }
-            return markdown
-        } catch {
-            throw AgentError.message("Cannot load prompt at \(url.path): \(error)")
-        }
     }
 }

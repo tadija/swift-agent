@@ -33,7 +33,7 @@ A minimal hand-written configuration also works:
 | `baseline` | Ordered shell commands before the harness. Defaults to the resolved `verification` commands. Set `[]` to skip baseline commands. |
 | `verification` | Ordered shell commands for the proposed change in a fresh checkout. Include any setup they need. Standard Swift workspaces default to `swift test`; Git standard workspaces otherwise require configured commands or explicit `[]`. IO and ordinary non-Swift workspaces default to no commands. Set `[]` to explicitly skip project verification. |
 | `protectedPaths` | Additional case-sensitive POSIX glob patterns against repository-relative paths. `*` can match slashes, e.g. `vendor/*`. Standard layout also applies built-in protections; IO honors explicit globs while allowing arbitrary artifacts. |
-| `prompt` | `null` requires a mission via `--prompt PATH`; the generic executable has no embedded mission. A UTF-8 Markdown path replaces the mission. Override for one run with `--prompt PATH`. Configured relative paths use the original repository root (including global config); CLI relative paths use the invocation directory. Explicit missing, unreadable, invalid UTF-8, or whitespace-only files fail. |
+| `prompt` | `null` falls back to `missionName` or an embedded mission; the generic executable requires a selected mission. A UTF-8 Markdown path replaces the mission. Override for one run with `--prompt PATH`. Configured relative paths use the original repository root (including global config); CLI relative paths use the invocation directory. Explicit missing, unreadable, invalid UTF-8, or whitespace-only files fail. |
 | `instructions` | Additional project preferences for the agent. Override for one run with `--instructions "..."`. |
 | `harness` | Automatic discovery, or choose `codex`, `claude`, `pi`, `opencode`, `gemini`, `ollama`, or `custom`. |
 | `ollamaModel` | `null`; required when selecting Ollama. Name of an installed model with tool support. Override with `--ollama-model`. |
@@ -44,7 +44,10 @@ A minimal hand-written configuration also works:
 | `commitIdentity` | Author and committer for SwiftAgent commits. Default: `Swift Agent <swift-agent@localhost>`. Set `git` to use the configured Git identity, or supply `Name <email>`. Override with `--identity`. |
 | `mode` | `local` by default, or an application default. `local` or `git`; override with `--mode`. |
 | `gitAction` | `commit` (default), `push`, or `pr`; override with `--git-action`. Used by Git delivery. |
-| `layout` | `standard` (default) or `io`; override with `--layout`, independently of delivery. |
+| `layout` | `standard` (default), `io`, or `tasks`; override with `--layout`, independently of delivery. |
+| `tasksPath` | `tasks`; relative queue directory for tasks layout, with engine-managed `wip/` and `done/`. |
+| `reviewerHarness` | Optional independent reviewer name, selected separately from executor rotation; CLI `--reviewer NAME`. |
+| `reviewerCommand` | Executable/argument array with `{prompt}` for `reviewerHarness: "custom"`, independent of `customCommand`. |
 | `inputPath`, `outputPath` | `input` and `output`. Nonoverlapping relative directories without traversal or symlinks. The IO harness sees conventional `input/` and `output/` regardless of overrides. |
 | `branch` | Working branch for local/commit/push, topic branch for PRs. Defaults to the current branch (application defaults may override commit/push); PRs generate a topic branch. Override with `--branch`. |
 | `base` | Starting revision for a new branch. In PR mode, the target/base branch, defaulting to the branch from which the session starts. Override with `--base`. |
@@ -269,7 +272,9 @@ To keep your Git identity for every run, set `"commitIdentity": "git"` in your r
 
 ## Mission Markdown
 
-The generic executable requires CLI `--prompt PATH` or a configured `prompt`.
+The generic executable requires a mission selected by `--mission NAME`,
+`--prompt PATH`, or runtime configuration. See [missions](Missions.md) for built-in
+examples and custom missions.
 Specialized agents may supply an embedded mission in their `AgentDefinition`.
 Precedence is CLI, repository config, global config, then the definition's mission.
 A repository `null` clears a global override. Missing, unreadable, invalid UTF-8,
@@ -326,9 +331,9 @@ move conflicting files, or choose another branch, before retrying.
 
 ## Reusable missions, rotation, and completion
 
-`missionName` selects a compiled-in Markdown mission. `swift-agent missions` lists
-names and recommended layouts; `swift-agent missions NAME` prints the Markdown.
-The library never downloads resources. Set `layout` explicitly: documentation and
+`missionName` selects a discovered workspace/user mission or a compiled-in Markdown mission. `swift-agent missions` lists
+effective names and origins; `swift-agent missions NAME` prints the Markdown.
+Discovery is filesystem-only; see [personal missions](Missions.md#personal-mission-discovery). Set `layout` explicitly: documentation and
 code-review use standard; release-notes, translation, and data-extraction use io.
 Library missions do not silently change execution limits, layout, or delivery.
 
@@ -370,3 +375,11 @@ adapted to the actual schema; baseline is empty because deliverables may not exi
 yet. Existing failure, saturation, count, timeout, and scheduling bounds still apply
 before an objective is fulfilled. To run a custom finite assignment, use
 `swift-agent run --prompt assignment.md --layout io --completion-criteria "Every input document has a reviewed output counterpart" --count 10`.
+
+
+## Review, events, and tasks
+
+See [workflows](Workflows.md) for `reviewerHarness` / `reviewerCommand`,
+`--format jsonl` (a CLI output option, not runtime configuration), and
+`layout: "tasks"` / `tasksPath`. Reviewer settings are runtime configuration;
+product metadata remains concerned with identity and delivery defaults.

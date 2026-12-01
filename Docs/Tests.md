@@ -152,3 +152,44 @@ CI uploads these XML timings even when tests fail and cancels superseded runs on
 same ref. Compare job queue time separately from step execution time: a long wait for
 a macOS runner cannot be addressed by shortening test bodies. Timing comparisons
 should use the same toolchain, worker count, integration flag, and warm/cold build state.
+
+## Personal missions, review, events, and tasks
+
+`MissionDiscoveryTests` verifies workspace/user/bundled precedence, explicit
+prompts, shadowed completion criteria, deterministic listing, and invalid files.
+It also checks unified text/criteria/provenance resolution, shared workspace
+missions across products, and clearing embedded product criteria.
+`ReviewExecutionTests` covers verified acceptance, rejection, malformed/process
+failures, reviewer edits, cancellation/timeouts, ignored IO source material, and
+direct-workspace limitations. `TasksTests` covers ordered local/Git execution,
+resumption, limits, cancellation, review rejection, unchanged completion,
+queue locking, overwrite refusal, successful pushes, failed pushes, and final
+transition failures. Existing history/public API tests continue to run unchanged.
+
+The installed CLI check uses only Swift/Foundation and local executable fixtures:
+
+```sh
+swift Tests/Integration/workflows-smoke.swift /absolute/path/to/swift-agent
+```
+
+It verifies actual discovered mission origins, clean JSONL stdout and identifiers,
+review verdicts, task order, empty queues, rejection, resumption, and structured
+startup errors. CI runs it against the release executable. No live models or
+external services are used. Sequential mission composition is intentionally deferred;
+see [workflow scope](Workflows.md#sequential-mission-composition).
+
+The complete opt-in suite for these changes passed on macOS arm64: 161 tests,
+zero failures, including real Swift-package verification and source-update fixtures.
+Linux behavior is covered by CI configuration and was not exercised locally.
+
+Release verification also passed all eleven smoke checks: build tooling, build
+stamps, scaffolding, independent package consumption, source updates, generic CLI,
+CLI commands, delivery, workspace/IO, missions, and the new workflow check.
+Reviewer fixtures use the shared harness protocol and disposable workspaces;
+no live model execution is used.
+
+The refinement pass retained 161 passing tests with the full integration flag,
+plus a release build and eight representative smoke checks: generic CLI, CLI
+commands, delivery, workspace/IO, missions, workflows, scaffolding, and independent
+package consumption. Workspace mission discovery now uses visible `missions/`;
+reviewer tests stay independent of adapter-specific command rewrites.

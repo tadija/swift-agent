@@ -3,25 +3,30 @@ import SwiftAgent
 
 /// Shared command handling. The executable owns process termination and build metadata.
 public enum AgentCLI {
-    /// Pass the generic product’s release version to opt into developer project scaffolding.
-    /// Specialized products should leave scaffoldingVersion nil.
-    public static func run(agent: AgentDefinition, arguments: [String] = Array(CommandLine.arguments.dropFirst()),
-                           version: String? = nil, sourceUpdate: SourceUpdateConfiguration? = nil, scaffoldingVersion: String? = nil) -> Int32 {
-        let help = """
-        \(agent.name) — verified repository improvements.
+    static func helpText(agent: AgentDefinition, sourceUpdateEnabled: Bool,
+                         scaffoldingEnabled: Bool, help: CLIHelp) -> String {
+        let examples = help.examples ?? [
+            "\(agent.executableName) run --mission documentation --count 3",
+            "\(agent.executableName) run --mission release-notes --layout io --count 5",
+            "\(agent.executableName) run --prompt mission.md --harness codex",
+            "\(agent.executableName) run --prompt mission.md --mode git --git-action pr",
+            "\(agent.executableName) missions documentation > mission.md"
+        ]
+        return """
+        \(agent.name) — \(help.summary)
 
         Usage: \(agent.executableName) <command> [options]
 
         Commands:
-          init             Create \(agent.executableName).json with all built-in defaults in the current directory
-        \(sourceUpdate != nil ? "  update           Update this executable from configured source" : "")
-          run              Run isolated improvement iterations
-          config           Print effective configuration (global + repository settings)
+          init             \(scaffoldingEnabled ? "Create runtime config, or an agent package with init NAME" : "Create runtime configuration")
+        \(sourceUpdateEnabled ? "  update           Update this executable from configured source" : "")
+          run              Run a mission in the current workspace
+          config           Print effective runtime configuration
           status           Show the latest session and active phase
-          history          List recorded iterations for this repository
+          history          List recorded workspace iterations
           stop             Request cancellation of the active session
-          doctor           Check the repository, harness, and verification configuration
-          missions [NAME]  List bundled missions or print one as Markdown
+          doctor           Check workspace, mission, harness, and verification
+          missions [NAME]  List discovered missions with origins, or print Markdown
           harnesses        List built-in harness availability
           schedule         Manage generated daily schedule files
 
@@ -30,18 +35,20 @@ public enum AgentCLI {
           --duration DURATION | --until HH:MM
                                             Execution window, e.g. 4h; or local stop time
           --completion-criteria TEXT        Define successful completion for this run
-          --mission NAME                    Select a bundled mission (IO missions need --layout io)
-          --harnesses NAMES                 Comma-separated ordered round-robin harnesses
+          --mission NAME                    Select a workspace, user, or bundled mission
+          --harnesses NAMES                 Rotate harnesses in the given comma-separated order
+          --reviewer NAME                   Independently evaluate verified results (optional)
+          --format FORMAT                   human (default) or jsonl lifecycle events
           --harness NAME                    codex, claude, pi, opencode, gemini, ollama, or custom
           --ollama-model NAME               Installed Ollama model with tool support
           --ollama-host URL                 Ollama server URL
-          --layout LAYOUT                   standard or io (default: \(agent.defaultLayout.rawValue))
+          --layout LAYOUT                   standard, io, or tasks (default: \(agent.defaultLayout.rawValue))
           --git-action ACTION               commit, push, or pr (default: \(Configuration(agent: agent).gitAction.rawValue))
           --mode MODE                       local or git (default: \(Configuration(agent: agent).mode.rawValue))
           --branch NAME --base REV           Working branch and starting revision / PR base
           --force                           Adopt an existing target branch from its tip
           --identity VALUE                  \"Name <email>\" or git for configured Git identity
-          --prompt PATH                     Replace the mission Markdown for this run
+          --prompt PATH                     Use custom mission Markdown (instead of --mission)
           --instructions TEXT               Override configured project guidance
           --skip-checks                     Skip both baseline and verification commands
           --yolo                            Enable permissive mode (Ollama already allows shell commands)
@@ -55,21 +62,31 @@ public enum AgentCLI {
           list                              List generated schedules
           remove ID                         Remove schedule files; unload native timers first
 
-        Options override configuration. Built-in commit identity: \(agent.commitIdentity).
-        Runs discover Codex, Claude Code, Pi, OpenCode, Gemini, then configured Ollama unless selected.
-        Standard Swift packages use swift test automatically. Git standard workspaces otherwise
-        require verification commands in \(agent.executableName).json (or [] to skip). IO and ordinary
-        non-Swift workspaces default to no checks. Git push and PR require an explicit --git-action.
-        Ordinary standard local runs execute directly; unsuccessful iterations may leave edits.
-        IO preserves input and delivers only output/. Use Git for stronger isolation and recovery.
+        Examples:
+        \(examples.map { "  " + $0 }.joined(separator: "\n"))
 
-        Help and version:
-          \(agent.executableName) --help, \(agent.executableName) -h, \(agent.executableName) help        Show this help
-          \(agent.executableName) <command> --help               Show this help
-          \(agent.executableName) --version                     Show product version
+        Defaults:
+          CLI options override workspace and user configuration.
+          Harness: auto-detect. Checks: swift test for standard Swift packages;
+          other Git standard workspaces require verification commands or explicit [].
+          Local delivery leaves file changes; git delivery commits unless push/pr is selected.
+          Ordinary standard directories run directly; failed attempts may leave edits.
+          IO preserves input/ and delivers output/.
 
+        Help: --help, -h, help, or <command> --help. Version: --version.
+        Docs: \(help.documentationURL)
         State: $XDG_DATA_HOME/\(agent.stateNamespace) (default ~/.local/share/\(agent.stateNamespace)).
         """
+    }
+
+
+    /// Pass the generic product’s release version to opt into developer project scaffolding.
+    /// Specialized products should leave scaffoldingVersion nil.
+    public static func run(agent: AgentDefinition, arguments: [String] = Array(CommandLine.arguments.dropFirst()),
+                           version: String? = nil, sourceUpdate: SourceUpdateConfiguration? = nil, scaffoldingVersion: String? = nil, help: CLIHelp = CLIHelp()) -> Int32 {
+        let help = helpText(agent: agent, sourceUpdateEnabled: sourceUpdate != nil,
+                            scaffoldingEnabled: scaffoldingVersion != nil, help: help)
+
 
         if let scaffoldingVersion, arguments.first == "init", arguments.count > 1 {
             if arguments == ["init", "--help"] { print(Scaffolding.help); return 0 }
@@ -83,6 +100,18 @@ public enum AgentCLI {
                 return 1
             }
         }
+        var structuredOutput = false
+        var eventSessionID = UUID().uuidString.lowercased()
+        func writeEvent(_ event: ExecutionEvent) {
+            eventSessionID = event.sessionID
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            if let data = try? encoder.encode(event) {
+                FileHandle.standardOutput.write(data)
+                FileHandle.standardOutput.write(Data([0x0a]))
+            }
+        }
         Cancellation.install()
         do {
             let args = arguments
@@ -93,7 +122,7 @@ public enum AgentCLI {
             )
             if args.isEmpty || args == ["--help"] || args == ["-h"] || args == ["help"] || commandHelp {
                 print(help)
-                if scaffoldingVersion != nil { print("\n" + Scaffolding.help) }
+                if scaffoldingVersion != nil { print("Agent packages: \(agent.executableName) init --help") }
             } else if args == ["--version"] {
                 print(version ?? agent.name)
             } else {
@@ -121,9 +150,23 @@ public enum AgentCLI {
                     print("Created \(destination.path)")
                 case "missions":
                     guard args.count <= 2 else { throw AgentError.message("Use missions [NAME]") }
-                    if args.count == 2 { print(try Missions.named(args[1]).markdown) }
-                    else { for mission in Missions.all { print("\(mission.name): \(mission.summary)") } }
+                    let workspace = try Workspace(at: directory)
+                    if args.count == 2 {
+                        let mission = try Missions.named(args[1], workspace: workspace, agent: agent)
+                        FileHandle.standardError.write(Data("Mission: \(mission.name) [\(mission.origin)]\(mission.sourcePath.map { " " + $0 } ?? "")\n".utf8))
+                        print(mission.markdown)
+                    } else {
+                        for mission in try Missions.discover(workspace: workspace, agent: agent) {
+                            print("\(mission.name) [\(mission.origin)]: \(mission.summary)")
+                        }
+                    }
                 case "run":
+                    structuredOutput = args.enumerated().contains { index, value in
+                        value == "--format" && index + 1 < args.count && args[index + 1] == "jsonl"
+                    }
+                    func report(_ message: String) {
+                        if !structuredOutput { print(message) }
+                    }
                     var configuration = try Configuration.load(workspace: Workspace(at: directory), agent: agent)
                     var yolo = false
                     var force = false
@@ -146,17 +189,22 @@ public enum AgentCLI {
                             index += 1
                             continue
                         }
-                        guard ["--completion-criteria", "--mission", "--harnesses", "--layout", "--git-action", "--prompt", "--ollama-model", "--ollama-host", "--instructions", "--identity", "--mode", "--branch", "--base", "--count", "--harness", "--duration", "--until"].contains(args[index]), index + 1 < args.count else {
+                        guard ["--format", "--reviewer", "--completion-criteria", "--mission", "--harnesses", "--layout", "--git-action", "--prompt", "--ollama-model", "--ollama-host", "--instructions", "--identity", "--mode", "--branch", "--base", "--count", "--harness", "--duration", "--until"].contains(args[index]), index + 1 < args.count else {
                             throw AgentError.message("Unknown or incomplete option: \(args[index]). See \(agent.executableName) --help.")
                         }
-                        if args[index] == "--duration" {
+                        if args[index] == "--format" {
+                            guard ["human", "jsonl"].contains(args[index + 1]) else { throw AgentError.message("--format must be human or jsonl") }
+                            structuredOutput = args[index + 1] == "jsonl"
+                        }
+                        else if args[index] == "--reviewer" { configuration.reviewerHarness = args[index + 1] }
+                        else if args[index] == "--duration" {
                             guard deadline == nil else { throw AgentError.message("Specify only one execution window") }
                             deadline = Date().addingTimeInterval(try ExecutionWindow.duration(args[index + 1])) }
                         else if args[index] == "--until" {
                             guard deadline == nil else { throw AgentError.message("Specify only one execution window") }
                             deadline = try ExecutionWindow.until(args[index + 1]) }
                         else if args[index] == "--layout" {
-                            guard let layout = WorkspaceLayout(rawValue: args[index + 1]) else { throw AgentError.message("--layout must be standard or io") }
+                            guard let layout = WorkspaceLayout(rawValue: args[index + 1]) else { throw AgentError.message("--layout must be standard, io, or tasks") }
                             configuration.layout = layout
                         }
                         else if args[index] == "--git-action" {
@@ -197,47 +245,53 @@ public enum AgentCLI {
                     let workspace = try Workspace(at: directory)
                     try configuration.validate(workspace: workspace)
                     _ = try configuration.mission(workspace: workspace, agent: agent)
-                    configuration.protectedPaths.append(agent.executableName + ".json")
                     let harnesses = try Harnesses.selectAll(configuration: configuration, directory: directory, yolo: yolo)
-                    if yolo { print("YOLO mode enabled.") }
-                    print("Harnesses: \(harnesses.map(\.name).joined(separator: ", ")). Up to \(configuration.maxIterations) iterations…")
-                    let records = try runner.runSession(at: directory, configuration: configuration, harnesses: harnesses, deadline: deadline, force: force, skipChecks: skipChecks, onProgress: { message in
+                    if yolo { report("YOLO mode enabled.") }
+                    report("Harnesses: \(harnesses.map(\.name).joined(separator: ", ")). Up to \(configuration.maxIterations) iterations…")
+                    let records = try runner.runSession(at: directory, configuration: configuration, harnesses: harnesses, deadline: deadline, force: force, skipChecks: skipChecks, onEvent: { event in
+                        if structuredOutput { writeEvent(event) }
+                    }, onProgress: { message in
                         FileHandle.standardError.write(Data((message + "\n").utf8))
                     }) { record in
-                        print("\(record.outcome) on \(record.branch)\(record.commit.map { " (\($0))" } ?? "") [\(record.harness)]")
-                        if let checkout = record.checkout, record.mode == .local && !record.paths.isEmpty && record.succeeded { print("Changes left in \(checkout)") }
-                        if let url = record.pullRequest { print("Pull request: \(url)") }
+                        report("\(record.outcome) on \(record.branch)\(record.commit.map { " (\($0))" } ?? "") [\(record.harness)]")
+                        if let checkout = record.checkout, record.mode == .local && !record.paths.isEmpty && record.succeeded { report("Changes left in \(checkout)") }
+                        if let url = record.pullRequest { report("Pull request: \(url)") }
                         if let finished = record.finished {
-                            let phases = ["Setup", "Baseline", "Harness", "Review", "Verification", "Publication", "Cleanup"]
+                            let phases = ["Setup", "Baseline", "Harness", "Review", "Verification", "Independent review", "Publication", "Cleanup"]
                             let timings = phases.compactMap { phase in
                                 record.phaseSeconds[phase].map { "\(phase): \(String(format: "%.1fs", $0))" }
                             }
-                            print("Time: \(String(format: "%.1fs", finished.timeIntervalSince(record.started))) (\(timings.joined(separator: ", ")))")
+                            report("Time: \(String(format: "%.1fs", finished.timeIntervalSince(record.started))) (\(timings.joined(separator: ", ")))")
                         }
-                        if let detail = record.detail { print(detail) }
+                        if let review = record.review { report("Review [\(review.harness)]: \(review.outcome) — \(review.reason)") }
+                        if let detail = record.detail { report(detail) }
                     }
                     guard Cancellation.requested == 0 else { return 130 }
                     guard let record = records.last else {
+                        if configuration.layout == .tasks, Cancellation.requested == 0 {
+                            report("No tasks remain or the execution window ended.")
+                            return 0
+                        }
                         if let deadline, Date() >= deadline {
-                            print("Execution window ended before an iteration started.")
+                            report("Execution window ended before an iteration started.")
                             return 0
                         }
                         return 130
                     }
                     let changes = records.filter { $0.succeeded && !$0.paths.isEmpty }.count
                     let failures = records.filter { !$0.succeeded || $0.terminal }.count
-                    print("Completed \(records.count) iteration(s): \(changes) change(s), \(failures) failure(s).")
-                    if record.outcome == "completed" { print("Mission completed.") }
+                    report("Completed \(records.count) iteration(s): \(changes) change(s), \(failures) failure(s).")
+                    if record.outcome == "completed", !record.terminal { report(configuration.layout == .tasks ? "Task completed." : "Mission completed.") }
                     if records.count < configuration.maxIterations && !record.terminal && record.outcome != "completed" {
                         let emptyStreak = records.reversed().prefix { $0.succeeded && $0.paths.isEmpty }.count
                         let failureStreak = records.reversed().prefix { !$0.succeeded }.count
                         if emptyStreak >= configuration.saturationLimit {
-                            print("Stopped after \(configuration.saturationLimit) consecutive attempts without a candidate.")
+                            report("Stopped after \(configuration.saturationLimit) consecutive attempts without a candidate.")
                         }
                         switch record.outcome {
-                        case "harness_failed", "verification_failed", "rejected":
+                        case "harness_failed", "verification_failed", "rejected", "review_rejected", "review_failed":
                             if failureStreak >= configuration.failureLimit {
-                                print("Stopped after \(configuration.failureLimit) consecutive failures.")
+                                report("Stopped after \(configuration.failureLimit) consecutive failures.")
                             }
                         default:
                             break
@@ -295,6 +349,8 @@ public enum AgentCLI {
                         throw AgentError.message("No verification configured. Set verification commands in \(agent.executableName).json (or [] to explicitly skip them).")
                     }
                     let harnesses = try Harnesses.selectAll(configuration: configuration, directory: directory)
+                    let reviewer = try Harnesses.selectReviewer(configuration: configuration, directory: directory)
+                    try reviewer?.detect(in: directory)
                     for harness in harnesses { try harness.detect(in: directory) }
                     func describe(_ commands: [String]?) -> String? {
                         commands.map { $0.isEmpty ? "skipped" : $0.joined(separator: "; ") }
@@ -303,7 +359,7 @@ public enum AgentCLI {
                 case "history":
                     guard args.count == 1 else { throw AgentError.message("history takes no options") }
                     for record in try runner.history(at: directory) {
-                        print("\(record.started) \(record.outcome) \(record.branch) \(record.commit ?? "") [\(record.harness)] [\(record.id)]")
+                        print("\(record.started) \(record.outcome) \(record.branch) \(record.commit ?? "") [\(record.harness)] [\(record.id)]\(record.review.map { " [review: " + $0.outcome + "]" } ?? "")")
                     }
                 case "status":
                     guard args.count == 1 else { throw AgentError.message("status takes no options") }
@@ -312,6 +368,8 @@ public enum AgentCLI {
                         print("Mode: \(record.mode.rawValue). Layout: \(record.layout?.rawValue ?? "standard"). Git action: \(record.gitAction?.rawValue ?? "none")")
                         if let checkout = record.checkout { print("Checkout: \(checkout)") }
                         if let url = record.pullRequest { print("Pull request: \(url)") }
+                        if let taskPath = record.taskPath { print("Task: \(taskPath)") }
+                        if let review = record.review { print("Review [\(review.harness)]: \(review.outcome) — \(review.reason)") }
                         if let phase = record.phase { print("Phase: \(phase)") }
                         if let commit = record.commit { print("Commit candidate: \(commit)") }
                         if let detail = record.detail { print(detail) }
@@ -320,6 +378,10 @@ public enum AgentCLI {
                 }
             }
         } catch {
+            if structuredOutput {
+                writeEvent(ExecutionEvent(type: "failure", sessionID: eventSessionID,
+                    workspace: FileManager.default.currentDirectoryPath, outcome: "run_failed"))
+            }
             FileHandle.standardError.write(Data("\(agent.executableName): \(error)\n".utf8))
             return 1
         }
