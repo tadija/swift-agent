@@ -29,7 +29,7 @@ AGENT
 chmod +x "$fixture/bin/documenter"
 export PATH="$fixture/bin:$PATH"
 printf '%s\n' 'DOCUMENTATION_MISSION: improve one usage example.' > "$fixture/mission.md"
-printf '%s\n' '{"mode":"git","gitAction":"commit","branch":"swift-agent/project","harness":"custom","customCommand":["documenter","{prompt}"],"verification":["test -s README.md"]}' > swift-agent.json
+printf '%s\n' '{"mode":"git","gitAction":"commit","gitBranch":"swift-agent/project","harness":"custom","customCommand":["documenter","{prompt}"],"verification":["test -s README.md"]}' > swift-agent.json
 mkdir nested
 (cd nested && "$agent" run --prompt ../../mission.md --count 2 --duration 1m) > "$fixture/run"
 grep -q 'committed on swift-agent/project' "$fixture/run"
@@ -41,7 +41,7 @@ grep -q 'no_candidate on swift-agent/project' "$fixture/run"
 grep -q committed "$fixture/history"
 [ -d "$XDG_DATA_HOME/swift-agent/repositories" ]
 # Persistent mission uses the repository root even from a nested directory.
-printf '%s\n' '{"mode":"git","gitAction":"commit","branch":"swift-agent/project","prompt":"../mission.md","harness":"custom","customCommand":["documenter","{prompt}"],"verification":["true"]}' > swift-agent.json
+printf '%s\n' '{"mode":"git","gitAction":"commit","gitBranch":"swift-agent/project","prompt":"../mission.md","harness":"custom","customCommand":["documenter","{prompt}"],"verification":["true"]}' > swift-agent.json
 (cd nested && "$agent" config --prompt) > "$fixture/preview"
 grep -q DOCUMENTATION_MISSION "$fixture/preview"
 "$agent" run > "$fixture/configured-run"

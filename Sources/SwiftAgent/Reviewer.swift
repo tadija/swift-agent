@@ -54,12 +54,9 @@ extension Runner {
             # Verification results (empty means no project checks configured)
             \(checks)
             """
-            if Cancellation.shouldStop { throw AgentError.message("cancelled") }
-            let budget = deadline - ProcessInfo.processInfo.systemUptime
-            guard budget > 0 else { throw AgentError.message("timed_out") }
-            let response = try reviewer.run(prompt: prompt, cwd: directory, timeout: budget)
-            if Cancellation.shouldStop { throw AgentError.message("cancelled") }
-            guard !response.timedOut, ProcessInfo.processInfo.systemUptime < deadline else { throw AgentError.message("timed_out") }
+            let response = try reviewer.run(prompt: prompt, cwd: directory, timeout: Cancellation.remaining(until: deadline))
+            _ = try Cancellation.remaining(until: deadline)
+            guard !response.timedOut else { throw AgentError.message("timed_out") }
             guard response.status == 0 else { throw AgentError.message("Reviewer exited \(response.status)") }
             guard try WorkspaceFiles.inventory(directory, excludingMetadata: false) == before else { throw AgentError.message("Reviewer modified its evaluation workspace") }
             struct Verdict: Decodable { let accepted: Bool; let reason: String }

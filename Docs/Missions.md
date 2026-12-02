@@ -6,8 +6,8 @@ history. Missions do not need to repeat the engine's verification or delivery ru
 
 ## Built-in examples
 
-`swift-agent missions` lists the bundled library; `swift-agent missions NAME`
-prints a mission's Markdown. These examples are compiled into the executable and
+`swift-agent missions` lists the effective workspace, user, and bundled library.
+`swift-agent missions NAME` prints a mission's Markdown. Bundled examples are compiled into the executable and
 need no checkout or download.
 
 | Mission | Layout | Task |
@@ -100,6 +100,4 @@ an actionable path diagnostic. There is no remote lookup or installation step.
 
 Workspace `missions/` is shared by products using the same workspace, just like
 `tasks/`, `input/`, and `output/`. User-global missions remain in each product's
-XDG configuration namespace. Move files from the earlier unreleased
-`.<executable>/missions/` convention to `missions/`; only the visible directory
-is discovered.
+XDG configuration namespace.

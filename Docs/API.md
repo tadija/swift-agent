@@ -65,15 +65,15 @@ task-local cancellation are not supported.
 An explicit `dataDirectory` replaces the resolved state root. Supply distinct
 roots for distinct agents when overriding it.
 
-Build-time `agent.json` may declare an optional `commitIdentity` product default.
-Pass generated `EmbeddedProduct.metadata.commitIdentity` to `AgentDefinition`;
+Build-time `agent.json` may declare an optional `gitIdentity` product default.
+Pass generated `EmbeddedProduct.metadata.gitIdentity` to `AgentDefinition`;
 omission/null preserves the derived identity. Runtime configuration and `--identity`
 retain their precedence. See [build tooling](BuildTooling.md) for validation.
 
-Applications can set `AgentDefinition(defaultMode: .git, defaultBranch: "bsa", defaultGitAction: .commit)`
+Applications can set `AgentDefinition(defaultMode: .git, defaultBranch: "doc-agent", defaultGitAction: .commit)`
 to override the engine's local-on-current-branch defaults. CLI options, repository
 config, and user config take precedence. Build metadata may declare `mode` and
-`branch`; pass their generated values to those initializer arguments. See
+`gitBranch`; pass their generated values to those initializer arguments. See
 [delivery modes](Configuration.md#delivery-modes-and-branches).
 
 Definitions contain a display name, executable name, optional Markdown mission,
@@ -125,7 +125,7 @@ Records include the selected mode and optional `gitAction`/`layout` metadata.
 Ordinary standard execution has no rollback.
 
 Specialized Git agents can declare `"mode": "git", "gitAction": "commit"` and a
-product branch in `agent.json`. Map generated `gitAction` and `layout` into the
+`gitBranch` in `agent.json`. Map generated `gitAction` and `layout` into the
 definition defaults when adopting those product fields.
 
 Mission library and finite sessions use the shared Runner. `Missions.all` and
@@ -189,3 +189,9 @@ Products can select `.tasks` through `AgentDefinition.defaultLayout` or generate
 with executor harness selection. Downstream callers need no source changes to
 keep existing behavior. Exhaustive layout switches must add `.tasks`; consumers
 interpreting outcomes should handle review and task-transition failures.
+
+Products can opt into concise top-level help by passing `overview:` to `CLIHelp`.
+The overview uses the product summary, examples, and documentation URL; `run --help`
+continues to display the full shared reference. Without an overview, top-level help
+continues to display that full reference. The update command is shown only when
+source updates are configured.

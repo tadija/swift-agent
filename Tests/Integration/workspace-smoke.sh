@@ -8,13 +8,13 @@ export XDG_DATA_HOME="$fixture/data"
 mkdir -p "$fixture/project" "$fixture/bin"
 cat > "$fixture/bin/worker" <<'HARNESS'
 #!/bin/sh
-case "$1" in
-  *'IO workspace contract'*)
+if [ -d input ] && [ -d output ]; then
     mkdir -p output/nested
     printf '\000\377' >> output/nested/artifact.bin
-    printf scratch > scratch.txt ;;
-  *) printf changed > result.txt ;;
-esac
+    printf scratch > scratch.txt
+else
+    printf changed > result.txt
+fi
 printf 'Produce workspace deliverables\n'
 HARNESS
 cat > "$fixture/bin/gh" <<'GH'
@@ -58,7 +58,7 @@ git commit -qm Initial
 git init -q --bare "$fixture/remote.git"
 git remote add origin "$fixture/remote.git"
 for action in commit push pr; do
-  "$agent" run --mode git --git-action "$action" --layout io --branch "artifacts-$action" > "$fixture/$action"
+  "$agent" run --mode git --action "$action" --layout io --branch "artifacts-$action" > "$fixture/$action"
   git diff --name-only main "artifacts-$action" > "$fixture/paths"
   [ "$(cat "$fixture/paths")" = output/nested/artifact.bin ]
 done

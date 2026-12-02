@@ -18,19 +18,19 @@ func writeGenerated(_ source: String, to output: URL) throws {
 }
 
 /// Build-time product data. Independent of SwiftAgent and the input filename.
-struct ProductMetadata: Decodable, Equatable {
+struct ProductMetadata: Decodable {
     let name: String
     let version: String
     let build: String?
     let executableName: String
-    let commitIdentity: String?
-    let gitAction: String?
-    let layout: String?
     let mode: String?
-    let branch: String?
+    let layout: String?
+    let gitAction: String?
+    let gitBranch: String?
+    let gitIdentity: String?
     let update: Update?
 
-    struct Update: Decodable, Equatable {
+    struct Update: Decodable {
         let repository: String
         let reference: String?
     }
@@ -39,7 +39,7 @@ struct ProductMetadata: Decodable, Equatable {
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw GenerationError("Product metadata must be a JSON object")
         }
-        let unknown = Set(object.keys).subtracting(["name", "version", "build", "executableName", "commitIdentity", "mode", "gitAction", "layout", "branch", "update"])
+        let unknown = Set(object.keys).subtracting(["name", "version", "build", "executableName", "mode", "layout", "gitAction", "gitBranch", "gitIdentity", "update"])
         guard unknown.isEmpty else {
             throw GenerationError("Unknown product metadata keys: \(unknown.sorted().joined(separator: ", "))")
         }
@@ -70,24 +70,24 @@ struct ProductMetadata: Decodable, Equatable {
         }
         if let action = metadata.gitAction, !["commit", "push", "pr"].contains(action) { throw GenerationError("gitAction must be commit, push, or pr") }
         if let layout = metadata.layout, !["standard", "io", "tasks"].contains(layout) { throw GenerationError("layout must be standard, io, or tasks") }
-        if let branch = metadata.branch {
-            guard !branch.isEmpty, !branch.hasPrefix("-"),
-                  !branch.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }) else {
-                throw GenerationError("branch must be a nonempty Git branch name")
+        if let gitBranch = metadata.gitBranch {
+            guard !gitBranch.isEmpty, !gitBranch.hasPrefix("-"),
+                  !gitBranch.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }) else {
+                throw GenerationError("gitBranch must be a nonempty Git branch name")
             }
         }
-        if let identity = metadata.commitIdentity, identity != "git" {
+        if let identity = metadata.gitIdentity, identity != "git" {
             let value = identity.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !identity.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
                   let opening = value.lastIndex(of: "<"), value.hasSuffix(">") else {
-                throw GenerationError("commitIdentity must be 'git' or 'Name <email>'")
+                throw GenerationError("gitIdentity must be 'git' or 'Name <email>'")
             }
             let name = value[..<opening].trimmingCharacters(in: .whitespaces)
             let email = value[value.index(after: opening)..<value.index(before: value.endIndex)]
             guard !name.isEmpty, !email.isEmpty,
                   !name.contains(where: { "<>".contains($0) }),
                   !email.contains(where: { $0.isWhitespace || "<>".contains($0) }) else {
-                throw GenerationError("commitIdentity must be 'git' or 'Name <email>'")
+                throw GenerationError("gitIdentity must be 'git' or 'Name <email>'")
             }
         }
         if let update = metadata.update {
@@ -128,11 +128,11 @@ struct ProductMetadata: Decodable, Equatable {
                 let version: String
                 let build: String?
                 let executableName: String
-                let commitIdentity: String?
-                let gitAction: String?
-                let layout: String?
                 let mode: String?
-                let branch: String?
+                let layout: String?
+                let gitAction: String?
+                let gitBranch: String?
+                let gitIdentity: String?
                 let update: Update?
                 var displayVersion: String {
                     let display = "\\(name) \\(version)"
@@ -144,11 +144,11 @@ struct ProductMetadata: Decodable, Equatable {
                 version: \(swiftString(version)),
                 build: \(build.map(swiftString) ?? (automaticBuild ? "EmbeddedBuild.stamp" : "nil")),
                 executableName: \(swiftString(executableName)),
-                commitIdentity: \(commitIdentity.map(swiftString) ?? "nil"),
-                gitAction: \(gitAction.map(swiftString) ?? "nil"),
-                layout: \(layout.map(swiftString) ?? "nil"),
                 mode: \(mode.map(swiftString) ?? "nil"),
-                branch: \(branch.map(swiftString) ?? "nil"),
+                layout: \(layout.map(swiftString) ?? "nil"),
+                gitAction: \(gitAction.map(swiftString) ?? "nil"),
+                gitBranch: \(gitBranch.map(swiftString) ?? "nil"),
+                gitIdentity: \(gitIdentity.map(swiftString) ?? "nil"),
                 update: \(update.map { "Update(repository: \(swiftString($0.repository)), reference: \(swiftString($0.reference ?? "main")))" } ?? "nil")
             )
         }

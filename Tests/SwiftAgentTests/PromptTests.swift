@@ -19,6 +19,28 @@ final class PromptTests: RepositoryTestCase {
         XCTAssertEqual(try config.mission(workspace: repo, agent: .testAgent), AgentDefinition.testAgent.mission)
     }
 
+    func testIOPreviewMatchesHarnessPrompt() throws {
+        var configuration = Configuration(agent: .testAgent)
+        configuration.mode = .local
+        configuration.layout = .io
+        configuration.verification = []
+        for isGit in [true, false] {
+            if !isGit { try FileManager.default.removeItem(at: checkout.appendingPathComponent(".git")) }
+            let runner = Runner(agent: .testAgent)
+            let preview = try runner.prompt(at: checkout, configuration: configuration, dataDirectory: data)
+            var deliveryOutcome: String?
+            let record = try runner.run(at: checkout, configuration: configuration,
+                harness: FakeHarnessPromptAdapter { prompt, _ in
+                    XCTAssertEqual(prompt, preview)
+                    return self.success()
+                }, dataDirectory: data, onEvent: { event in
+                    if event.type == "delivery_finished" { deliveryOutcome = event.outcome }
+                })
+            XCTAssertEqual(record.outcome, "no_candidate", record.detail ?? "")
+            XCTAssertEqual(deliveryOutcome, record.outcome)
+        }
+    }
+
     func testInvalidExplicitPromptsFailBeforeHarnessExecutionOrStateChanges() throws {
         try write("empty.md", " \n\t")
         try Data([0xff]).write(to: checkout.appendingPathComponent("invalid.md"))
@@ -59,7 +81,7 @@ final class PromptTests: RepositoryTestCase {
     func testPreviewMatchesHarnessPromptAndUsesTargetBranchHistory() throws {
         let runner = Runner(agent: .testAgent)
         var configuration = Configuration(agent: .testAgent)
-        configuration.branch = "swift-agent/preview"
+        configuration.gitBranch = "swift-agent/preview"
         configuration.instructions = "Preserve {cwd}, {prompt}, and literal project guidance."
         configuration.verification = ["test -s value.txt"]
         let initial = try runner.prompt(at: checkout, configuration: configuration, dataDirectory: data)
@@ -77,7 +99,7 @@ final class PromptTests: RepositoryTestCase {
             return CommandResult(status: 0, output: "No candidate", timedOut: false)
         }, dataDirectory: data)
         XCTAssertEqual(second.outcome, "no_candidate")
-        configuration.branch = "swift-agent/unrelated"
+        configuration.gitBranch = "swift-agent/unrelated"
         let unrelated = try runner.prompt(at: checkout, configuration: configuration, dataDirectory: data)
         XCTAssertFalse(unrelated.contains("Correct preview fixture"))
     }

@@ -9,7 +9,7 @@ swift-agent config --prompt
 ```
 
 `swift-agent config` includes the configured `instructions` string and shows an
-application default branch where commit/push delivery applies it. A null `branch`
+application default branch where commit/push delivery applies it. A null `gitBranch`
 means the current branch, or a generated PR topic branch. `swift-agent config --prompt`
 prints the full prompt that the next iteration would send, including the mandatory execution
 contract, resolved mission, configured project guidance, and recent outcomes for the configured
@@ -17,7 +17,7 @@ target branch. It does not invoke a harness. History changes after each iteratio
 Overrides passed to a previous `swift-agent run --instructions` are not saved; this preview
 uses the current global and repository configuration.
 
-Automatic settings (`prompt`, `base`, `branch`, `harness`, `customCommand`, `ollamaModel`, `baseline`, and `verification`) are written as `null`. For baseline and verification, `null` has the same automatic behavior as omitting the property; `[]` explicitly skips commands. The generated file uses built-in defaults, independent of global settings, and its explicit values override global settings.
+Automatic settings (`prompt`, `base`, `gitBranch`, `harness`, `customCommand`, `ollamaModel`, `baseline`, and `verification`) are written as `null`. For baseline and verification, `null` has the same automatic behavior as omitting the property; `[]` explicitly skips commands. The generated file uses built-in defaults, independent of global settings, and its explicit values override global settings.
 
 A minimal hand-written configuration also works:
 
@@ -41,15 +41,15 @@ A minimal hand-written configuration also works:
 | `ollamaMaxTurns` | 40 model responses per iteration (1–200). Exhaustion fails the iteration without committing. |
 | `ollamaContextLength` | 32768 context tokens per request (4096–1048576). Set according to model support and server memory. |
 | `customCommand` | For a custom harness, give the executable and arguments as an array, e.g. `["my-agent", "{prompt}"]`. Use `{cwd}` for the worktree path. Arguments are passed directly. |
-| `commitIdentity` | Author and committer for SwiftAgent commits. Default: `Swift Agent <swift-agent@localhost>`. Set `git` to use the configured Git identity, or supply `Name <email>`. Override with `--identity`. |
+| `gitIdentity` | Author and committer for SwiftAgent commits. Default: `Swift Agent <swift-agent@localhost>`. Set `git` to use the configured Git identity, or supply `Name <email>`. Override with `--identity`. |
 | `mode` | `local` by default, or an application default. `local` or `git`; override with `--mode`. |
-| `gitAction` | `commit` (default), `push`, or `pr`; override with `--git-action`. Used by Git delivery. |
+| `gitAction` | `commit` (default), `push`, or `pr`; override with `--action`. Used by Git delivery. |
 | `layout` | `standard` (default), `io`, or `tasks`; override with `--layout`, independently of delivery. |
 | `tasksPath` | `tasks`; relative queue directory for tasks layout, with engine-managed `wip/` and `done/`. |
 | `reviewerHarness` | Optional independent reviewer name, selected separately from executor rotation; CLI `--reviewer NAME`. |
 | `reviewerCommand` | Executable/argument array with `{prompt}` for `reviewerHarness: "custom"`, independent of `customCommand`. |
-| `inputPath`, `outputPath` | `input` and `output`. Nonoverlapping relative directories without traversal or symlinks. The IO harness sees conventional `input/` and `output/` regardless of overrides. |
-| `branch` | Working branch for local/commit/push, topic branch for PRs. Defaults to the current branch (application defaults may override commit/push); PRs generate a topic branch. Override with `--branch`. |
+| `inputPath`, `outputPath` | `input` and `output`. Nonoverlapping relative directories without traversal or symlinks. IO and task directory paths reject empty, `.`, `..`, and `.git` components, including repeated or trailing slashes. The IO harness sees conventional `input/` and `output/` regardless of overrides. |
+| `gitBranch` | Working branch for local/commit/push, topic branch for PRs. Defaults to the current branch (application defaults may override commit/push); PRs generate a topic branch. Override with `--branch`. |
 | `base` | Starting revision for a new branch. In PR mode, the target/base branch, defaulting to the branch from which the session starts. Override with `--base`. |
 | `maxIterations` | 1 attempt per invocation. Override with `--count`. |
 | `failureLimit`, `saturationLimit` | 3 consecutive failures or 2 consecutive empty attempts. |
@@ -64,7 +64,7 @@ config > application defaults > SwiftAgent defaults.
 ## Delivery modes and branches
 
 ```json
-{"mode": "git", "gitAction": "commit", "branch": "develop"}
+{"mode": "git", "gitAction": "commit", "gitBranch": "develop"}
 ```
 
 - `local`: leave verified file changes without staging or committing. Existing
@@ -78,16 +78,15 @@ config > application defaults > SwiftAgent defaults.
 ```sh
 swift-agent run --mode local
 swift-agent run --branch develop --mode git
-swift-agent run --branch develop --mode git --git-action push
-swift-agent run --mode git --git-action pr
-swift-agent run --branch docs/fix --base develop --mode git --git-action pr
+swift-agent run --branch develop --mode git --action push
+swift-agent run --mode git --action pr
+swift-agent run --branch docs/fix --base develop --mode git --action pr
 ```
 
 Without a branch override, PR mode generates `<prefix>-change-<id>` once per
-session. The prefix is the application's default branch, or its namespace, with
+session. The prefix is the application's default branch, or its executable name, with
 slashes replaced by hyphens. This avoids ref-name collisions with an existing
-branch such as `bsa`. The
-starting branch is the PR base; `--base` overrides it. Explicit `branch` config or
+default branch. The starting branch is the PR base; `--base` overrides it. Explicit `gitBranch` config or
 `--branch` supplies the exact topic branch. A PR's head and base must differ.
 
 Other modes select the current branch unless configured otherwise. Application
@@ -258,17 +257,17 @@ Skipping commands is an explicit opt-in to commits without those project checks.
 ## Commit identity
 
 ```sh
-swift-agent run --identity "Custom Scout <scout@example.com>"
+swift-agent run --identity "Documentation Agent <docs@example.com>"
 swift-agent run --identity git
 ```
 
-Specialized products can declare their built-in default with `commitIdentity` in
+Specialized products can declare their built-in default with `gitIdentity` in
 build-time `agent.json`, mapped through `AgentDefinition(commitIdentity:)`.
 Runtime repository/global configuration and `--identity` override that default.
 
 Both author and committer use the selected identity. It applies only when SwiftAgent creates its commit; repository and global Git configuration are unchanged. `git` uses Git's configured author/committer identities and requires a usable Git identity. Inherited `GIT_*` environment variables are filtered by SwiftAgent.
 
-To keep your Git identity for every run, set `"commitIdentity": "git"` in your repository or global SwiftAgent config. Scheduled runs use these same config files.
+To keep your Git identity for every run, set `"gitIdentity": "git"` in your repository or global SwiftAgent config. Scheduled runs use these same config files.
 
 ## Mission Markdown
 
@@ -383,3 +382,11 @@ See [workflows](Workflows.md) for `reviewerHarness` / `reviewerCommand`,
 `--format jsonl` (a CLI output option, not runtime configuration), and
 `layout: "tasks"` / `tasksPath`. Reviewer settings are runtime configuration;
 product metadata remains concerned with identity and delivery defaults.
+
+## Git setting names
+
+Runtime JSON uses `gitIdentity`, `gitBranch`, and `gitAction`, matching build-time
+product metadata. CLI equivalents are `--identity`, `--branch`, and `--action`.
+Rename older runtime `commitIdentity`/`branch` keys and the `--git-action` flag;
+these old spellings are rejected. Configuration Swift properties use these same names. History/event `branch`
+fields are unchanged.

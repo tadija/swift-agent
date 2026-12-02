@@ -53,6 +53,10 @@ public struct Record: Codable {
 }
 
 extension Record {
+    mutating func finishPhase(started: TimeInterval) {
+        if let phase { phaseSeconds[phase] = ProcessInfo.processInfo.systemUptime - started }
+    }
+
     public var succeeded: Bool { ["completed", "changed", "committed", "pushed", "pr_opened", "no_candidate"].contains(outcome) }
 
     private enum CodingKeys: String, CodingKey {
@@ -102,10 +106,7 @@ struct StateStore {
         let components = stride(from: 0, to: identity.count, by: 100).map { offset in
             String(identity.dropFirst(offset).prefix(100))
         }
-        let environment = ProcessInfo.processInfo.environment
-        let xdgData = environment["XDG_DATA_HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil }
-        let base = dataDirectory ?? URL(fileURLWithPath: xdgData ??
-            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share").path).appendingPathComponent(agent.stateNamespace)
+        let base = dataDirectory ?? Self.baseDirectory(agent: agent)
         directory = components.reduce(base.appendingPathComponent("repositories")) { $0.appendingPathComponent($1) }
         let statePath = Self.canonicalPath(for: directory)
         for field in try repository.worktreeFields() where field.hasPrefix("worktree ") {
@@ -118,6 +119,13 @@ struct StateStore {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                attributes: [.posixPermissions: 0o700])
     }
+    static func baseDirectory(agent: AgentDefinition) -> URL {
+        let base = ProcessInfo.processInfo.environment["XDG_DATA_HOME"]
+            .flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share")
+        return base.appendingPathComponent(agent.stateNamespace)
+    }
+
     private static func canonicalPath(for directory: URL) -> String {
         // Foundation can only resolve symlinks reliably on the existing prefix.
         let url = directory.standardizedFileURL
@@ -139,12 +147,14 @@ struct StateStore {
             return try JSONDecoder().decode(Record.self, from: Data(contentsOf: url))
         }
     }
-    func recent(branch: String) throws -> [Record] {
+    func history() throws -> [Record] {
         try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "json" && !["latest.json", "branches.json"].contains($0.lastPathComponent) }
             .map { try JSONDecoder().decode(Record.self, from: Data(contentsOf: $0)) }
-            .filter { $0.branch == branch }
-            .sorted { $0.started > $1.started }.prefix(10).map { $0 }
+            .sorted { $0.started > $1.started }
+    }
+    func recent(branch: String) throws -> [Record] {
+        Array(try history().lazy.filter { $0.branch == branch }.prefix(10))
     }
     func ownedBranches() throws -> [String: String] {
         let url = directory.appendingPathComponent("branches.json")

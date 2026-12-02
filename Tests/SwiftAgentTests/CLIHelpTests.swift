@@ -11,18 +11,32 @@ final class CLIHelpTests: XCTestCase {
         XCTAssertTrue(text.contains("update           Update"))
     }
 
+    func testOptionalOverviewUsesProductCopyAndAvailableCommands() {
+        let agent = AgentDefinition(name: "Scout", executableName: "scout")
+        XCTAssertNil(AgentCLI.overviewText(agent: agent, sourceUpdateEnabled: false, help: CLIHelp()))
+        let help = CLIHelp(summary: "Small improvements.", examples: ["scout run"],
+                           documentationURL: "https://example.com", overview: "Improve the workspace.")
+        let text = AgentCLI.overviewText(agent: agent, sourceUpdateEnabled: false, help: help)!
+        XCTAssertTrue(text.contains("Improve the workspace."))
+        XCTAssertTrue(text.contains("Examples:\n  scout run"))
+        XCTAssertTrue(text.contains("scout run --help"))
+        XCTAssertFalse(text.contains("scout update"))
+        XCTAssertTrue(AgentCLI.overviewText(agent: agent, sourceUpdateEnabled: true, help: help)!.contains("scout update"))
+        XCTAssertTrue(AgentCLI.helpText(agent: agent, sourceUpdateEnabled: false, scaffoldingEnabled: false, help: help).contains("Run options:"))
+    }
+
     func testProductCopyKeepsSharedOptionsAndProductDefaults() {
-        let agent = AgentDefinition(name: "Boy Scout Agent", executableName: "bsa",
-                                    defaultMode: .git, defaultBranch: "bsa")
+        let agent = AgentDefinition(name: "Example Agent", executableName: "example-agent",
+                                    defaultMode: .git, defaultBranch: "example-agent")
         let text = AgentCLI.helpText(agent: agent, sourceUpdateEnabled: false,
             scaffoldingEnabled: false, help: CLIHelp(summary: "Small improvements.",
-                examples: ["bsa run"], documentationURL: "https://example.com/bsa"))
-        XCTAssertTrue(text.contains("Boy Scout Agent — Small improvements."))
-        XCTAssertTrue(text.contains("Examples:\n  bsa run\n"))
-        XCTAssertTrue(text.contains("Docs: https://example.com/bsa"))
+                examples: ["example-agent run"], documentationURL: "https://example.com/example-agent"))
+        XCTAssertTrue(text.contains("Example Agent — Small improvements."))
+        XCTAssertTrue(text.contains("Examples:\n  example-agent run\n"))
+        XCTAssertTrue(text.contains("Docs: https://example.com/example-agent"))
         XCTAssertTrue(text.contains("local or git (default: git)"))
         XCTAssertTrue(text.contains("--completion-criteria TEXT"))
-        XCTAssertFalse(text.contains("bsa run --mission documentation"))
+        XCTAssertFalse(text.contains("example-agent run --mission documentation"))
         XCTAssertFalse(text.contains("agent package with init NAME"))
         XCTAssertFalse(text.contains("update           Update"))
     }

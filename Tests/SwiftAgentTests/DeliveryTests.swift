@@ -6,7 +6,7 @@ final class DeliveryTests: RepositoryTestCase {
         var configuration = Configuration(agent: .testAgent)
         configuration.mode = mode
         configuration.gitAction = action
-        configuration.branch = branch
+        configuration.gitBranch = branch
         configuration.verification = ["test -s value.txt"]
         return configuration
     }
@@ -27,16 +27,16 @@ final class DeliveryTests: RepositoryTestCase {
 
     func testGenericAndApplicationDefaults() throws {
         XCTAssertEqual(Configuration().mode, .local)
-        XCTAssertNil(Configuration().branch)
-        let agent = AgentDefinition(name: "Boy Scout Agent", executableName: "bsa", mission: "Improve the fixture",
-                                    defaultMode: .git, defaultBranch: "bsa")
+        XCTAssertNil(Configuration().gitBranch)
+        let agent = AgentDefinition(name: "Example Agent", executableName: "example-agent", mission: "Improve the fixture",
+                                    defaultMode: .git, defaultBranch: "example-agent")
         XCTAssertEqual(Configuration(agent: agent).mode, .git)
         XCTAssertEqual(Configuration(agent: agent).gitAction, .commit)
         var configuration = Configuration(agent: agent)
         configuration.verification = ["test -s value.txt"]
         let record = try Runner(agent: agent).run(at: checkout, configuration: configuration, harness: edit(), dataDirectory: data)
         XCTAssertEqual(record.outcome, "committed", record.detail ?? "")
-        XCTAssertEqual(record.branch, "bsa")
+        XCTAssertEqual(record.branch, "example-agent")
         XCTAssertEqual(try git(["show", "HEAD:value.txt"]), "before")
     }
 
@@ -247,9 +247,9 @@ final class DeliveryTests: RepositoryTestCase {
 
     func testGeneratedPRBranchDoesNotCollideWithApplicationBranch() throws {
         _ = try remote()
-        try git(["branch", "bsa"])
-        let agent = AgentDefinition(name: "Scout", executableName: "bsa", mission: "Improve fixture",
-                                    defaultMode: .git, defaultBranch: "bsa")
+        try git(["branch", "example-agent"])
+        let agent = AgentDefinition(name: "Scout", executableName: "example-agent", mission: "Improve fixture",
+                                    defaultMode: .git, defaultBranch: "example-agent")
         let runner = Runner(agent: agent)
         runner.pullRequests.command = { args, _, _ in
             CommandResult(status: 0, output: args.prefix(2) == ["pr", "list"] ? "[]" : "https://github.com/fixture/repo/pull/1", timedOut: false)
@@ -260,8 +260,8 @@ final class DeliveryTests: RepositoryTestCase {
         configuration.verification = ["test -s value.txt"]
         let record = try runner.run(at: checkout, configuration: configuration, harness: edit(), dataDirectory: data)
         XCTAssertEqual(record.outcome, "pr_opened", record.detail ?? "")
-        XCTAssertTrue(record.branch.hasPrefix("bsa-change-"))
-        XCTAssertEqual(try git(["show", "bsa:value.txt"]), "before")
+        XCTAssertTrue(record.branch.hasPrefix("example-agent-change-"))
+        XCTAssertEqual(try git(["show", "example-agent:value.txt"]), "before")
     }
 
     func testRemoteDeliveryStillStopsAfterConsecutiveEmptyAttempts() throws {

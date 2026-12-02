@@ -103,12 +103,6 @@ enum WorkspaceFiles {
 
 extension Runner {
     func executeChecks(_ values: [String], at directory: URL, baseline: Bool, record: inout Record, store: StateStore, deadline: TimeInterval, configuration: Configuration? = nil, sourceRoot: URL? = nil) throws {
-        func budget() throws -> TimeInterval {
-            if Cancellation.shouldStop { throw AgentError.message("cancelled") }
-            let remaining = deadline - ProcessInfo.processInfo.systemUptime
-            guard remaining > 0 else { throw AgentError.message("timed_out") }
-            return remaining
-        }
         guard !values.isEmpty else { return }
         let fm = FileManager.default
         let stage = store.directory.resolvingSymlinksInPath().appendingPathComponent("checks-" + UUID().uuidString)
@@ -128,12 +122,12 @@ extension Runner {
         }
         let before = isIO ? try WorkspaceFiles.inventory(stage, excludingMetadata: false) : [:]
         for command in values {
-            let response = try CommandRunner().run("/bin/sh", ["-c", command], cwd: checkDirectory, timeout: budget())
+            let response = try CommandRunner().run("/bin/sh", ["-c", command], cwd: checkDirectory, timeout: Cancellation.remaining(until: deadline))
             let check = Check(command: command, status: response.status, output: response.output)
             if baseline { record.baselineChecks.append(check) } else { record.checks.append(check) }
             try store.save(record)
             emit(baseline ? "baseline_check_finished" : "verification_check_finished", record: record)
-            _ = try budget()
+            _ = try Cancellation.remaining(until: deadline)
             if response.timedOut { throw AgentError.message("timed_out") }
         }
         if isIO, try WorkspaceFiles.inventory(stage, excludingMetadata: false) != before {
@@ -157,7 +151,7 @@ extension Runner {
         let seedOutput = fm.fileExists(atPath: output.path) ? output : (sourceRoot ?? workspace).appendingPathComponent(config.outputPath)
         try WorkspaceFiles.copy(seedOutput, to: stage.appendingPathComponent("output"))
         let original = try WorkspaceFiles.inventory(stage.appendingPathComponent("input"), excludingMetadata: false)
-        let response = try harness.run(prompt: prompt + "\n\n# IO workspace contract\nRead source material from input/. Keep input unchanged. Refine existing output/ and put all deliverables there. Other working files are discarded. Binary artifacts and nested directories are supported. Do not assume this assignment involves code, tests, or commits.", cwd: stage, timeout: timeout)
+        let response = try harness.run(prompt: prompt, cwd: stage, timeout: timeout)
         guard response.status == 0, !response.timedOut, !Cancellation.shouldStop else { return response }
         guard try WorkspaceFiles.inventory(stage.appendingPathComponent("input"), excludingMetadata: false) == original else { throw AgentError.message("Harness modified IO input") }
         _ = try WorkspaceFiles.inventory(stage.appendingPathComponent("output"), excludingMetadata: false)
@@ -168,6 +162,7 @@ extension Runner {
 
     func directIteration(repo: Workspace, config: Configuration, harness: any HarnessAdapter, reviewer: (any HarnessAdapter)?, store: StateStore, sessionID: String, mission: String, taskPath: String?, deadline: TimeInterval, skipChecks: Bool, onProgress: (String) -> Void) throws -> Record {
         let fm = FileManager.default
+        let recent = try store.recent(branch: "workspace")
         var record = Record(id: UUID().uuidString.lowercased(), sessionID: sessionID, harness: harness.name, repository: repo.root.path, branch: "workspace", started: Date(), outcome: "running")
         record.taskPath = taskPath
         record.mode = .local
@@ -178,26 +173,10 @@ extension Runner {
         let workspace = config.layout == .io ? proposal : repo.root
         func inventory() throws -> [String: Int] { try WorkspaceFiles.inventory(workspace, excludingMetadata: config.layout != .io) }
         defer { if config.layout == .io { try? fm.removeItem(at: proposal) } }
-        func remaining() throws -> TimeInterval {
-            if Cancellation.shouldStop { throw AgentError.message("cancelled") }
-            let value = deadline - ProcessInfo.processInfo.systemUptime
-            guard value > 0 else { throw AgentError.message("timed_out") }
-            return value
-        }
+        func remaining() throws -> TimeInterval { try Cancellation.remaining(until: deadline) }
         var phaseStarted = ProcessInfo.processInfo.systemUptime
-        func finishPhase() {
-            if let phase = record.phase { record.phaseSeconds[phase] = ProcessInfo.processInfo.systemUptime - phaseStarted }
-        }
         func phase(_ value: String) throws {
-            finishPhase()
-            record.phase = value
-            phaseStarted = ProcessInfo.processInfo.systemUptime
-            try store.save(record)
-            onProgress(value + "…")
-            emit("phase_started", record: record)
-            if value == "Harness" { emit("harness_started", record: record) }
-            if value == "Verification" { emit("verification_started", record: record) }
-            if value == "Independent review" { emit("review_started", record: record) }
+            try beginPhase(value, record: &record, started: &phaseStarted, store: store, onProgress: onProgress)
         }
         func checks(_ values: [String], baseline: Bool) throws {
             try executeChecks(values, at: workspace, baseline: baseline, record: &record, store: store, deadline: deadline, configuration: config, sourceRoot: workspace)
@@ -222,7 +201,7 @@ extension Runner {
             try phase("Harness")
             let response: CommandResult
             do {
-                response = try executeHarness(harness, mission: mission, config: config, recent: store.recent(branch: "workspace"), workspace: workspace, staging: store.directory, timeout: remaining())
+                response = try executeHarness(harness, mission: mission, config: config, recent: recent, workspace: workspace, staging: store.directory, timeout: remaining())
             } catch {
                 record.outcome = Cancellation.shouldStop ? "cancelled" : (config.layout == .io ? "rejected" : "harness_failed")
                 throw error
@@ -253,17 +232,31 @@ extension Runner {
                 try WorkspaceFiles.validatePath(output, within: repo.root)
                 try WorkspaceFiles.deliver(proposal.appendingPathComponent(config.outputPath), to: output)
             }
+            record.outcome = record.paths.isEmpty ? "no_candidate" : "changed"
             emit("delivery_finished", record: record)
-            record.outcome = Planner.claimsCompletion(response.output, configuration: config) ? "completed" : (record.paths.isEmpty ? "no_candidate" : "changed")
-            if record.outcome == "completed" { emit("mission_completed", record: record) }
+            if Planner.claimsCompletion(response.output, configuration: config) {
+                record.outcome = "completed"
+                emit("mission_completed", record: record)
+            }
         } catch {
             if record.outcome == "running" { let reason = String(describing: error); record.outcome = ["cancelled", "timed_out"].contains(reason) ? reason : "rejected" }
             record.detail = String(describing: error)
         }
-        finishPhase()
+        record.finishPhase(started: phaseStarted)
         record.phase = nil
         record.finished = Date()
         try store.save(record)
         return record
     }
+}
+
+extension WorkspaceFiles {
+    static func validateRelativeDirectory(_ path: String) throws {
+        let components = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard !path.isEmpty, !path.hasPrefix("/"), !path.contains("\0"),
+              components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && $0.lowercased() != ".git" }) else {
+            throw AgentError.message("Path must be a relative workspace directory without empty, . or .. components")
+        }
+    }
+
 }

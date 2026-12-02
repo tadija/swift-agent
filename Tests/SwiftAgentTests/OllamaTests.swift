@@ -67,6 +67,23 @@ final class OllamaTests: RepositoryTestCase {
         XCTAssertEqual(listing, "src/value.sh")
     }
 
+    func testStandardAndTasksListingsSkipBuildArtifacts() throws {
+        for path in [".build", "node_modules/library", "tasks"] {
+            try FileManager.default.createDirectory(at: checkout.appendingPathComponent(path), withIntermediateDirectories: true)
+        }
+        try write(".build/cache.txt", "cache")
+        try write("node_modules/library/index.js", "dependency")
+        try write("tasks/assignment.md", "Assignment")
+        for layout in [WorkspaceLayout.standard, .tasks] {
+            let tools = OllamaTools(root: checkout, protectedPaths: [],
+                deadline: ProcessInfo.processInfo.systemUptime + 10, layout: layout)
+            let listing = try tools.execute("list_files", arguments: [:])
+            XCTAssertTrue(listing.contains("tasks/assignment.md"))
+            XCTAssertFalse(listing.contains("cache.txt"))
+            XCTAssertFalse(listing.contains("index.js"))
+        }
+    }
+
     func testShellAndGitAreAvailableWithoutYoloInWorktree() throws {
         let tools = OllamaTools(root: checkout, protectedPaths: [], deadline: ProcessInfo.processInfo.systemUptime + 10)
         XCTAssertTrue(tools.schemas.contains { ($0["function"] as? [String: Any])?["name"] as? String == "run_command" })

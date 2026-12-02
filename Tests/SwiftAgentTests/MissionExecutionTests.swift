@@ -95,7 +95,7 @@ final class MissionExecutionTests: RepositoryTestCase {
         for mode in [DeliveryMode.local, .git] {
             var config = Configuration(agent: .testAgent)
             config.mode = mode
-            config.branch = "main"
+            config.gitBranch = "main"
             config.layout = .io
             config.missionName = "release-notes"
             config.verification = ["test -s output/release-notes.md"]

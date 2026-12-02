@@ -15,10 +15,7 @@ public struct Scheduler {
     private let agent: AgentDefinition
     public init(dataDirectory: URL? = nil, agent: AgentDefinition = .generic) throws {
         self.agent = agent
-        // Match StateStore: XDG requires ignoring relative base directories.
-        let xdgData = ProcessInfo.processInfo.environment["XDG_DATA_HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil }
-        let base = xdgData ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share").path
-        directory = (dataDirectory ?? URL(fileURLWithPath: base).appendingPathComponent(agent.stateNamespace)).appendingPathComponent("schedules")
+        directory = (dataDirectory ?? StateStore.baseDirectory(agent: agent)).appendingPathComponent("schedules")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     }
     public func list() throws -> [LocalSchedule] {

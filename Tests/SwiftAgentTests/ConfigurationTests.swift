@@ -2,6 +2,39 @@ import XCTest
 @testable import SwiftAgent
 
 final class ConfigurationTests: XCTestCase {
+    func testRuntimeGitKeysRoundTripAndRejectOldNames() throws {
+        let data = Data(#"{"gitIdentity":"git","gitBranch":"improvements"}"#.utf8)
+        let configuration = try JSONDecoder().decode(Configuration.self, from: data)
+        XCTAssertEqual(configuration.gitIdentity, "git")
+        XCTAssertEqual(configuration.gitBranch, "improvements")
+        let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(configuration)) as? [String: Any])
+        XCTAssertEqual(encoded["gitIdentity"] as? String, "git")
+        XCTAssertEqual(encoded["gitBranch"] as? String, "improvements")
+        XCTAssertNil(encoded["commitIdentity"])
+        XCTAssertNil(encoded["branch"])
+        for json in [#"{"commitIdentity":"git"}"#, #"{"branch":"main"}"#] {
+            XCTAssertThrowsError(try JSONDecoder().decode(Configuration.self, from: Data(json.utf8)))
+        }
+    }
+
+    func testLayoutDirectoriesRejectAmbiguousAndEscapingPaths() throws {
+        for path in ["", ".", "./", "a/..", "/tmp", "a//b", "a/./b", "a/", ".GiT/objects", "a\0b"] {
+            for layout in [WorkspaceLayout.io, .tasks] {
+                var configuration = Configuration()
+                configuration.layout = layout
+                configuration.inputPath = path
+                configuration.tasksPath = path
+                XCTAssertThrowsError(try configuration.validate(), "Accepted \(layout): \(path)")
+            }
+        }
+        for path in ["input", "assets/source", "source files"] {
+            var configuration = Configuration()
+            configuration.layout = .io
+            configuration.inputPath = path
+            XCTAssertNoThrow(try configuration.validate())
+        }
+    }
+
     func testLayeredDeliveryConfigurationAndApplicationDefaults() throws {
         let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: fixture) }
@@ -10,31 +43,31 @@ final class ConfigurationTests: XCTestCase {
         for args in [["init", "-b", "main"], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "Initial"]] {
             XCTAssertEqual(try commands.run("/usr/bin/env", ["git"] + args, cwd: fixture).status, 0)
         }
-        let agent = AgentDefinition(name: "Scout", executableName: "scout", defaultMode: .git, defaultBranch: "bsa")
+        let agent = AgentDefinition(name: "Scout", executableName: "scout", defaultMode: .git, defaultBranch: "example-agent")
         let repository = try Workspace(at: fixture)
         let defaults = try Configuration.load(workspace: repository, agent: agent)
         XCTAssertEqual(defaults.mode, .git)
         XCTAssertEqual(defaults.gitAction, .commit)
-        XCTAssertNil(defaults.branch)
-        XCTAssertEqual(defaults.effective(agent: agent).branch, "bsa")
+        XCTAssertNil(defaults.gitBranch)
+        XCTAssertEqual(defaults.effective(agent: agent).gitBranch, "example-agent")
         let path = fixture.appendingPathComponent("scout.json")
         for (json, mode, action) in [
-            ("{\"mode\":\"local\",\"branch\":\"develop\"}", DeliveryMode.local, GitAction.commit),
-            ("{\"mode\":\"git\",\"gitAction\":\"pr\",\"branch\":\"develop\"}", .git, .pr),
-            ("{\"gitAction\":\"push\",\"branch\":\"develop\"}", .git, .push)
+            ("{\"mode\":\"local\",\"gitBranch\":\"develop\"}", DeliveryMode.local, GitAction.commit),
+            ("{\"mode\":\"git\",\"gitAction\":\"pr\",\"gitBranch\":\"develop\"}", .git, .pr),
+            ("{\"gitAction\":\"push\",\"gitBranch\":\"develop\"}", .git, .push)
         ] {
             try Data(json.utf8).write(to: path)
             let configuration = try Configuration.load(workspace: repository, agent: agent)
             XCTAssertEqual(configuration.mode, mode)
             XCTAssertEqual(configuration.gitAction, action)
-            XCTAssertEqual(configuration.branch, "develop")
-            XCTAssertEqual(configuration.effective(agent: agent).branch, "develop")
+            XCTAssertEqual(configuration.gitBranch, "develop")
+            XCTAssertEqual(configuration.effective(agent: agent).gitBranch, "develop")
         }
         for json in ["{\"mode\":\"local\"}", "{\"mode\":\"git\",\"gitAction\":\"pr\"}"] {
             try Data(json.utf8).write(to: path)
-            XCTAssertNil(try Configuration.load(workspace: repository, agent: agent).effective(agent: agent).branch)
+            XCTAssertNil(try Configuration.load(workspace: repository, agent: agent).effective(agent: agent).gitBranch)
         }
-        for json in ["{\"mode\":\"branch\"}", "{\"mode\":42}", "{\"branch\":\"\"}"] {
+        for json in ["{\"mode\":\"branch\"}", "{\"mode\":42}", "{\"gitBranch\":\"\"}"] {
             try Data(json.utf8).write(to: path)
             XCTAssertThrowsError(try Configuration.load(workspace: repository, agent: agent))
         }
@@ -85,7 +118,7 @@ final class ConfigurationTests: XCTestCase {
         let data = try JSONEncoder().encode(Configuration(agent: .testAgent))
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(object.count, 30)
-        for key in ["reviewerHarness", "reviewerCommand", "missionName", "completionCriteria", "harnesses", "prompt", "ollamaModel", "harness", "customCommand", "branch", "base", "baseline", "verification"] {
+        for key in ["reviewerHarness", "reviewerCommand", "missionName", "completionCriteria", "harnesses", "prompt", "ollamaModel", "harness", "customCommand", "gitBranch", "base", "baseline", "verification"] {
             XCTAssertTrue(object[key] is NSNull, "Expected null default for \(key)")
         }
         let decoded = try JSONDecoder().decode(Configuration.self, from: data)
@@ -100,7 +133,7 @@ final class ConfigurationTests: XCTestCase {
         XCTAssertEqual(decoded.ollamaHost, "http://127.0.0.1:11434")
         XCTAssertEqual(decoded.ollamaMaxTurns, 40)
         XCTAssertEqual(decoded.ollamaContextLength, 32768)
-        XCTAssertEqual(decoded.commitIdentity, Configuration(agent: .testAgent).commitIdentity)
+        XCTAssertEqual(decoded.gitIdentity, Configuration(agent: .testAgent).gitIdentity)
     }
 
     func testOllamaSettingsAcceptLANHostAndRejectInvalidValues() throws {

@@ -47,7 +47,7 @@ final class WorkspaceTests: RepositoryTestCase {
                 try material.write(to: checkout.appendingPathComponent("input/nested/source.bin"))
                 if git { try self.git(["add", "."]); try self.git(["commit", "--allow-empty", "-m", "Material"]) }
                 var config = configuration(mode, io: true)
-                config.branch = git ? "main" : nil
+                config.gitBranch = git ? "main" : nil
                 config.maxIterations = 2
                 var count = 0
                 let records = try Runner(agent: .testAgent).runSession(at: checkout, configuration: config, harness: FakeHarness { cwd in
@@ -107,7 +107,7 @@ final class WorkspaceTests: RepositoryTestCase {
         for action in [GitAction.push, .pr] {
             var config = configuration(.git, io: true)
             config.gitAction = action
-            config.branch = "artifacts-" + action.rawValue
+            config.gitBranch = "artifacts-" + action.rawValue
             let runner = Runner(agent: .testAgent)
             runner.pullRequests.command = { args, _, _ in
                 CommandResult(status: 0, output: args.prefix(2) == ["pr", "list"] ? "[]" : "https://github.com/fixture/repo/pull/1", timedOut: false)
@@ -164,7 +164,7 @@ final class WorkspaceTests: RepositoryTestCase {
         try FileManager.default.createDirectory(at: checkout.appendingPathComponent("input"), withIntermediateDirectories: true)
         try write("input/source.txt", "material")
         var config = configuration(.git, io: true)
-        config.branch = "main"
+        config.gitBranch = "main"
         config.baseline = ["test -s input/source.txt"]
         config.verification = ["test -s input/source.txt && test -s output/report.txt"]
         let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
@@ -185,7 +185,7 @@ final class WorkspaceTests: RepositoryTestCase {
         try write("output/report.txt", "existing")
         for mode in [DeliveryMode.local, .git] {
             var config = configuration(mode, io: true)
-            config.branch = "main"
+            config.gitBranch = "main"
             let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
                 let path = cwd.appendingPathComponent("output/report.txt")
                 let previous = try String(contentsOf: path, encoding: .utf8)

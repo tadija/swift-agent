@@ -127,7 +127,7 @@ struct OllamaTools {
         var paths: [String] = []
         for case let url as URL in entries {
             try checkBudget()
-            if layout == .standard && [".git", ".build", "node_modules", "dist", "build"].contains(url.lastPathComponent) { entries.skipDescendants(); continue }
+            if layout != .io && [".git", ".build", "node_modules", "dist", "build"].contains(url.lastPathComponent) { entries.skipDescendants(); continue }
             let relative = String(url.standardizedFileURL.resolvingSymlinksInPath().path.dropFirst(base.path.count + 1))
             guard (try? resolve(relative)) != nil else { entries.skipDescendants(); continue }
             if try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true { paths.append(relative) }

@@ -17,6 +17,13 @@ public enum Cancellation {
     public static var shouldStop: Bool {
         requested != 0 || stopFile.map { FileManager.default.fileExists(atPath: $0.path) } == true
     }
+    static func remaining(until deadline: TimeInterval) throws -> TimeInterval {
+        if shouldStop { throw AgentError.message("cancelled") }
+        let remaining = deadline - ProcessInfo.processInfo.systemUptime
+        guard remaining > 0 else { throw AgentError.message("timed_out") }
+        return remaining
+    }
+
     public static func install() {
         signal(SIGINT) { _ in Cancellation.requested = 1 }
         signal(SIGTERM) { _ in Cancellation.requested = 1 }

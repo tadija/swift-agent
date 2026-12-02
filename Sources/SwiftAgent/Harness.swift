@@ -8,12 +8,12 @@ public protocol HarnessAdapter {
 
 /// Each invocation is a new process; custom arguments never pass through a shell.
 struct CommandAdapter: HarnessAdapter {
-    public let name: String
+    let name: String
     let arguments: [String]
     let helpArguments: [String]?
     let requiredFlags: [String]?
     let capturesFinalMessage: Bool
-    public init(name: String, arguments: [String], helpArguments: [String]? = nil,
+    init(name: String, arguments: [String], helpArguments: [String]? = nil,
                 requiredFlags: [String]? = nil, capturesFinalMessage: Bool = false) {
         self.name = name
         self.arguments = arguments
@@ -21,7 +21,7 @@ struct CommandAdapter: HarnessAdapter {
         self.requiredFlags = requiredFlags
         self.capturesFinalMessage = capturesFinalMessage
     }
-    public func detect(in directory: URL) throws {
+    func detect(in directory: URL) throws {
         if name == "custom" {
             let executable = arguments[0]
             let paths = executable.hasPrefix("/") ? [executable] :
@@ -39,7 +39,7 @@ struct CommandAdapter: HarnessAdapter {
             throw AgentError.message("Install a compatible \(name) CLI supporting \(arguments.dropFirst().joined(separator: " "))")
         }
     }
-    public func run(prompt: String, cwd: URL, timeout: TimeInterval) throws -> CommandResult {
+    func run(prompt: String, cwd: URL, timeout: TimeInterval) throws -> CommandResult {
         let message = capturesFinalMessage ? FileManager.default.temporaryDirectory
             .appendingPathComponent("swift-agent-" + name + "-" + UUID().uuidString) : nil
         defer { if let message { try? FileManager.default.removeItem(at: message) } }

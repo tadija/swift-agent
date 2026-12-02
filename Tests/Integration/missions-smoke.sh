@@ -46,3 +46,14 @@ printf '%s\n' '{"harness":"custom","customCommand":["document","{prompt}"]}' > s
 grep -q '2 consecutive attempts without a candidate' "$fixture/continuous"
 if grep -q 'Mission completed' "$fixture/continuous"; then exit 1; fi
 printf 'Mission library, rotation, finite IO, and continuous CLI smoke test passed\n'
+
+# A CLI single-harness choice overrides a configured rotation before detection.
+printf '%s\n' '{"harnesses":["unavailable"],"customCommand":["document","{prompt}"]}' > swift-agent.json
+"$agent" run --mission documentation --harness custom > "$fixture/single"
+grep -q 'Harnesses: custom.' "$fixture/single"
+
+# Explicit criteria turn this unchanged continuous assignment into finite completion.
+"$agent" run --mission documentation --harness custom --count 5 --completion-criteria 'The documentation was reviewed' > "$fixture/completion"
+grep -q 'Mission completed' "$fixture/completion"
+grep -q '1 iteration(s): 0 change(s), 0 failure(s)' "$fixture/completion"
+printf 'CLI harness precedence and explicit completion smoke checks passed\n'

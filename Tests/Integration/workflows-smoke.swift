@@ -46,7 +46,9 @@ func run(_ arguments: [String], status: Int32 = 0) throws -> (output: String, er
     return result
 }
 func events(_ output: String) throws -> [[String: Any]] {
-    try output.split(separator: "\n").map { line in
+    try require(!["PRIVATE_HARNESS_LOG", "PRIVATE_PROJECT_GUIDANCE", "Reviewed deliverable", "Missing content"].contains(where: output.contains),
+                "Private harness, configuration, or reviewer text leaked into structured output")
+    return try output.split(separator: "\n").map { line in
         guard let object = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else {
             throw NSError(domain: "workflow-smoke", code: 2)
         }
@@ -71,6 +73,7 @@ let inspected = try run(["missions", "personal"])
 try require(inspected.output == "Workspace mission\n\n" && inspected.error.contains("[workspace]"), "Inspection mixed metadata with Markdown")
 var configuration: [String: Any] = [
     "layout": "tasks", "missionName": "personal", "maxIterations": 4,
+    "instructions": "PRIVATE_PROJECT_GUIDANCE",
     "harness": "custom", "customCommand": [executor.path, "{prompt}"],
     "reviewerHarness": "custom", "reviewerCommand": [reviewer.path, "{prompt}"],
     "baseline": [String](), "verification": ["test -s result.txt"]
@@ -88,7 +91,7 @@ try require(stream.first?["type"] as? String == "run_started" && stream.last?["t
 try require(stream.last?["outcome"] as? String == "tasks_empty", "Queue did not empty")
 try require(Set(stream.compactMap { $0["sessionID"] as? String }).count == 1, "Session identifiers differ")
 try require(stream.allSatisfy { $0["schemaVersion"] as? Int == 1 }, "Schema version missing")
-try require(!result.output.contains("PRIVATE_HARNESS_LOG") && !result.output.contains("Reviewed deliverable"), "Logs leaked into structured output")
+try require(run(["status"]).output.contains("Reviewed deliverable"), "Review reason missing from status")
 let claimed = stream.filter { $0["type"] as? String == "task_claimed" }.compactMap { $0["taskPath"] as? String }
 try require(claimed == ["tasks/wip/001-first.md", "tasks/wip/002-second.md"], "Task order incorrect")
 try require(stream.filter { $0["type"] as? String == "review_finished" && $0["outcome"] as? String == "accepted" }.count == 2, "Review events missing")

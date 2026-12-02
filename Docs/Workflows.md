@@ -58,6 +58,27 @@ Ordinary standard/tasks execution runs directly: rejection cannot roll back the
 executor's edits. Git and IO proposals remain isolated until accepted delivery.
 Review is a model judgment, not a correctness guarantee.
 
+## Configure rotation and review
+
+Review is optional and complements verification. Save shared run settings in
+`swift-agent.json` (or the specialized product's configuration file):
+
+```json
+{
+  "missionName": "documentation",
+  "harnesses": ["codex", "claude"],
+  "reviewerHarness": "claude",
+  "maxIterations": 6,
+  "verification": ["python3 -m unittest discover -s tests"]
+}
+```
+
+Use checks appropriate to the workspace. A product with an embedded mission can
+omit `missionName` to keep its default assignment. The executor rotates while the
+reviewer stays fixed. CLI options override saved values; for example,
+`--harness codex` replaces the configured rotation for one run. Each invocation
+of an executor or reviewer starts a fresh conversation.
+
 ## JSON Lines output
 
 ```sh
@@ -110,7 +131,7 @@ tasks/
 
 ```sh
 swift-agent run --layout tasks --count 10
-swift-agent run --layout tasks --mode git --git-action push --count 10
+swift-agent run --layout tasks --mode git --action push --count 10
 ```
 
 Each direct `.md` file is a finite assignment against the workspace. Files are

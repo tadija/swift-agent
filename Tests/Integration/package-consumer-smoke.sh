@@ -26,16 +26,16 @@ import Darwin
 #endif
 let product = EmbeddedProduct.metadata
 let agent = AgentDefinition(name: product.name, executableName: product.executableName,
-                            mission: EmbeddedMission.prompt, commitIdentity: product.commitIdentity,
+                            mission: EmbeddedMission.prompt, commitIdentity: product.gitIdentity,
                             defaultMode: product.mode.flatMap(DeliveryMode.init(rawValue:)) ?? .local,
-                            defaultBranch: product.branch)
+                            defaultBranch: product.gitBranch)
 let update = try product.update.map {
     try SourceUpdateConfiguration(repository: $0.repository, reference: $0.reference)
 }
 exit(AgentCLI.run(agent: agent, version: product.displayVersion, sourceUpdate: update))
 SWIFT
 printf '%s\n' 'Improve one usage example.' > "$fixture/Sources/DocumentationAgent/prompt.md"
-printf '%s\n' '{"name":"Documentation Agent","version":"1.2.3","build":"fixture123","executableName":"doc-agent","mode":"git","gitAction":"commit","branch":"doc-agent/project"}' > "$fixture/Sources/DocumentationAgent/agent.json"
+printf '%s\n' '{"name":"Documentation Agent","version":"1.2.3","build":"fixture123","executableName":"doc-agent","mode":"git","gitAction":"commit","gitBranch":"doc-agent/project"}' > "$fixture/Sources/DocumentationAgent/agent.json"
 swift build --package-path "$fixture" --product doc-agent
 binary_directory=$(swift build --package-path "$fixture" --show-bin-path)
 "$binary_directory/doc-agent" --help > "$fixture/without-update"
@@ -46,7 +46,7 @@ grep -q 'Documentation Agent <doc-agent@localhost>' "$fixture/without-update-con
 if "$binary_directory/doc-agent" update > "$fixture/unsupported-update" 2>&1; then exit 1; fi
 grep -q 'Self-update is unavailable' "$fixture/unsupported-update"
 # The entry point stays unchanged when optional metadata enables source updates.
-printf '%s\n' '{"name":"Documentation Agent","version":"1.2.3","build":"fixture123","executableName":"doc-agent","mode":"git","gitAction":"commit","branch":"doc-agent/project","commitIdentity":"Documentation Agent <documentation@localhost>","update":{"repository":"https://example.invalid/trusted-doc-agent"}}' > "$fixture/Sources/DocumentationAgent/agent.json"
+printf '%s\n' '{"name":"Documentation Agent","version":"1.2.3","build":"fixture123","executableName":"doc-agent","mode":"git","gitAction":"commit","gitBranch":"doc-agent/project","gitIdentity":"Documentation Agent <documentation@localhost>","update":{"repository":"https://example.invalid/trusted-doc-agent"}}' > "$fixture/Sources/DocumentationAgent/agent.json"
 swift build --package-path "$fixture" --product doc-agent
 binary_directory=$(swift build --package-path "$fixture" --show-bin-path)
 cp "$binary_directory/doc-agent" "$fixture/doc-agent"
@@ -92,7 +92,7 @@ grep -q 'Do not commit, push' "$CONSUMER_PROMPT_CAPTURE"
 # Runtime CLI and configuration identities override the declarative product default.
 CONSUMER_DOCUMENTATION='Use the Git identity' "$fixture/doc-agent" run --identity git > "$fixture/git-identity"
 [ "$(git show -s --format='%an <%ae>' doc-agent/project)" = 'Fixture <fixture@example.invalid>' ]
-printf '%s\n' '{"commitIdentity":"Configured Author <configured@example.invalid>","harness":"custom","customCommand":["documenter","{prompt}"],"verification":["test -s README.md"]}' > doc-agent.json
+printf '%s\n' '{"gitIdentity":"Configured Author <configured@example.invalid>","harness":"custom","customCommand":["documenter","{prompt}"],"verification":["test -s README.md"]}' > doc-agent.json
 CONSUMER_DOCUMENTATION='Use the configured identity' "$fixture/doc-agent" run > "$fixture/config-identity"
 [ "$(git show -s --format='%an <%ae>' doc-agent/project)" = 'Configured Author <configured@example.invalid>' ]
 printf 'External package consumer smoke test passed\n'

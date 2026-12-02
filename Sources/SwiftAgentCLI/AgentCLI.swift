@@ -9,7 +9,7 @@ public enum AgentCLI {
             "\(agent.executableName) run --mission documentation --count 3",
             "\(agent.executableName) run --mission release-notes --layout io --count 5",
             "\(agent.executableName) run --prompt mission.md --harness codex",
-            "\(agent.executableName) run --prompt mission.md --mode git --git-action pr",
+            "\(agent.executableName) run --prompt mission.md --mode git --action pr",
             "\(agent.executableName) missions documentation > mission.md"
         ]
         return """
@@ -43,7 +43,7 @@ public enum AgentCLI {
           --ollama-model NAME               Installed Ollama model with tool support
           --ollama-host URL                 Ollama server URL
           --layout LAYOUT                   standard, io, or tasks (default: \(agent.defaultLayout.rawValue))
-          --git-action ACTION               commit, push, or pr (default: \(Configuration(agent: agent).gitAction.rawValue))
+          --action ACTION                   commit, push, or pr (default: \(Configuration(agent: agent).gitAction.rawValue))
           --mode MODE                       local or git (default: \(Configuration(agent: agent).mode.rawValue))
           --branch NAME --base REV           Working branch and starting revision / PR base
           --force                           Adopt an existing target branch from its tip
@@ -79,14 +79,34 @@ public enum AgentCLI {
         """
     }
 
+    static func overviewText(agent: AgentDefinition, sourceUpdateEnabled: Bool, help: CLIHelp) -> String? {
+        guard let overview = help.overview else { return nil }
+        let name = agent.executableName
+        let examples = help.examples.map { "\n\nExamples:\n" + $0.map { "  " + $0 }.joined(separator: "\n") } ?? ""
+        return """
+        \(agent.name) — \(help.summary)
+
+        Usage: \(name) <command> [options]
+
+        \(overview)\(examples)
+
+        Inspect: \(name) config, \(name) config --prompt, \(name) status, \(name) history
+        Control: \(name) stop, \(name) doctor, \(name) harnesses, \(name) missions, \(name) schedule
+        Setup: \(name) init\(sourceUpdateEnabled ? ", " + name + " update" : "")
+
+        Full command and option reference: \(name) run --help
+        Version: \(name) --version
+        Docs: \(help.documentationURL)
+        """
+    }
 
     /// Pass the generic product’s release version to opt into developer project scaffolding.
     /// Specialized products should leave scaffoldingVersion nil.
     public static func run(agent: AgentDefinition, arguments: [String] = Array(CommandLine.arguments.dropFirst()),
                            version: String? = nil, sourceUpdate: SourceUpdateConfiguration? = nil, scaffoldingVersion: String? = nil, help: CLIHelp = CLIHelp()) -> Int32 {
+        let overview = overviewText(agent: agent, sourceUpdateEnabled: sourceUpdate != nil, help: help)
         let help = helpText(agent: agent, sourceUpdateEnabled: sourceUpdate != nil,
                             scaffoldingEnabled: scaffoldingVersion != nil, help: help)
-
 
         if let scaffoldingVersion, arguments.first == "init", arguments.count > 1 {
             if arguments == ["init", "--help"] { print(Scaffolding.help); return 0 }
@@ -121,8 +141,8 @@ public enum AgentCLI {
                 (args.count == 3 && args[0] == "schedule" && ["add", "list", "remove"].contains(args[1]))
             )
             if args.isEmpty || args == ["--help"] || args == ["-h"] || args == ["help"] || commandHelp {
-                print(help)
-                if scaffoldingVersion != nil { print("Agent packages: \(agent.executableName) init --help") }
+                print(commandHelp ? help : (overview ?? help))
+                if scaffoldingVersion != nil && (commandHelp || overview == nil) { print("Agent packages: \(agent.executableName) init --help") }
             } else if args == ["--version"] {
                 print(version ?? agent.name)
             } else {
@@ -161,8 +181,15 @@ public enum AgentCLI {
                         }
                     }
                 case "run":
-                    structuredOutput = args.enumerated().contains { index, value in
-                        value == "--format" && index + 1 < args.count && args[index + 1] == "jsonl"
+                    // Recognize output format before loading configuration, including startup failures.
+                    // Advance over values so guidance text cannot be mistaken for an option.
+                    var optionIndex = 1
+                    while optionIndex < args.count {
+                        let option = args[optionIndex]
+                        if option == "--format", optionIndex + 1 < args.count {
+                            structuredOutput = args[optionIndex + 1] == "jsonl"
+                        }
+                        optionIndex += ["--skip-checks", "--yolo", "--force"].contains(option) ? 1 : 2
                     }
                     func report(_ message: String) {
                         if !structuredOutput { print(message) }
@@ -172,74 +199,65 @@ public enum AgentCLI {
                     var force = false
                     var skipChecks = false
                     var deadline: Date?
+                    var options: Set<String> = []
                     var index = 1
                     while index < args.count {
-                        if args[index] == "--skip-checks" {
-                            skipChecks = true
-                            index += 1
-                            continue
+                        let option = args[index]
+                        options.insert(option)
+                        index += 1
+                        switch option {
+                        case "--skip-checks": skipChecks = true; continue
+                        case "--yolo": yolo = true; continue
+                        case "--force": force = true; continue
+                        default: break
                         }
-                        if args[index] == "--yolo" {
-                            yolo = true
-                            index += 1
-                            continue
+                        guard index < args.count else {
+                            throw AgentError.message("Unknown or incomplete option: \(option). See \(agent.executableName) --help.")
                         }
-                        if args[index] == "--force" {
-                            force = true
-                            index += 1
-                            continue
-                        }
-                        guard ["--format", "--reviewer", "--completion-criteria", "--mission", "--harnesses", "--layout", "--git-action", "--prompt", "--ollama-model", "--ollama-host", "--instructions", "--identity", "--mode", "--branch", "--base", "--count", "--harness", "--duration", "--until"].contains(args[index]), index + 1 < args.count else {
-                            throw AgentError.message("Unknown or incomplete option: \(args[index]). See \(agent.executableName) --help.")
-                        }
-                        if args[index] == "--format" {
-                            guard ["human", "jsonl"].contains(args[index + 1]) else { throw AgentError.message("--format must be human or jsonl") }
-                            structuredOutput = args[index + 1] == "jsonl"
-                        }
-                        else if args[index] == "--reviewer" { configuration.reviewerHarness = args[index + 1] }
-                        else if args[index] == "--duration" {
+                        let value = args[index]
+                        index += 1
+                        switch option {
+                        case "--format":
+                            guard ["human", "jsonl"].contains(value) else { throw AgentError.message("--format must be human or jsonl") }
+                            structuredOutput = value == "jsonl"
+                        case "--reviewer": configuration.reviewerHarness = value
+                        case "--duration", "--until":
                             guard deadline == nil else { throw AgentError.message("Specify only one execution window") }
-                            deadline = Date().addingTimeInterval(try ExecutionWindow.duration(args[index + 1])) }
-                        else if args[index] == "--until" {
-                            guard deadline == nil else { throw AgentError.message("Specify only one execution window") }
-                            deadline = try ExecutionWindow.until(args[index + 1]) }
-                        else if args[index] == "--layout" {
-                            guard let layout = WorkspaceLayout(rawValue: args[index + 1]) else { throw AgentError.message("--layout must be standard, io, or tasks") }
+                            deadline = try option == "--duration"
+                                ? Date().addingTimeInterval(ExecutionWindow.duration(value)) : ExecutionWindow.until(value)
+                        case "--layout":
+                            guard let layout = WorkspaceLayout(rawValue: value) else { throw AgentError.message("--layout must be standard, io, or tasks") }
                             configuration.layout = layout
-                        }
-                        else if args[index] == "--git-action" {
-                            guard let action = GitAction(rawValue: args[index + 1]) else { throw AgentError.message("--git-action must be commit, push, or pr") }
+                        case "--action":
+                            guard let action = GitAction(rawValue: value) else { throw AgentError.message("--action must be commit, push, or pr") }
                             configuration.gitAction = action
-                        }
-                        else if args[index] == "--mode" {
-                            guard let mode = DeliveryMode(rawValue: args[index + 1]) else { throw AgentError.message("--mode must be local or git") }
+                        case "--mode":
+                            guard let mode = DeliveryMode(rawValue: value) else { throw AgentError.message("--mode must be local or git") }
                             configuration.mode = mode
-                        }
-                        else if args[index] == "--branch" { configuration.branch = args[index + 1] }
-                        else if args[index] == "--base" { configuration.base = args[index + 1] }
-                        else if args[index] == "--prompt" {
-                            let path = args[index + 1]
-                            guard !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        case "--branch": configuration.gitBranch = value
+                        case "--base": configuration.base = value
+                        case "--prompt":
+                            guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                                 throw AgentError.message("--prompt requires a nonempty path")
                             }
-                            configuration.prompt = URL(fileURLWithPath: path, relativeTo: directory).standardizedFileURL.path
-                        }
-                        else if args[index] == "--instructions" { configuration.instructions = args[index + 1] }
-                        else if args[index] == "--identity" { configuration.commitIdentity = args[index + 1] }
-                        else if args[index] == "--ollama-model" { configuration.ollamaModel = args[index + 1] }
-                        else if args[index] == "--ollama-host" { configuration.ollamaHost = args[index + 1] }
-                        else if args[index] == "--completion-criteria" { configuration.completionCriteria = args[index + 1] }
-                        else if args[index] == "--mission" { configuration.missionName = args[index + 1]; configuration.prompt = nil }
-                        else if args[index] == "--harnesses" { configuration.harnesses = args[index + 1].components(separatedBy: ",") }
-                        else if args[index] == "--harness" { configuration.harness = args[index + 1]; configuration.harnesses = nil }
-                        else {
-                            guard let count = Int(args[index + 1]), count > 0 else { throw AgentError.message("--count requires a positive integer") }
+                            configuration.prompt = URL(fileURLWithPath: value, relativeTo: directory).standardizedFileURL.path
+                        case "--instructions": configuration.instructions = value
+                        case "--identity": configuration.gitIdentity = value
+                        case "--ollama-model": configuration.ollamaModel = value
+                        case "--ollama-host": configuration.ollamaHost = value
+                        case "--completion-criteria": configuration.completionCriteria = value
+                        case "--mission": configuration.missionName = value; configuration.prompt = nil
+                        case "--harnesses": configuration.harnesses = value.components(separatedBy: ",")
+                        case "--harness": configuration.harness = value; configuration.harnesses = nil
+                        case "--count":
+                            guard let count = Int(value), count > 0 else { throw AgentError.message("--count requires a positive integer") }
                             configuration.maxIterations = count
+                        default:
+                            throw AgentError.message("Unknown or incomplete option: \(option). See \(agent.executableName) --help.")
                         }
-                        index += 2
                     }
-                    guard !(args.contains("--mission") && args.contains("--prompt")),
-                          !(args.contains("--harness") && args.contains("--harnesses")) else {
+                    guard !(options.contains("--mission") && options.contains("--prompt")),
+                          !(options.contains("--harness") && options.contains("--harnesses")) else {
                         throw AgentError.message("Choose --mission or --prompt, and --harness or --harnesses")
                     }
                     let workspace = try Workspace(at: directory)

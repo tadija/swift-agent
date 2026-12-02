@@ -42,6 +42,13 @@ final class MissionDiscoveryTests: RepositoryTestCase {
         var config = Configuration(agent: agent)
         let embedded = try config.resolvedMission(workspace: workspace, agent: agent)
         XCTAssertEqual(embedded.origin, "embedded")
+        let directory = checkout.appendingPathComponent("missions")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try write("missions/documentation.md", "Discovered assignment")
+        XCTAssertEqual(try config.resolvedMission(workspace: workspace, agent: agent).markdown, agent.mission)
+        config.missionName = "documentation"
+        XCTAssertEqual(try config.resolvedMission(workspace: workspace, agent: agent).markdown, "Discovered assignment")
+        config.missionName = nil
         XCTAssertEqual(embedded.completionCriteria, "All work is reviewed")
         config.completionCriteria = nil
         XCTAssertNil(try config.resolvedMission(workspace: workspace, agent: agent).completionCriteria)

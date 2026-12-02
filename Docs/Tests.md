@@ -17,6 +17,7 @@ sh Tests/Integration/cli-commands-smoke.sh /tmp/swift-agent-bin/swift-agent
 sh Tests/Integration/delivery-smoke.sh /tmp/swift-agent-bin/swift-agent
 sh Tests/Integration/workspace-smoke.sh /tmp/swift-agent-bin/swift-agent
 sh Tests/Integration/missions-smoke.sh /tmp/swift-agent-bin/swift-agent
+swift Tests/Integration/workflows-smoke.swift /tmp/swift-agent-bin/swift-agent
 ```
 
 `swift test` skips the two opt-in clean-build fixtures: automatic Swift-package
@@ -80,7 +81,9 @@ CI uses the preinstalled Swift toolchain on `xcode-27` and the official
 `swift:6.4-noble` container on `ubuntu-24.04`, without downloading a custom
 toolchain. The macOS runner produces ARM64 artifacts. CI installs the release
 executable outside the checkout and packages it as a workflow artifact. Product-specific tests
-belong in the consuming application's repository.
+belong in the consuming application's repository. Keep metadata/mission/default
+assertions and a small installed-product smoke test there; shared Git fixtures,
+review, JSONL, task, rotation, and stopping regressions stay in this suite.
 
 ## Delivery modes
 
@@ -104,16 +107,6 @@ and action defaults and programmatic IO use. `workspace-smoke.sh` exercises actu
 CLI parsing, ordinary workspaces, repeated IO delivery, all Git actions, diagnostics,
 status, and history without contacting a remote service.
 
-### Release verification
-
-Validated on macOS arm64 with `SWIFT_AGENT_INTEGRATION_TESTS=1 swift test --parallel
---num-workers 4`: all 135 tests passed, including the external Swift-package
-fixture. All nine integration smoke scripts passed: build tooling, build stamps,
-scaffolding, independent package consumer, source updates, generic CLI, CLI commands,
-delivery, and workspace/IO. Git pushes used disposable local bare repositories;
-GitHub PR calls used fixtures. Linux and live harness services were not exercised.
-
-
 ## Mission library, rotation, and completion
 
 `MissionExecutionTests` covers catalog discovery, custom/named/embedded resolution,
@@ -123,14 +116,6 @@ verification, rejected input mutations, and accepted local/Git completion. Conti
 missions ignore completion markers. `missions-smoke.sh` exercises the actual CLI with
 custom and Claude stand-ins, a bundled finite IO assignment, history provenance, and
 continuous no-candidate saturation. No live model service is required.
-
-Validated on macOS arm64 for the mission-library changes with
-`SWIFT_AGENT_INTEGRATION_TESTS=1 swift test --parallel --num-workers 4`: all 142 tests
-passed. Representative smoke checks passed for missions/rotation/finite IO/continuous
-behavior, generic CLI, CLI commands, delivery, workspace/IO, scaffolding, and independent
-package consumption. Harnesses were deterministic stand-ins; no live model services
-were exercised. Linux was not exercised locally.
-
 
 ## Test runtime and CI timing
 
@@ -166,30 +151,23 @@ resumption, limits, cancellation, review rejection, unchanged completion,
 queue locking, overwrite refusal, successful pushes, failed pushes, and final
 transition failures. Existing history/public API tests continue to run unchanged.
 
-The installed CLI check uses only Swift/Foundation and local executable fixtures:
+`workflows-smoke.swift` verifies discovered mission origins, JSONL stdout and
+identifiers, review verdicts, task order, empty queues, rejection, resumption,
+and structured startup errors against the installed release executable.
+Reviewer fixtures use disposable workspaces; no live models or external services
+are used. Sequential mission composition is outside the current execution model;
+see [workflow scope](Workflows.md).
 
-```sh
-swift Tests/Integration/workflows-smoke.swift /absolute/path/to/swift-agent
-```
+The mission CLI check also verifies that a single CLI harness overrides configured
+rotation before detection, and that explicit criteria permit unchanged verified
+completion. The workflow check ensures project instructions do not leak into JSONL.
+Prompt tests compare previews with actual Git and ordinary IO harness prompts.
 
-It verifies actual discovered mission origins, clean JSONL stdout and identifiers,
-review verdicts, task order, empty queues, rejection, resumption, and structured
-startup errors. CI runs it against the release executable. No live models or
-external services are used. Sequential mission composition is intentionally deferred;
-see [workflow scope](Workflows.md#sequential-mission-composition).
+## Release verification
 
-The complete opt-in suite for these changes passed on macOS arm64: 161 tests,
-zero failures, including real Swift-package verification and source-update fixtures.
-Linux behavior is covered by CI configuration and was not exercised locally.
-
-Release verification also passed all eleven smoke checks: build tooling, build
-stamps, scaffolding, independent package consumption, source updates, generic CLI,
-CLI commands, delivery, workspace/IO, missions, and the new workflow check.
-Reviewer fixtures use the shared harness protocol and disposable workspaces;
-no live model execution is used.
-
-The refinement pass retained 161 passing tests with the full integration flag,
-plus a release build and eight representative smoke checks: generic CLI, CLI
-commands, delivery, workspace/IO, missions, workflows, scaffolding, and independent
-package consumption. Workspace mission discovery now uses visible `missions/`;
-reviewer tests stay independent of adapter-specific command rewrites.
+Run every command at the top of this guide against the release candidate. Record
+the toolchain, platform, test totals, failures/skips, and smoke-check results in
+the release report rather than keeping historical results in this guide.
+Local fixtures exercise Git pushes and PR behavior without external publication.
+Linux, alternate architectures, and live harness services require their own checks;
+a passing local fixture does not verify them.

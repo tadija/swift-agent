@@ -93,8 +93,8 @@ final class RunnerTests: RepositoryTestCase {
         let inheritedAuthor = ProcessInfo.processInfo.environment["GIT_AUTHOR_NAME"]
         for (index, identity) in ["Swift Agent <swift-agent@localhost>", "Custom Scout <custom@example.invalid>", "git"].enumerated() {
             var config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
-            if index != 0 { config.commitIdentity = identity }
-            config.branch = "identity-\(index)"
+            if index != 0 { config.gitIdentity = identity }
+            config.gitBranch = "identity-\(index)"
             let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
                 XCTAssertEqual(ProcessInfo.processInfo.environment["GIT_AUTHOR_NAME"], inheritedAuthor)
                 try self.write("value.txt", "identity change\n", at: cwd)
@@ -109,17 +109,17 @@ final class RunnerTests: RepositoryTestCase {
     }
 
     func testCommitIdentityConfigAndValidation() throws {
-        try write("swift-agent.json", #"{"commitIdentity":"Config Scout <config@example.invalid>"}"#)
+        try write("swift-agent.json", #"{"gitIdentity":"Config Scout <config@example.invalid>"}"#)
         let loaded = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
-        XCTAssertEqual(loaded.commitIdentity, "Config Scout <config@example.invalid>")
+        XCTAssertEqual(loaded.gitIdentity, "Config Scout <config@example.invalid>")
         XCTAssertEqual(try loaded.commitEnvironment()["GIT_AUTHOR_EMAIL"], "config@example.invalid")
         for identity in ["", "Scout", "<email>", "Scout <>", "Scout <a b>", "Scout <a> trailing", "Scout\nOther <email>", "Scout <a\0b>", "Scout <<email>>"] {
             var config = Configuration(agent: .testAgent)
-            config.commitIdentity = identity
+            config.gitIdentity = identity
             XCTAssertThrowsError(try config.validate(), identity)
         }
         var config = Configuration(agent: .testAgent)
-        config.commitIdentity = "git"
+        config.gitIdentity = "git"
         XCTAssertEqual(try config.commitEnvironment(), [:])
     }
 
@@ -128,7 +128,7 @@ final class RunnerTests: RepositoryTestCase {
         let after = "test $(cat value.txt) = after"
         for (index, commands) in [([], [after]), ([before], []), ([], []), ([before], [after])].enumerated() {
             var config = Configuration(agent: .testAgent)
-            config.branch = "checks-\(index)"
+            config.gitBranch = "checks-\(index)"
             config.baseline = commands.0
             config.verification = commands.1
             let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
@@ -328,7 +328,7 @@ final class RunnerTests: RepositoryTestCase {
         try git(["commit", "-m", "Diverge from target"])
         let head = try git(["rev-parse", "HEAD"])
         var config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
-        config.branch = "existing"
+        config.gitBranch = "existing"
         let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
             XCTAssertEqual(try String(contentsOf: cwd.appendingPathComponent("value.txt"), encoding: .utf8), "existing work\n")
             try self.write("value.txt", "improved\n", at: cwd)
@@ -353,7 +353,7 @@ final class RunnerTests: RepositoryTestCase {
     func testExplicitBranchAllowsCheckedOutTargetsIncludingLinkedWorktrees() throws {
         var config = Configuration(agent: .testAgent)
         config.verification = ["test -s value.txt"]
-        config.branch = "main"
+        config.gitBranch = "main"
         let harness = FakeHarness { cwd in
             try self.write("value.txt", "after\n", at: cwd)
             return self.success()
@@ -363,7 +363,7 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertEqual(try git(["status", "--porcelain"]), "")
         let linked = temporary.appendingPathComponent("linked-force")
         try git(["worktree", "add", "-b", "existing", linked.path])
-        config.branch = "existing"
+        config.gitBranch = "existing"
         let second = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
             try self.write("value.txt", "linked\n", at: cwd)
             return self.success()
@@ -378,7 +378,7 @@ final class RunnerTests: RepositoryTestCase {
         try git(["branch", "existing"])
         let original = try git(["rev-parse", "HEAD"])
         var config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
-        config.branch = "existing"
+        config.gitBranch = "existing"
         let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
             try self.write("value.txt", "improvement\n", at: cwd)
             // Simulate another process deleting the target while the harness runs.

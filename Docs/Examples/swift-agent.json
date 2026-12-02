@@ -10,7 +10,5 @@
     "swift test"
   ],
   "instructions": "Prefer small, behavior-preserving changes.",
-  "missionName": null,
-  "completionCriteria": null,
-  "harnesses": null
+  "missionName": "documentation"
 }

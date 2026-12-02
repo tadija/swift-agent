@@ -1,0 +1,113 @@
+name: Shared binary release
+on:
+  workflow_call:
+    inputs:
+      product:
+        type: string
+        required: true
+      tooling-ref:
+        description: SwiftAgent commit containing this workflow and its script; empty for local use
+        type: string
+        default: ''
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-arm64
+            os: macos-26
+          - platform: macos-x86_64
+            os: macos-26-intel
+          - platform: linux-arm64
+            os: ubuntu-24.04-arm
+          - platform: linux-x86_64
+            os: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        if: inputs.tooling-ref != ''
+        with:
+          repository: tadija/swift-agent
+          ref: ${{ inputs.tooling-ref }}
+          path: .release-tooling
+      - uses: swift-actions/setup-swift@7e293214cba9e9225c93ce3267f17f6efdb656a8 # Swiftly-based setup
+        if: startsWith(matrix.platform, 'macos-')
+      - name: Build and verify archive
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          PRODUCT: ${{ inputs.product }}
+          TOOLING_REF: ${{ inputs.tooling-ref }}
+        run: |
+          tooling=.
+          if [ -n "$TOOLING_REF" ]; then tooling=.release-tooling; fi
+          if [ "$RUNNER_OS" = Linux ]; then
+            docker run --rm -v "$PWD:/src" -w /src \
+              -e GITHUB_REF_TYPE -e GITHUB_REF_NAME \
+              swift:6.4-noble sh "$tooling/Scripts/package-release.sh" "$PLATFORM" "$PRODUCT"
+            mkdir runtime
+            tar -xzf dist/*.tar.gz -C runtime
+            docker run --rm -v "$PWD/runtime:/package:ro" -w /tmp \
+              -e PRODUCT ubuntu:24.04 sh -ec '
+                export DEBIAN_FRONTEND=noninteractive
+                apt-get update -qq
+                apt-get install -y --no-install-recommends libcurl4t64 libstdc++6 ca-certificates
+                ldd "/package/$PRODUCT" > /tmp/dependencies
+                cat /tmp/dependencies
+                ! grep -E "not found|libswift|libFoundation|libdispatch|/swift/" /tmp/dependencies
+                "/package/$PRODUCT" --version
+                "/package/$PRODUCT" --help
+                "/package/$PRODUCT" missions documentation
+                "/package/$PRODUCT" init
+              '
+          else
+            sh "$tooling/Scripts/package-release.sh" "$PLATFORM" "$PRODUCT"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+  publish:
+    # Manual runs only produce workflow artifacts, even when dispatched on a tag.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binary-*
+          merge-multiple: true
+          path: dist
+      - name: Verify complete set and publish through a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          PRODUCT: ${{ inputs.product }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          for platform in macos-arm64 macos-x86_64 linux-arm64 linux-x86_64; do
+            asset="$PRODUCT-$TAG-$platform.tar.gz"
+            test -s "$asset"
+            test -s "$asset.sha256"
+            test -s "$asset.dependencies.txt"
+            sha256sum -c "$asset.sha256"
+          done
+          test "$(find . -name '*.tar.gz' | wc -l)" -eq 4
+          cat ./*.sha256 | sort -k2 > SHA256SUMS
+          # Never mutate a published release. Upload failures leave an unpublished draft.
+          if gh release view "$TAG" --json isDraft > release.json; then
+            jq -e '.isDraft == true' release.json
+          else
+            gh release create "$TAG" --verify-tag --draft --title "$TAG" --generate-notes
+          fi
+          gh release upload "$TAG" ./*.tar.gz ./*.sha256 ./*.dependencies.txt SHA256SUMS --clobber
+          gh release edit "$TAG" --draft=false

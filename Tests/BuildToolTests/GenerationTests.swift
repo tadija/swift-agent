@@ -5,17 +5,17 @@ import XCTest
 
 final class GenerationTests: XCTestCase {
     func testApplicationDeliveryDefaults() throws {
-        let product = try metadata(["mode": "git", "gitAction": "commit", "branch": "bsa"])
+        let product = try metadata(["mode": "git", "gitAction": "commit", "gitBranch": "example-agent"])
         XCTAssertEqual(product.mode, "git")
-        XCTAssertEqual(product.branch, "bsa")
+        XCTAssertEqual(product.gitBranch, "example-agent")
         XCTAssertTrue(product.source.contains("let mode: String?"))
-        XCTAssertTrue(product.source.contains("branch: " + ProductMetadataGenerator.swiftString("bsa")))
+        XCTAssertTrue(product.source.contains("gitBranch: " + ProductMetadataGenerator.swiftString("example-agent")))
         XCTAssertNil(try metadata().mode)
         for mode in ["branch", "", "unknown"] {
             XCTAssertThrowsError(try metadata(["mode": mode]))
         }
         for branch in ["", "-main", "has space", "line\nbreak"] {
-            XCTAssertThrowsError(try metadata(["branch": branch]))
+            XCTAssertThrowsError(try metadata(["gitBranch": branch]))
         }
     }
 
@@ -34,6 +34,8 @@ final class GenerationTests: XCTestCase {
             XCTAssertThrowsError(try metadata(["mode": mode]))
         }
         XCTAssertThrowsError(try metadata(["push": true]))
+        XCTAssertThrowsError(try metadata(["branch": "main"]))
+        XCTAssertThrowsError(try metadata(["commitIdentity": "git"]))
         XCTAssertThrowsError(try metadata(["layout": "other"]))
         XCTAssertThrowsError(try metadata(["gitAction": "other"]))
     }
@@ -66,7 +68,7 @@ final class GenerationTests: XCTestCase {
         for fields: [String: Any] in [
             ["name": " \n"], ["name": "Name\nOther"], ["name": 1], ["version": NSNull()],
             ["executableName": ""], ["executableName": "../agent"], ["executableName": "agent tool"],
-            ["executableName": "é"], ["commitIdentity": []],
+            ["executableName": "é"], ["gitIdentity": []],
             ["build": ""], ["build": "\n"], ["build": 42], ["harness": "codex"], ["prompt": "prompt.md"], ["maxIterations": 2]
         ] {
             XCTAssertThrowsError(try metadata(fields), "\(fields)")
@@ -84,20 +86,20 @@ final class GenerationTests: XCTestCase {
         }
     }
 
-    func testOptionalCommitIdentity() throws {
-        XCTAssertNil(try metadata().commitIdentity)
-        XCTAssertNil(try metadata(["commitIdentity": NSNull()]).commitIdentity)
-        XCTAssertTrue(try metadata().source.contains("commitIdentity: nil"))
+    func testOptionalGitIdentity() throws {
+        XCTAssertNil(try metadata().gitIdentity)
+        XCTAssertNil(try metadata(["gitIdentity": NSNull()]).gitIdentity)
+        XCTAssertTrue(try metadata().source.contains("gitIdentity: nil"))
         for identity in ["git", "Scout <scout@localhost>", "Café 🏕️ \"Scout\" \\ name <scout@example.com>"] {
-            let product = try metadata(["commitIdentity": identity])
-            XCTAssertEqual(product.commitIdentity, identity)
-            XCTAssertTrue(product.source.contains("let commitIdentity: String?"))
-            XCTAssertTrue(product.source.contains("commitIdentity: " + ProductMetadataGenerator.swiftString(identity)))
+            let product = try metadata(["gitIdentity": identity])
+            XCTAssertEqual(product.gitIdentity, identity)
+            XCTAssertTrue(product.source.contains("let gitIdentity: String?"))
+            XCTAssertTrue(product.source.contains("gitIdentity: " + ProductMetadataGenerator.swiftString(identity)))
         }
         for identity: Any in ["", " ", "Scout", "git ", "<scout@localhost>", "Scout <>",
                               "Scout <bad email>", "Scout <nested<email>>", "Scout\n <scout@localhost>",
                               "Scout <scout@localhost>\u{0000}", 42, false, []] {
-            XCTAssertThrowsError(try metadata(["commitIdentity": identity]), "\(identity)")
+            XCTAssertThrowsError(try metadata(["gitIdentity": identity]), "\(identity)")
         }
     }
 

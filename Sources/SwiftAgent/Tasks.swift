@@ -5,16 +5,8 @@ struct TaskQueue {
     let root: URL
     let lock: RepositoryLock
 
-    static func validateRelativePath(_ path: String) throws {
-        let components = path.split(separator: "/", omittingEmptySubsequences: false)
-        guard !path.isEmpty, !path.hasPrefix("/"), !path.contains("\0"),
-              components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && $0.lowercased() != ".git" }) else {
-            throw AgentError.message("tasksPath must be a relative workspace directory without empty, . or .. components")
-        }
-    }
-
     init(workspace: Workspace, path: String) throws {
-        try Self.validateRelativePath(path)
+        try WorkspaceFiles.validateRelativeDirectory(path)
         root = workspace.root.appendingPathComponent(path)
         try WorkspaceFiles.validatePath(root, within: workspace.root)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

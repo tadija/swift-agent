@@ -24,7 +24,7 @@ let package = Package(
     platforms: [.macOS(.v13)],
     products: [.executable(name: "doc-agent", targets: ["doc-agent"])],
     dependencies: [
-        .package(url: "https://github.com/tadija/swift-agent.git", .upToNextMinor(from: "0.2.4"))
+        .package(url: "https://github.com/tadija/swift-agent.git", .upToNextMinor(from: "0.2.5"))
     ],
     targets: [
         .executableTarget(
@@ -54,7 +54,11 @@ dependency.
   "name": "Documentation Agent",
   "version": "1.0.0",
   "executableName": "doc-agent",
-  "commitIdentity": "Documentation Agent <documentation@localhost>",
+  "mode": "local",
+  "layout": "standard",
+  "gitAction": "commit",
+  "gitBranch": "doc-agent/project",
+  "gitIdentity": "Documentation Agent <documentation@localhost>",
   "update": {"repository": "https://github.com/your-organization/doc-agent"}
 }
 ```
@@ -83,9 +87,11 @@ let agent = AgentDefinition(
     name: product.name,
     executableName: product.executableName,
     mission: EmbeddedMission.prompt,
-    commitIdentity: product.commitIdentity,
+    commitIdentity: product.gitIdentity,
     defaultMode: product.mode.flatMap(DeliveryMode.init(rawValue:)) ?? .local,
-    defaultBranch: product.branch
+    defaultBranch: product.gitBranch,
+    defaultGitAction: product.gitAction.flatMap(GitAction.init(rawValue:)) ?? .commit,
+    defaultLayout: product.layout.flatMap(WorkspaceLayout.init(rawValue:)) ?? .standard
 )
 let update = try product.update.map {
     try SourceUpdateConfiguration(repository: $0.repository, reference: $0.reference)
@@ -130,7 +136,7 @@ source files. It uses the consuming package's Git checkout, not the dependency's
 
 Generated declarations are internal to the consuming target and depend only on
 the Swift standard library. Metadata contains `name`, `version`, `executableName`
-(`String`), `build`, `commitIdentity`, `mode`, `gitAction`, `layout`, and `branch` (`String?`), optional `update: EmbeddedProduct.Update?`, and
+(`String`), `build`, `mode`, `layout`, `gitAction`, `gitBranch`, and `gitIdentity` (`String?`), optional `update: EmbeddedProduct.Update?`, and
 computed `displayVersion`: `"name version"` or `"name version (build)"`.
 Metadata has no mission, harness/session configuration, or machine path. The plugin
 fills an omitted build identifier automatically; the standalone generator remains
@@ -157,7 +163,7 @@ mission and product identity while using the shared CLI, engine, and updater.
 
 ## Metadata schema
 
-The JSON object has three required fields and five optional fields. Unknown keys
+The JSON object has three required fields and seven optional fields. Unknown keys
 are rejected to catch misspellings and accidental runtime settings.
 
 | Field | Type | Meaning and validation |
@@ -166,11 +172,11 @@ are rejected to catch misspellings and accidental runtime settings.
 | `version` | String, required | Semantic Version, including optional prerelease/build identifiers; no leading `v` or surrounding whitespace. |
 | `build` | String or null, optional | Explicit build/provenance identifier, such as a commit ID or CI build number. Nonblank, no control characters; omission/null uses the short Git hash, or a UTC timestamp when Git metadata is unavailable. |
 | `executableName` | String, required | CLI/config/namespace stem; ASCII letters, digits, hyphens and underscores, nonempty. |
-| `commitIdentity` | String or null, optional | Default author and committer: `Name <email>` or `git`. Omission/null preserves the identity derived by `AgentDefinition`; control characters and malformed identities fail generation. |
 | `mode` | String or null, optional | Application delivery default: `local` or `git`. Omission/null uses the engine's `local` default. |
-| `gitAction` | String or null, optional | `commit` (default), `push`, or `pr`. |
 | `layout` | String or null, optional | `standard` (default), `io`, or `tasks`. |
-| `branch` | String or null, optional | Application default branch for commit/push and naming prefix for generated PR branches. Nonempty without whitespace, controls, or a leading hyphen; Git validates the complete ref at runtime. |
+| `gitAction` | String or null, optional | `commit` (default), `push`, or `pr`. |
+| `gitBranch` | String or null, optional | Application default branch for commit/push and naming prefix for generated PR branches. Nonempty without whitespace, controls, or a leading hyphen; Git validates the complete ref at runtime. |
+| `gitIdentity` | String or null, optional | Default author and committer: `Name <email>` or `git`. Omission/null preserves the identity derived by `AgentDefinition`; control characters and malformed identities fail generation. |
 | `update` | Object or null, optional | Trusted `repository` URL and optional `reference` (default `main`). Generated as plain data; no runtime dependency. |
 
 For example, an explicit `"build": "5475660"` produces
@@ -187,8 +193,8 @@ hash. An unchanged hash does not rewrite the generated file. Without Git metadat
 the timestamp changes with the build time; use an explicit `build` for reproducible
 archive builds. No environment-variable override or source-file mutation is needed.
 
-For example, a product can declare `"mode": "git", "gitAction": "commit", "branch": "bsa"` and map
-`product.mode`, `product.gitAction`, and `product.branch` to the corresponding
+For example, a product can declare `"mode": "git", "gitAction": "commit", "gitBranch": "doc-agent"` and map
+`product.mode`, `product.gitAction`, and `product.gitBranch` to the corresponding
 `AgentDefinition` defaults.
 The generated mode is a validated optional string; convert it with
 `product.mode.flatMap(DeliveryMode.init(rawValue:)) ?? .local`. Runtime
@@ -197,9 +203,9 @@ CLI/project/user settings override these application defaults.
 Release tooling should read the version from `agent.json` and tag the
 corresponding commit. The name/executable values must agree with the
 package's executable product and installer destination; SwiftPM cannot infer that
-mapping for arbitrary targets. Pass generated `product.commitIdentity` to
+mapping for arbitrary targets. Pass generated `product.gitIdentity` to
 `AgentDefinition(commitIdentity:)` as shown above. Repository/global runtime
-`commitIdentity` settings and `--identity` still override that product default.
+`gitIdentity` settings and `--identity` still override that product default.
 `build` records artifact provenance and has no effect on the author of agent commits.
 
 ## Implementation and build guarantees
@@ -280,8 +286,8 @@ Generated products continue to own their embedded Markdown mission and defaults.
 They inherit mission selection, rotation, and completion through SwiftAgentCLI;
 no new product metadata keys or generated strategies are required. Finite products
 can pass `completionCriteria:` to `AgentDefinition`, or configure runtime criteria.
-Keep specialized mission text in the product. For an IO product, use `--layout io`
-when scaffolding and describe completion in its prompt and runtime criteria.
+Keep specialized mission text in the product. For an IO product, set `"layout": "io"`
+in its generated `agent.json` and describe completion in its prompt and runtime criteria.
 
 
 Tasks layout is supported by product metadata and the generated entry point's

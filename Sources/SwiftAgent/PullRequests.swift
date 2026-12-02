@@ -12,7 +12,7 @@ struct PullRequests {
         guard timeout > 0 else { throw AgentError.message("timed_out") }
         let result = try command(arguments, repository.root, timeout)
         if result.timedOut { throw AgentError.message("timed_out") }
-        guard result.status == 0, !result.timedOut, !result.outputTruncated, result.outputIsUTF8 else {
+        guard result.status == 0, !result.outputTruncated, result.outputIsUTF8 else {
             throw AgentError.message("GitHub CLI failed: \(result.output)")
         }
         return result.output.trimmingCharacters(in: .whitespacesAndNewlines)

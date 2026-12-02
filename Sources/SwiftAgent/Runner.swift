@@ -1,15 +1,26 @@
 import Foundation
-#if os(Linux)
-import Glibc
-#else
-import Darwin
-#endif
 
 public final class Runner {
     private var eventHandler: (ExecutionEvent) -> Void = { _ in }
     func emit(_ type: String, record: Record, outcome: String? = nil) {
         eventHandler(ExecutionEvent(type: type, sessionID: record.sessionID, workspace: record.repository, record: record, outcome: outcome))
     }
+    func beginPhase(_ phase: String, record: inout Record, started: inout TimeInterval,
+                    store: StateStore, onProgress: (String) -> Void) throws {
+        record.finishPhase(started: started)
+        record.phase = phase
+        started = ProcessInfo.processInfo.systemUptime
+        try store.save(record)
+        onProgress(phase + "…")
+        emit("phase_started", record: record)
+        switch phase {
+        case "Harness": emit("harness_started", record: record)
+        case "Verification": emit("verification_started", record: record)
+        case "Independent review": emit("review_started", record: record)
+        default: break
+        }
+    }
+
     private let commands = CommandRunner()
     var pullRequests = PullRequests()
     public let agent: AgentDefinition
@@ -27,7 +38,7 @@ public final class Runner {
     }
 
     private func targetBranch(configuration: Configuration, repository: Workspace) throws -> String {
-        if let branch = configuration.branch { return branch }
+        if let branch = configuration.gitBranch { return branch }
         if configuration.mode != .local, let branch = agent.defaultBranch { return branch }
         return try repository.currentBranch()
     }
@@ -38,15 +49,15 @@ public final class Runner {
             let base = try configuration.base ?? repository.currentBranch()
             _ = try repository.git(["check-ref-format", "--branch", base])
             configuration.base = base
-            if configuration.branch == nil {
-                // A branch named bsa prevents refs below bsa/. Use a sibling name.
+            if configuration.gitBranch == nil {
+                // Use a sibling name to avoid collisions with an existing default branch.
                 let prefix = (agent.defaultBranch ?? agent.executableName).replacingOccurrences(of: "/", with: "-")
-                configuration.branch = "\(prefix)-change-\(UUID().uuidString.lowercased().prefix(8))"
+                configuration.gitBranch = "\(prefix)-change-\(UUID().uuidString.lowercased().prefix(8))"
             }
-            guard configuration.branch != base else { throw AgentError.message("A PR topic branch must differ from its base") }
+            guard configuration.gitBranch != base else { throw AgentError.message("A PR topic branch must differ from its base") }
             try pullRequests.check(repository: repository, timeout: configuration.timeoutSeconds)
         } else {
-            configuration.branch = try targetBranch(configuration: configuration, repository: repository)
+            configuration.gitBranch = try targetBranch(configuration: configuration, repository: repository)
         }
         return configuration
     }
@@ -79,11 +90,7 @@ public final class Runner {
     }
 
     public func history(at directory: URL, dataDirectory: URL? = nil) throws -> [Record] {
-        let store = try StateStore(repository: Workspace(at: directory), dataDirectory: dataDirectory, agent: agent)
-        return try FileManager.default.contentsOfDirectory(at: store.directory, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "json" && !["latest.json", "branches.json"].contains($0.lastPathComponent) }
-            .map { try JSONDecoder().decode(Record.self, from: Data(contentsOf: $0)) }
-            .sorted { $0.started > $1.started }
+        try StateStore(repository: Workspace(at: directory), dataDirectory: dataDirectory, agent: agent).history()
     }
 
     /// Select configured harnesses and execute them sequentially, starting at index zero.
@@ -114,7 +121,7 @@ public final class Runner {
         guard !harnesses.isEmpty else { throw AgentError.message("At least one harness is required") }
         let repo = try Workspace(at: directory)
         try configuration.validate(workspace: repo)
-        let branchWasExplicit = configuration.branch != nil
+        let branchWasExplicit = configuration.gitBranch != nil
         var configuration = configuration
         configuration.protectedPaths.append(agent.executableName + ".json")
         let resolvedMission = try configuration.resolvedMission(workspace: repo, agent: agent)
@@ -271,32 +278,15 @@ public final class Runner {
             : repo.git(["rev-parse", baseline + "^{tree}"])
         try store.save(record)
         var phaseStarted = ProcessInfo.processInfo.systemUptime
-        func finishPhase() {
-            if let phase = record.phase {
-                record.phaseSeconds[phase] = ProcessInfo.processInfo.systemUptime - phaseStarted
-            }
-        }
         func beginPhase(_ phase: String) throws {
-            finishPhase()
-            record.phase = phase
-            phaseStarted = ProcessInfo.processInfo.systemUptime
-            try store.save(record)
-            onProgress(phase + "…")
-            emit("phase_started", record: record)
-            if phase == "Harness" { emit("harness_started", record: record) }
-            if phase == "Verification" { emit("verification_started", record: record) }
-            if phase == "Independent review" { emit("review_started", record: record) }
+            try self.beginPhase(phase, record: &record, started: &phaseStarted, store: store, onProgress: onProgress)
         }
-        var worktrees: [URL] = []
-        func remaining() -> TimeInterval { max(0.001, deadline - ProcessInfo.processInfo.systemUptime) }
-        func checkBudget() throws {
-            if Cancellation.shouldStop { throw AgentError.message("cancelled") }
-            if ProcessInfo.processInfo.systemUptime >= deadline { throw AgentError.message("timed_out") }
-        }
+        func remaining() throws -> TimeInterval { try Cancellation.remaining(until: deadline) }
         func checks(_ values: [String], at directory: URL, baseline: Bool) throws {
             try executeChecks(values, at: directory, baseline: baseline, record: &record, store: store, deadline: deadline, configuration: config, sourceRoot: repo.root)
         }
 
+        var worktrees: [URL] = []
         func addWorktree(_ directory: URL) throws {
             try repo.git(["worktree", "add", "--detach", directory.path, baseline])
             worktrees.append(directory)
@@ -325,7 +315,7 @@ public final class Runner {
             }
         }
         do {
-            try checkBudget()
+            _ = try remaining()
             try beginPhase("Setup")
             try addWorktree(worktree)
             let refs = try repo.refs()
@@ -357,11 +347,11 @@ public final class Runner {
             guard try repo.git(["write-tree"], at: worktree) == initialTree else {
                 throw AgentError.message("Baseline checks modified repository files")
             }
-            try checkBudget()
+            _ = try remaining()
             try beginPhase("Harness")
             let response: CommandResult
             do {
-                response = try executeHarness(harness, mission: mission, config: config, recent: recent, workspace: worktree, staging: store.directory, sourceRoot: repo.root, timeout: remaining())
+                response = try executeHarness(harness, mission: mission, config: config, recent: recent, workspace: worktree, staging: store.directory, sourceRoot: repo.root, timeout: try remaining())
             } catch {
                 record.outcome = Cancellation.shouldStop ? "cancelled" : "harness_failed"
                 throw error
@@ -369,7 +359,7 @@ public final class Runner {
             emit("harness_finished", record: record)
             try beginPhase("Review")
             record.task = String(response.output.suffix(8192))
-            try checkBudget()
+            _ = try remaining()
             if response.timedOut { throw AgentError.message("timed_out") }
             guard response.status == 0 else { record.outcome = "harness_failed"; throw AgentError.message("Harness exited \(response.status): \(response.output.suffix(2000))") }
             try assertGit(at: worktree)
@@ -381,7 +371,7 @@ public final class Runner {
                 try validate(paths: record.paths, repository: repo, worktree: worktree, baseline: initialTree, limit: config.maxChangedFiles, protectedPaths: config.protectedPaths, allowBinary: config.layout == .io)
                 let tree = try repo.git(["write-tree"], at: worktree)
                 if config.layout != .io { _ = try repo.git(["diff", "--cached", "--check", initialTree, "--"], at: worktree) }
-                try checkBudget()
+                _ = try remaining()
                 if verification.isEmpty { onProgress("Verification skipped (empty command list)") }
                 else { try beginPhase("Verification") }
                 let verificationTree = store.directory.appendingPathComponent("verify-" + id)
@@ -408,7 +398,7 @@ public final class Runner {
                     try stage(at: worktree)
                     guard try repo.git(["write-tree"], at: worktree) == tree else { throw AgentError.message("Candidate changed during review") }
                 }
-                try checkBudget()
+                _ = try remaining()
                 try beginPhase("Publication")
                 guard repo.ref(target) == (originalTarget ?? (config.mode == .local ? baseline : nil)) else {
                     throw AgentError.message("Target branch changed during the run")
@@ -439,7 +429,7 @@ public final class Runner {
                     let commit = try repo.git(["commit-tree", tree, "-p", baseline, "-m", agent.executableName + ": " + summary], at: worktree, environment: try config.commitEnvironment())
                     record.commit = commit
                     try store.save(record)
-                    try checkBudget()
+                    _ = try remaining()
                     let currentCheckout = try repo.checkout(for: target)
                     if let destination = currentCheckout {
                         guard try repo.git(["symbolic-ref", "--quiet", "HEAD"], at: destination) == target else {
@@ -468,21 +458,21 @@ public final class Runner {
                 record.commit = commit
                 record.outcome = "committed"
                 try store.save(record)
-                try checkBudget()
+                _ = try remaining()
                 let pushed = try commands.run("/usr/bin/env", ["git", "-c", "core.hooksPath=/dev/null", "push", "--", "origin", target + ":" + target],
-                                              cwd: repo.root, timeout: remaining(), environment: ["GIT_TERMINAL_PROMPT": "0"])
-                try checkBudget()
+                                              cwd: repo.root, timeout: try remaining(), environment: ["GIT_TERMINAL_PROMPT": "0"])
+                _ = try remaining()
                 guard pushed.status == 0 else { throw AgentError.message("Push failed: \(pushed.output)") }
                 record.outcome = "pushed"
                 try store.save(record)
-                if config.mode == .git && config.gitAction == .pr {
+                if config.gitAction == .pr {
                     let body = store.directory.appendingPathComponent("pr-" + id + ".md")
                     defer { try? FileManager.default.removeItem(at: body) }
                     let summary = record.task?.split(separator: "\n").first.map(String.init) ?? "Improve workspace"
                     try Data("\(summary)\n\nAutomated change by \(agent.name).\n\nVerification: \(record.checks.count) checks passed.\n".utf8).write(to: body, options: .atomic)
                     record.pullRequest = try pullRequests.publish(repository: repo, branch: branch, base: config.base!,
-                        title: agent.name + ": " + String(summary.prefix(100)), bodyFile: body, timeout: remaining())
-                    try checkBudget()
+                        title: agent.name + ": " + String(summary.prefix(100)), bodyFile: body, timeout: try remaining())
+                    _ = try remaining()
                     record.outcome = "pr_opened"
                 }
 
@@ -515,7 +505,7 @@ public final class Runner {
                 record.detail = (record.detail.map { $0 + "\n" } ?? "") + "Cleanup failed; inspect \(directory.path): \(error)"
             }
         }
-        finishPhase()
+        record.finishPhase(started: phaseStarted)
         record.phase = nil
         record.finished = Date()
         try store.save(record)

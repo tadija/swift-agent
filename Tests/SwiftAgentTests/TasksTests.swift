@@ -121,7 +121,7 @@ final class TasksTests: RepositoryTestCase {
         config.layout = .tasks
         config.mode = .git
         config.gitAction = .push
-        config.branch = "task-results"
+        config.gitBranch = "task-results"
         config.verification = []
         let record = try Runner().run(at: checkout, configuration: config, harness: FakeHarness { cwd in
             try self.write("value.txt", "done", at: cwd)
@@ -180,7 +180,7 @@ final class TasksTests: RepositoryTestCase {
         try write("tasks/done/001-first.md", "Existing")
         XCTAssertThrowsError(try queue.complete(task.url, expected: task.text))
         XCTAssertTrue(FileManager.default.fileExists(atPath: task.url.path))
-        XCTAssertThrowsError(try TaskQueue.validateRelativePath("../tasks"))
+        XCTAssertThrowsError(try WorkspaceFiles.validateRelativeDirectory("../tasks"))
         try write("tasks/wip/second.md", "Another active task")
         XCTAssertThrowsError(try queue.next())
     }

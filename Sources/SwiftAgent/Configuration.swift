@@ -9,15 +9,16 @@ public enum GitAction: String, Codable, Sendable, CaseIterable { case commit, pu
 public enum WorkspaceLayout: String, Codable, Sendable, CaseIterable { case standard, io, tasks }
 
 public struct Configuration: Codable {
-    public var gitAction: GitAction = .commit
+    public var mode: DeliveryMode = .local
     public var layout: WorkspaceLayout = .standard
+    public var gitAction: GitAction = .commit
+    public var gitBranch: String?
+    public var gitIdentity: String = AgentDefinition.generic.commitIdentity
     public var tasksPath: String = "tasks"
     public var reviewerHarness: String?
     public var reviewerCommand: [String]?
     public var inputPath: String = "input"
     public var outputPath: String = "output"
-    public var mode: DeliveryMode = .local
-    public var commitIdentity: String = AgentDefinition.generic.commitIdentity
     public var missionName: String?
     public var completionCriteria: String?
     public var harnesses: [String]?
@@ -33,27 +34,26 @@ public struct Configuration: Codable {
     public var maxIterations: Int = 1
     public var failureLimit: Int = 3
     public var saturationLimit: Int = AgentDefinition.generic.consecutiveNoCandidateLimit
-    public var branch: String?
     public var base: String?
     public var baseline: [String]?
     public var verification: [String]?
     public var timeoutSeconds: Double = 1800
     public var maxChangedFiles: Int = 12
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case gitAction, layout, inputPath, outputPath, tasksPath, reviewerHarness, reviewerCommand
-        case missionName, completionCriteria, harnesses
-        case mode, commitIdentity, harness, customCommand, protectedPaths, instructions, prompt
-        case ollamaModel, ollamaHost, ollamaMaxTurns, ollamaContextLength
-        case maxIterations, failureLimit, saturationLimit, branch, base, baseline, verification
-        case timeoutSeconds, maxChangedFiles
+        case mode, layout, gitAction, gitBranch, gitIdentity
+        case tasksPath, reviewerHarness, reviewerCommand, inputPath, outputPath
+        case missionName, completionCriteria, harnesses, harness, ollamaModel
+        case ollamaHost, ollamaMaxTurns, ollamaContextLength, customCommand, protectedPaths
+        case instructions, prompt, maxIterations, failureLimit, saturationLimit
+        case base, baseline, verification, timeoutSeconds, maxChangedFiles
     }
 
     public init(agent: AgentDefinition = .generic) {
-        completionCriteria = agent.completionCriteria
         mode = agent.defaultMode
-        gitAction = agent.defaultGitAction
         layout = agent.defaultLayout
-        commitIdentity = agent.commitIdentity
+        gitAction = agent.defaultGitAction
+        gitIdentity = agent.commitIdentity
+        completionCriteria = agent.completionCriteria
         saturationLimit = agent.consecutiveNoCandidateLimit
     }
 
@@ -73,15 +73,16 @@ public struct Configuration: Codable {
         }
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = Configuration()
-        gitAction = try values.decodeIfPresent(GitAction.self, forKey: .gitAction) ?? defaults.gitAction
+        mode = try values.decodeIfPresent(DeliveryMode.self, forKey: .mode) ?? defaults.mode
         layout = try values.decodeIfPresent(WorkspaceLayout.self, forKey: .layout) ?? defaults.layout
+        gitAction = try values.decodeIfPresent(GitAction.self, forKey: .gitAction) ?? defaults.gitAction
+        gitBranch = try values.decodeIfPresent(String.self, forKey: .gitBranch)
+        gitIdentity = try values.decodeIfPresent(String.self, forKey: .gitIdentity) ?? defaults.gitIdentity
         tasksPath = try values.decodeIfPresent(String.self, forKey: .tasksPath) ?? defaults.tasksPath
         reviewerHarness = try values.decodeIfPresent(String.self, forKey: .reviewerHarness)
         reviewerCommand = try values.decodeIfPresent([String].self, forKey: .reviewerCommand)
         inputPath = try values.decodeIfPresent(String.self, forKey: .inputPath) ?? defaults.inputPath
         outputPath = try values.decodeIfPresent(String.self, forKey: .outputPath) ?? defaults.outputPath
-        mode = try values.decodeIfPresent(DeliveryMode.self, forKey: .mode) ?? defaults.mode
-        commitIdentity = try values.decodeIfPresent(String.self, forKey: .commitIdentity) ?? defaults.commitIdentity
         missionName = try values.decodeIfPresent(String.self, forKey: .missionName)
         completionCriteria = try values.decodeIfPresent(String.self, forKey: .completionCriteria)
         harnesses = try values.decodeIfPresent([String].self, forKey: .harnesses)
@@ -97,7 +98,6 @@ public struct Configuration: Codable {
         maxIterations = try values.decodeIfPresent(Int.self, forKey: .maxIterations) ?? defaults.maxIterations
         failureLimit = try values.decodeIfPresent(Int.self, forKey: .failureLimit) ?? defaults.failureLimit
         saturationLimit = try values.decodeIfPresent(Int.self, forKey: .saturationLimit) ?? defaults.saturationLimit
-        branch = try values.decodeIfPresent(String.self, forKey: .branch)
         base = try values.decodeIfPresent(String.self, forKey: .base)
         baseline = try values.decodeIfPresent([String].self, forKey: .baseline)
         verification = try values.decodeIfPresent([String].self, forKey: .verification)
@@ -107,10 +107,11 @@ public struct Configuration: Codable {
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(commitIdentity, forKey: .commitIdentity)
         try container.encode(mode, forKey: .mode)
-        try container.encode(gitAction, forKey: .gitAction)
         try container.encode(layout, forKey: .layout)
+        try container.encode(gitAction, forKey: .gitAction)
+        try container.encode(gitBranch, forKey: .gitBranch)
+        try container.encode(gitIdentity, forKey: .gitIdentity)
         try container.encode(tasksPath, forKey: .tasksPath)
         try container.encode(reviewerHarness, forKey: .reviewerHarness)
         try container.encode(reviewerCommand, forKey: .reviewerCommand)
@@ -131,7 +132,6 @@ public struct Configuration: Codable {
         try container.encode(maxIterations, forKey: .maxIterations)
         try container.encode(failureLimit, forKey: .failureLimit)
         try container.encode(saturationLimit, forKey: .saturationLimit)
-        try container.encode(branch, forKey: .branch)
         try container.encode(base, forKey: .base)
         try container.encode(baseline, forKey: .baseline)
         try container.encode(verification, forKey: .verification)
@@ -184,14 +184,14 @@ public struct Configuration: Codable {
     /// commit/push branch; nil remains the current branch or a generated PR topic branch.
     public func effective(agent: AgentDefinition) -> Configuration {
         var configuration = self
-        if branch == nil, mode == .git, gitAction != .pr { configuration.branch = agent.defaultBranch }
+        if gitBranch == nil, mode == .git, gitAction != .pr { configuration.gitBranch = agent.defaultBranch }
         return configuration
     }
 
     func commitEnvironment() throws -> [String: String] {
-        if commitIdentity == "git" { return [:] }
-        let value = commitIdentity.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !commitIdentity.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+        if gitIdentity == "git" { return [:] }
+        let value = gitIdentity.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !gitIdentity.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
               let opening = value.lastIndex(of: "<"), value.hasSuffix(">") else {
             throw AgentError.message("Commit identity must be 'git' or 'Name <email>'")
         }
@@ -211,7 +211,7 @@ public struct Configuration: Codable {
         guard workspace.isGit || mode == .local else {
             throw AgentError.message("Git delivery requires a Git repository with an initial commit. Use --mode local for an ordinary directory.")
         }
-        guard workspace.isGit || (branch == nil && base == nil) else {
+        guard workspace.isGit || (gitBranch == nil && base == nil) else {
             throw AgentError.message("Branch and base settings require a Git workspace; remove --branch/--base for an ordinary directory.")
         }
     }
@@ -225,13 +225,11 @@ public struct Configuration: Codable {
         if let completionCriteria, completionCriteria.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw AgentError.message("completionCriteria must not be empty")
         }
-        if layout == .tasks { try TaskQueue.validateRelativePath(tasksPath) }
+        if layout == .tasks { try WorkspaceFiles.validateRelativeDirectory(tasksPath) }
         if let reviewerHarness, reviewerHarness.isEmpty { throw AgentError.message("reviewerHarness must not be empty") }
         if layout == .io {
             for path in [inputPath, outputPath] {
-                guard !path.isEmpty, !path.contains("\0"), !path.hasPrefix("/"), !path.split(separator: "/").contains(where: { $0 == ".." || $0.lowercased() == ".git" }), path != "." else {
-                    throw AgentError.message("IO paths must be relative workspace directories without .. or .git")
-                }
+                try WorkspaceFiles.validateRelativeDirectory(path)
             }
             let input = URL(fileURLWithPath: "/").appendingPathComponent(inputPath).standardizedFileURL.path
             let output = URL(fileURLWithPath: "/").appendingPathComponent(outputPath).standardizedFileURL.path
@@ -239,7 +237,7 @@ public struct Configuration: Codable {
                 throw AgentError.message("Input and output paths must not overlap")
             }
         }
-        guard branch.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.hasPrefix("-") }) ?? true,
+        guard gitBranch.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.hasPrefix("-") }) ?? true,
               base.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.hasPrefix("-") }) ?? true else {
             throw AgentError.message("Branch and base must be nonempty names or revisions")
         }

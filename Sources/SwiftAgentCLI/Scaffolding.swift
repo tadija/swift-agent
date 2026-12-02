@@ -84,9 +84,9 @@ struct Scaffolding {
         #endif
         let product = EmbeddedProduct.metadata
         let agent = AgentDefinition(name: product.name, executableName: product.executableName,
-            mission: EmbeddedMission.prompt, commitIdentity: product.commitIdentity,
+            mission: EmbeddedMission.prompt, commitIdentity: product.gitIdentity,
             defaultMode: product.mode.flatMap(DeliveryMode.init(rawValue:)) ?? .local,
-            defaultBranch: product.branch,
+            defaultBranch: product.gitBranch,
             defaultGitAction: product.gitAction.flatMap(GitAction.init(rawValue:)) ?? .commit,
             defaultLayout: product.layout.flatMap(WorkspaceLayout.init(rawValue:)) ?? .standard)
         do {
@@ -145,7 +145,7 @@ struct Scaffolding {
         `--layout tasks` processes finite Markdown assignments in `tasks/`, resuming `tasks/wip/`
         before claiming another task. `--reviewer NAME` adds independent evaluation;
         `--format jsonl` emits lifecycle events for scripts.
-        `--mode git --git-action commit|push|pr` works with every layout.
+        `--mode git --action commit|push|pr` works with every layout.
         The installed executable embeds its mission and metadata and needs no source checkout.
         Rebuild after editing the mission or metadata.
 

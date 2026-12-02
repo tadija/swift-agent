@@ -3,6 +3,11 @@ set -eu
 # CLI commands; fake executables validate actual argv and working directories.
 # No installed coding harness, model, credentials, or network is used.
 agent=${1:?usage: cli-commands-smoke.sh /absolute/path/to/swift-agent}
+# The old flag must fail before invoking a harness.
+if "$agent" run --git-action commit >/dev/null 2>&1; then
+    echo 'Obsolete --git-action flag was accepted' >&2
+    exit 1
+fi
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT HUP INT TERM
 mkdir -p "$fixture/bin" "$fixture/project"
@@ -84,7 +89,7 @@ rm -rf relative-config
 # The generic executable requires an explicit mission. Global paths still resolve at repo root.
 printf 'FIXTURE_MISSION: improve one fixture.\n' > "$fixture/default-mission.md"
 mkdir -p "$XDG_CONFIG_HOME/swift-agent"
-printf '%s\n' '{"prompt":"../default-mission.md","mode":"git","gitAction":"commit","branch":"swift-agent/project"}' > "$XDG_CONFIG_HOME/swift-agent/config.json"
+printf '%s\n' '{"prompt":"../default-mission.md","mode":"git","gitAction":"commit","gitBranch":"swift-agent/project"}' > "$XDG_CONFIG_HOME/swift-agent/config.json"
 "$agent" config > "$fixture/config-instructions"
 grep -q 'CONFIG_INSTRUCTIONS_MUST_BE_OVERRIDDEN' "$fixture/config-instructions"
 "$agent" config --prompt > "$fixture/prompt-preview"
@@ -138,6 +143,11 @@ export SWIFT_AGENT_TEST_PROMPT="$fixture/override-prompt"
 grep -q CLI_MISSION_MARKER "$SWIFT_AGENT_TEST_PROMPT"
 grep -q 'Do not commit, push' "$SWIFT_AGENT_TEST_PROMPT"
 if grep -q FIXTURE_MISSION "$SWIFT_AGENT_TEST_PROMPT"; then exit 1; fi
+# Option-looking values remain guidance, not mutually exclusive option names.
+"$agent" run --prompt "$fixture/mission.md" --instructions --mission > "$fixture/option-value-run"
+grep -Fxq -- '--mission' "$SWIFT_AGENT_TEST_PROMPT"
+"$agent" run --prompt "$fixture/mission.md" --harness codex --instructions --harnesses > "$fixture/harness-value-run"
+grep -Fxq -- '--harnesses' "$SWIFT_AGENT_TEST_PROMPT"
 for path in "$fixture/missing.md" "$fixture/empty.md"; do
   : > "$fixture/empty.md"
   if "$agent" run --prompt "$path" > "$fixture/bad-prompt" 2>&1; then exit 1; fi
@@ -160,7 +170,7 @@ printf '%s\n' '{"prompt":null}' > swift-agent.json
 if "$agent" config --prompt > "$fixture/default-prompt" 2>&1; then exit 1; fi
 grep -q 'A mission is required' "$fixture/default-prompt"
 rm repo-mission.md
-printf '%s\n' '{"prompt":"../default-mission.md","mode":"git","gitAction":"commit","branch":"swift-agent/project"}' > "$XDG_CONFIG_HOME/swift-agent/config.json"
+printf '%s\n' '{"prompt":"../default-mission.md","mode":"git","gitAction":"commit","gitBranch":"swift-agent/project"}' > "$XDG_CONFIG_HOME/swift-agent/config.json"
 cp "$fixture/prompt-config-backup" swift-agent.json
 for harness in claude pi opencode gemini custom; do
   cat > "$fixture/bin/$harness" <<'HARNESS'
@@ -256,7 +266,7 @@ grep -q 'No verification configured' "$fixture/doctor-no-checks"
 grep -q 'Execution window ended before an iteration started.' "$fixture/expired-window"
 
 # Every value option rejects a missing value, and boolean switches take no value.
-for option in --layout --git-action --mode --prompt --ollama-model --ollama-host --instructions --identity --branch --base --count --harness --duration --until --unknown; do
+for option in --layout --action --mode --prompt --ollama-model --ollama-host --instructions --identity --branch --base --count --harness --duration --until --unknown; do
   if "$agent" run "$option" > "$fixture/incomplete" 2>&1; then exit 1; fi
   grep -q 'Unknown or incomplete option' "$fixture/incomplete"
 done
@@ -271,8 +281,8 @@ grep -q 'only one execution window' "$fixture/two-windows"
 if "$agent" run --until 23:59 --duration 1m > "$fixture/two-windows" 2>&1; then exit 1; fi
 grep -q 'only one execution window' "$fixture/two-windows"
 # CLI count, branch, base, identity, and harness override configured values without persisting.
-printf '%s\n' '{"mode":"git","gitAction":"push","prompt":"../default-mission.md","maxIterations":5,"branch":"swift-agent/global","base":"missing-global-ref","commitIdentity":"Global Fixture <global@example.invalid>","harness":"pi","instructions":"GLOBAL_GUIDANCE","baseline":["false"],"verification":["false"]}' > "$XDG_CONFIG_HOME/swift-agent/config.json"
-printf '%s\n' '{"mode":"local","maxIterations":3,"branch":"swift-agent/configured","base":"missing-configured-ref","commitIdentity":"Config Fixture <config@example.invalid>","harness":"claude","instructions":"REPO_GUIDANCE","baseline":[],"verification":[]}' > swift-agent.json
+printf '%s\n' '{"mode":"git","gitAction":"push","prompt":"../default-mission.md","maxIterations":5,"gitBranch":"swift-agent/global","base":"missing-global-ref","gitIdentity":"Global Fixture <global@example.invalid>","harness":"pi","instructions":"GLOBAL_GUIDANCE","baseline":["false"],"verification":["false"]}' > "$XDG_CONFIG_HOME/swift-agent/config.json"
+printf '%s\n' '{"mode":"local","maxIterations":3,"gitBranch":"swift-agent/configured","base":"missing-configured-ref","gitIdentity":"Config Fixture <config@example.invalid>","harness":"claude","instructions":"REPO_GUIDANCE","baseline":[],"verification":[]}' > swift-agent.json
 "$agent" config > "$fixture/layered-config"
 grep -q '"maxIterations" : 3' "$fixture/layered-config"
 grep -q '"harness" : "claude"' "$fixture/layered-config"
@@ -280,7 +290,7 @@ grep -q 'Config Fixture' "$fixture/layered-config"
 if grep -Eq 'GLOBAL_GUIDANCE|missing-global-ref|Global Fixture|swift-agent/global|"false"' "$fixture/layered-config"; then exit 1; fi
 export SWIFT_AGENT_TEST_PROMPT="$fixture/layered-prompt"
 cp swift-agent.json "$fixture/precedence-config"
-"$agent" run --mode git --git-action commit --count 1 --branch swift-agent/cli --base main --identity git --harness codex > "$fixture/precedence-run"
+"$agent" run --mode git --action commit --count 1 --branch swift-agent/cli --base main --identity git --harness codex > "$fixture/precedence-run"
 grep -q 'committed on swift-agent/cli' "$fixture/precedence-run"
 [ "$(grep -c ' on swift-agent/cli' "$fixture/precedence-run")" = 1 ]
 [ "$(git show -s --format='%an <%ae>|%cn <%ce>' swift-agent/cli)" = 'Fixture User <fixture@example.invalid>|Fixture User <fixture@example.invalid>' ]
