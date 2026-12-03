@@ -1,7 +1,7 @@
 import XCTest
 @testable import SwiftAgentKit
 #if canImport(FoundationNetworking)
-import FoundationNetworking
+    import FoundationNetworking
 #endif
 
 final class OllamaTests: RepositoryTestCase {
@@ -23,17 +23,23 @@ final class OllamaTests: RepositoryTestCase {
             turn += 1
             switch turn {
             case 1:
-                return self.reply(calls: [self.call("list_files", [:]), self.call("read_file", ["path": "value.txt"]), self.call("run_command", ["command": "git diff --stat"])])
+                return self.reply(calls: [
+                    self.call("list_files", [:]), self.call("read_file", ["path": "value.txt"]),
+                    self.call("run_command", ["command": "git diff --stat"]),
+                ])
             case 2:
                 XCTAssertTrue(messages.contains { ($0["content"] as? String)?.contains("1: before") == true })
-                return self.reply(calls: [self.call("replace_text", ["path": "value.txt", "old_text": "before", "new_text": "after"])])
+                return self.reply(calls: [
+                    self.call("replace_text", ["path": "value.txt", "old_text": "before", "new_text": "after"])
+                ])
             default:
                 XCTAssertEqual(messages.last?["tool_name"] as? String, "replace_text")
                 XCTAssertTrue(messages.contains { $0["thinking"] as? String == "Inspect the fixture" })
                 return self.reply(content: "Correct fixture value\nVerified via SwiftAgent.")
             }
         }
-        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: configuration, harness: adapter, dataDirectory: data)
+        let record = try Runner(agent: .testAgent).run(
+            at: checkout, configuration: configuration, harness: adapter, dataDirectory: data)
         XCTAssertEqual(record.outcome, "committed", record.detail ?? "")
         XCTAssertEqual(record.checks.first?.status, 0)
         XCTAssertEqual(try git(["show", record.branch + ":value.txt"]), "after")
@@ -41,7 +47,9 @@ final class OllamaTests: RepositoryTestCase {
     }
 
     func testToolsRejectTraversalSymlinksSecretsAndProtectedWrites() throws {
-        let tools = OllamaTools(root: checkout, protectedPaths: ["value.txt", "swift-agent.json"], deadline: ProcessInfo.processInfo.systemUptime + 10)
+        let tools = OllamaTools(
+            root: checkout, protectedPaths: ["value.txt", "swift-agent.json"],
+            deadline: ProcessInfo.processInfo.systemUptime + 10)
         let outside = temporary.appendingPathComponent("outside.txt")
         try Data("outside".utf8).write(to: outside)
         try FileManager.default.createSymbolicLink(at: checkout.appendingPathComponent("link"), withDestinationURL: temporary)
@@ -58,25 +66,29 @@ final class OllamaTests: RepositoryTestCase {
     func testToolsSearchCreateReplaceAndPreserveExecutablePermissions() throws {
         let tools = OllamaTools(root: checkout, protectedPaths: [], deadline: ProcessInfo.processInfo.systemUptime + 10)
         _ = try tools.execute("write_file", arguments: ["path": "src/value.sh", "content": "echo before\n"])
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: checkout.appendingPathComponent("src/value.sh").path)
-        XCTAssertTrue(try tools.execute("search", arguments: ["query": "echo before", "path": "src"]).contains("src/value.sh:1:"))
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755], ofItemAtPath: checkout.appendingPathComponent("src/value.sh").path)
+        XCTAssertTrue(
+            try tools.execute("search", arguments: ["query": "echo before", "path": "src"]).contains("src/value.sh:1:"))
         _ = try tools.execute("replace_text", arguments: ["path": "src/value.sh", "old_text": "before", "new_text": "after"])
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: checkout.appendingPathComponent("src/value.sh").path))
-        XCTAssertThrowsError(try tools.execute("replace_text", arguments: ["path": "src/value.sh", "old_text": "before", "new_text": "after"]))
+        XCTAssertThrowsError(
+            try tools.execute("replace_text", arguments: ["path": "src/value.sh", "old_text": "before", "new_text": "after"]))
         let listing = try tools.execute("list_files", arguments: ["path": "src"])
         XCTAssertEqual(listing, "src/value.sh")
     }
 
     func testStandardAndTasksListingsSkipBuildArtifacts() throws {
         for path in [".build", "node_modules/library", "tasks"] {
-            try FileManager.default.createDirectory(at: checkout.appendingPathComponent(path), withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(
+                at: checkout.appendingPathComponent(path), withIntermediateDirectories: true)
         }
         try write(".build/cache.txt", "cache")
         try write("node_modules/library/index.js", "dependency")
         try write("tasks/assignment.md", "Assignment")
         for layout in [WorkspaceLayout.standard, .tasks] {
-            let tools = OllamaTools(root: checkout, protectedPaths: [],
-                deadline: ProcessInfo.processInfo.systemUptime + 10, layout: layout)
+            let tools = OllamaTools(
+                root: checkout, protectedPaths: [], deadline: ProcessInfo.processInfo.systemUptime + 10, layout: layout)
             let listing = try tools.execute("list_files", arguments: [:])
             XCTAssertTrue(listing.contains("tasks/assignment.md"))
             XCTAssertFalse(listing.contains("cache.txt"))
@@ -120,7 +132,8 @@ final class OllamaTests: RepositoryTestCase {
             if endpoint == "api/show" { return ["capabilities": ["tools"]] }
             return self.reply(calls: [self.call("write_file", ["path": "value.txt", "content": "partial edit"])])
         }
-        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: configuration, harness: adapter, dataDirectory: data)
+        let record = try Runner(agent: .testAgent).run(
+            at: checkout, configuration: configuration, harness: adapter, dataDirectory: data)
         XCTAssertEqual(record.outcome, "harness_failed")
         try assertNoCommit()
         XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent("value.txt"), encoding: .utf8), "before\n")
@@ -145,7 +158,10 @@ final class OllamaTests: RepositoryTestCase {
         var configuration = Configuration(agent: .testAgent)
         configuration.ollamaModel = "fixture"
         var adapter = OllamaAdapter(configuration: configuration)
-        adapter.request = { _, _, _ in XCTFail("Should stop before HTTP request"); return [:] }
+        adapter.request = { _, _, _ in
+            XCTFail("Should stop before HTTP request");
+            return [:]
+        }
         XCTAssertTrue(try adapter.run(prompt: "test", cwd: checkout, timeout: -1).timedOut)
         Cancellation.requested = 1
         XCTAssertThrowsError(try adapter.run(prompt: "test", cwd: checkout, timeout: 10))
@@ -155,6 +171,9 @@ final class OllamaTests: RepositoryTestCase {
         ["function": ["name": name, "arguments": arguments]]
     }
     private func reply(content: String = "", calls: [[String: Any]] = []) -> [String: Any] {
-        ["done": true, "message": ["role": "assistant", "content": content, "thinking": "Inspect the fixture", "tool_calls": calls]]
+        [
+            "done": true,
+            "message": ["role": "assistant", "content": content, "thinking": "Inspect the fixture", "tool_calls": calls],
+        ]
     }
 }

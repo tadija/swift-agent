@@ -1,7 +1,6 @@
 import XCTest
 @testable import SwiftAgentKit
 
-
 /// Real Swift build coverage, enabled explicitly in CI and before releases.
 final class ExternalIntegrationTests: RepositoryTestCase {
     override func setUpWithError() throws {
@@ -13,23 +12,29 @@ final class ExternalIntegrationTests: RepositoryTestCase {
 
     func testZeroConfigSwiftPackageDetectsAndRunsTests() throws {
         try FileManager.default.removeItem(at: checkout.appendingPathComponent("swift-agent.json"))
-        try write("Package.swift", """
-        // swift-tools-version: 6.4
-        import PackageDescription
-        let package = Package(name: "Fixture", targets: [
-            .target(name: "Fixture"), .testTarget(name: "FixtureTests", dependencies: ["Fixture"])
-        ])
-        """)
-        try FileManager.default.createDirectory(at: checkout.appendingPathComponent("Sources/Fixture"), withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: checkout.appendingPathComponent("Tests/FixtureTests"), withIntermediateDirectories: true)
+        try write(
+            "Package.swift",
+            """
+            // swift-tools-version: 6.4
+            import PackageDescription
+            let package = Package(name: "Fixture", targets: [
+                .target(name: "Fixture"), .testTarget(name: "FixtureTests", dependencies: ["Fixture"])
+            ])
+            """)
+        try FileManager.default.createDirectory(
+            at: checkout.appendingPathComponent("Sources/Fixture"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: checkout.appendingPathComponent("Tests/FixtureTests"), withIntermediateDirectories: true)
         try write("Sources/Fixture/Value.swift", "public func value() -> Int { 1 }\n")
-        try write("Tests/FixtureTests/ValueTests.swift", """
-        import XCTest
-        @testable import Fixture
-        final class ValueTests: XCTestCase {
-            func testValue() { XCTAssertEqual(Fixture.value(), 2) }
-        }
-        """)
+        try write(
+            "Tests/FixtureTests/ValueTests.swift",
+            """
+            import XCTest
+            @testable import Fixture
+            final class ValueTests: XCTestCase {
+                func testValue() { XCTAssertEqual(Fixture.value(), 2) }
+            }
+            """)
         try git(["add", "--all"])
         try git(["commit", "-m", "Swift package with failing test"])
         let record = try run { cwd in

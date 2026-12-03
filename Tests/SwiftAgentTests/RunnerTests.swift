@@ -4,7 +4,8 @@ import XCTest
 final class RunnerTests: RepositoryTestCase {
     func testScheduleLifecyclePreservesRepository() throws {
         let scheduler = try Scheduler(dataDirectory: data)
-        let schedule = try scheduler.add(repository: checkout, executable: "/usr/local/bin/swift-agent", at: "00:00", duration: "4h")
+        let schedule = try scheduler.add(
+            repository: checkout, executable: "/usr/local/bin/swift-agent", at: "00:00", duration: "4h")
         XCTAssertEqual(try scheduler.list().map(\.id), [schedule.id])
         let script = try String(contentsOf: scheduler.directory.appendingPathComponent(schedule.id + ".sh"), encoding: .utf8)
         XCTAssertFalse(script.contains("--count"))
@@ -17,9 +18,12 @@ final class RunnerTests: RepositoryTestCase {
     }
     func testExpiredDeadlineDoesNotInvokeHarness() throws {
         let config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
-        let records = try Runner(agent: .testAgent).runSession(at: checkout, configuration: config,
-            harness: FakeHarness { _ in XCTFail("Expired session invoked harness"); return self.success() },
-            dataDirectory: data, deadline: Date(timeIntervalSinceNow: -1))
+        let records = try Runner(agent: .testAgent).runSession(
+            at: checkout, configuration: config,
+            harness: FakeHarness { _ in
+                XCTFail("Expired session invoked harness");
+                return self.success()
+            }, dataDirectory: data, deadline: Date(timeIntervalSinceNow: -1))
         XCTAssertTrue(records.isEmpty)
         try assertNoCommit()
     }
@@ -30,8 +34,8 @@ final class RunnerTests: RepositoryTestCase {
     func testSessionStopsAtSaturation() throws {
         var config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
         config.maxIterations = 100
-        let records = try Runner(agent: .testAgent).runSession(at: checkout, configuration: config,
-            harness: FakeHarness(action: { _ in self.success() }), dataDirectory: data)
+        let records = try Runner(agent: .testAgent).runSession(
+            at: checkout, configuration: config, harness: FakeHarness(action: { _ in self.success() }), dataDirectory: data)
         XCTAssertEqual(records.count, 2)
         XCTAssertTrue(records.allSatisfy { $0.outcome == "no_candidate" })
         try assertNoCommit()
@@ -41,7 +45,8 @@ final class RunnerTests: RepositoryTestCase {
         var config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
         config.maxIterations = 2
         var seen: Set<URL> = []
-        let records = try Runner(agent: .testAgent).runSession(at: checkout, configuration: config,
+        let records = try Runner(agent: .testAgent).runSession(
+            at: checkout, configuration: config,
             harness: FakeHarness(action: { cwd in
                 seen.insert(cwd)
                 try self.write("value.txt", UUID().uuidString, at: cwd)
@@ -63,13 +68,15 @@ final class RunnerTests: RepositoryTestCase {
         let status = try git(["status", "--porcelain"])
         let index = try git(["diff", "--cached"])
         var progress: [String] = []
-        let record = try Runner(agent: .testAgent).run(at: checkout, harness: FakeHarness { cwd in
-            let active = try XCTUnwrap(Runner(agent: .testAgent).status(at: self.checkout, dataDirectory: self.data))
-            XCTAssertEqual(active.phase, "Harness")
-            XCTAssertEqual(try String(contentsOf: cwd.appendingPathComponent("value.txt"), encoding: .utf8), "before\n")
-            try self.write("value.txt", "after\n", at: cwd)
-            return self.success()
-        }, dataDirectory: data, onProgress: { progress.append($0) })
+        let record = try Runner(agent: .testAgent).run(
+            at: checkout,
+            harness: FakeHarness { cwd in
+                let active = try XCTUnwrap(Runner(agent: .testAgent).status(at: self.checkout, dataDirectory: self.data))
+                XCTAssertEqual(active.phase, "Harness")
+                XCTAssertEqual(try String(contentsOf: cwd.appendingPathComponent("value.txt"), encoding: .utf8), "before\n")
+                try self.write("value.txt", "after\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data, onProgress: { progress.append($0) })
         XCTAssertEqual(record.outcome, "committed", record.detail ?? "")
         XCTAssertNotNil(record.commit)
         XCTAssertEqual(try git(["rev-list", "--all", "--count"]), "2")
@@ -91,18 +98,24 @@ final class RunnerTests: RepositoryTestCase {
 
     func testCommitIdentitiesSetAuthorAndCommitterWithoutChangingGitConfig() throws {
         let inheritedAuthor = ProcessInfo.processInfo.environment["GIT_AUTHOR_NAME"]
-        for (index, identity) in ["Swift Agent <swift-agent@localhost>", "Custom Scout <custom@example.invalid>", "git"].enumerated() {
+        for (index, identity) in ["Swift Agent <swift-agent@localhost>", "Custom Scout <custom@example.invalid>", "git"]
+            .enumerated()
+        {
             var config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
             if index != 0 { config.gitIdentity = identity }
             config.gitBranch = "identity-\(index)"
-            let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
-                XCTAssertEqual(ProcessInfo.processInfo.environment["GIT_AUTHOR_NAME"], inheritedAuthor)
-                try self.write("value.txt", "identity change\n", at: cwd)
-                return self.success()
-            }, dataDirectory: data)
+            let record = try Runner(agent: .testAgent).run(
+                at: checkout, configuration: config,
+                harness: FakeHarness { cwd in
+                    XCTAssertEqual(ProcessInfo.processInfo.environment["GIT_AUTHOR_NAME"], inheritedAuthor)
+                    try self.write("value.txt", "identity change\n", at: cwd)
+                    return self.success()
+                }, dataDirectory: data)
             XCTAssertEqual(record.outcome, "committed", record.detail ?? "")
             let expected = identity == "git" ? "SwiftAgent Test <test@example.invalid>" : identity
-            XCTAssertEqual(try git(["show", "-s", "--format=%an <%ae>|%cn <%ce>", try XCTUnwrap(record.commit)]), expected + "|" + expected)
+            XCTAssertEqual(
+                try git(["show", "-s", "--format=%an <%ae>|%cn <%ce>", try XCTUnwrap(record.commit)]), expected + "|" + expected
+            )
             XCTAssertEqual(try git(["config", "user.name"]), "SwiftAgent Test")
             XCTAssertEqual(try git(["config", "user.email"]), "test@example.invalid")
         }
@@ -113,7 +126,10 @@ final class RunnerTests: RepositoryTestCase {
         let loaded = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
         XCTAssertEqual(loaded.gitIdentity, "Config Scout <config@example.invalid>")
         XCTAssertEqual(try loaded.commitEnvironment()["GIT_AUTHOR_EMAIL"], "config@example.invalid")
-        for identity in ["", "Scout", "<email>", "Scout <>", "Scout <a b>", "Scout <a> trailing", "Scout\nOther <email>", "Scout <a\0b>", "Scout <<email>>"] {
+        for identity in [
+            "", "Scout", "<email>", "Scout <>", "Scout <a b>", "Scout <a> trailing", "Scout\nOther <email>", "Scout <a\0b>",
+            "Scout <<email>>",
+        ] {
             var config = Configuration(agent: .testAgent)
             config.gitIdentity = identity
             XCTAssertThrowsError(try config.validate(), identity)
@@ -131,10 +147,12 @@ final class RunnerTests: RepositoryTestCase {
             config.gitBranch = "checks-\(index)"
             config.baseline = commands.0
             config.verification = commands.1
-            let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
-                try self.write("value.txt", "after\n", at: cwd)
-                return self.success()
-            }, dataDirectory: data)
+            let record = try Runner(agent: .testAgent).run(
+                at: checkout, configuration: config,
+                harness: FakeHarness { cwd in
+                    try self.write("value.txt", "after\n", at: cwd)
+                    return self.success()
+                }, dataDirectory: data)
             XCTAssertEqual(record.outcome, "committed", record.detail ?? "")
             XCTAssertEqual(record.baselineChecks.map(\.command), commands.0)
             XCTAssertEqual(record.checks.map(\.command), commands.1)
@@ -261,12 +279,18 @@ final class RunnerTests: RepositoryTestCase {
     func testMissingVerificationRefusesBeforeHarness() throws {
         try FileManager.default.removeItem(at: checkout.appendingPathComponent("swift-agent.json"))
         try git(["commit", "-am", "Remove configuration"])
-        let record = try run { _ in XCTFail("Harness should not run"); return self.success() }
+        let record = try run { _ in
+            XCTFail("Harness should not run");
+            return self.success()
+        }
         XCTAssertEqual(record.outcome, "rejected")
         XCTAssertTrue(record.detail?.contains("No meaningful verification") == true)
     }
     func testSecondRunContinuesOnSwiftAgentBranch() throws {
-        let first = try run { cwd in try self.write("value.txt", "first\n", at: cwd); return self.success() }
+        let first = try run { cwd in
+            try self.write("value.txt", "first\n", at: cwd);
+            return self.success()
+        }
         let second = try run { cwd in
             XCTAssertEqual(try String(contentsOf: cwd.appendingPathComponent("value.txt"), encoding: .utf8), "first\n")
             try self.write("value.txt", "second\n", at: cwd)
@@ -277,11 +301,18 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertEqual(try git(["rev-list", "--all", "--count"]), "3")
     }
     func testDivergenceRefusesToRewriteBranch() throws {
-        let first = try run { cwd in try self.write("value.txt", "first\n", at: cwd); return self.success() }
+        let first = try run { cwd in
+            try self.write("value.txt", "first\n", at: cwd);
+            return self.success()
+        }
         try write("other.txt", "development\n")
         try git(["add", "."])
         try git(["commit", "-m", "Development diverges"])
-        XCTAssertThrowsError(try run { _ in XCTFail("Must not invoke harness"); return self.success() })
+        XCTAssertThrowsError(
+            try run { _ in
+                XCTFail("Must not invoke harness");
+                return self.success()
+            })
         XCTAssertEqual(try git(["rev-parse", first.branch]), first.commit)
     }
     func testRepositoryLockSpansDifferentStateRoots() throws {
@@ -293,17 +324,21 @@ final class RunnerTests: RepositoryTestCase {
     func testInterruptedRecordIsReconciledBeforeRestart() throws {
         let repo = try Workspace(at: checkout)
         let store = try StateStore(repository: repo, dataDirectory: data)
-        try store.save(Record(id: "interrupted-test", sessionID: "interrupted-session", harness: "fixture", repository: checkout.path, branch: "swift-agent/project", started: Date(), outcome: "running"))
+        try store.save(
+            Record(
+                id: "interrupted-test", sessionID: "interrupted-session", harness: "fixture", repository: checkout.path,
+                branch: "swift-agent/project", started: Date(), outcome: "running"))
         let record = try run { _ in self.success() }
         XCTAssertEqual(record.outcome, "no_candidate")
-        let recovered = try JSONDecoder().decode(Record.self, from: Data(contentsOf: store.directory.appendingPathComponent("interrupted-test.json")))
+        let recovered = try JSONDecoder().decode(
+            Record.self, from: Data(contentsOf: store.directory.appendingPathComponent("interrupted-test.json")))
         XCTAssertEqual(recovered.outcome, "interrupted")
     }
     func testBaselineMutationIsRejected() throws {
         var configuration = Configuration(agent: .testAgent)
         configuration.verification = ["printf generated >> value.txt"]
-        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: configuration,
-            harness: FakeHarness { _ in self.success() }, dataDirectory: data)
+        let record = try Runner(agent: .testAgent).run(
+            at: checkout, configuration: configuration, harness: FakeHarness { _ in self.success() }, dataDirectory: data)
         XCTAssertEqual(record.outcome, "rejected")
         try assertNoCommit()
     }
@@ -314,7 +349,11 @@ final class RunnerTests: RepositoryTestCase {
 
     func testExistingUnownedBranchIsNeverAdopted() throws {
         try git(["branch", "swift-agent/project"])
-        XCTAssertThrowsError(try run { _ in XCTFail("Must not invoke harness"); return self.success() })
+        XCTAssertThrowsError(
+            try run { _ in
+                XCTFail("Must not invoke harness");
+                return self.success()
+            })
         XCTAssertEqual(try git(["rev-parse", "swift-agent/project"]), try git(["rev-parse", "HEAD"]))
     }
     func testForceAdoptsDivergedBranchAndPreservesItsHistory() throws {
@@ -329,11 +368,14 @@ final class RunnerTests: RepositoryTestCase {
         let head = try git(["rev-parse", "HEAD"])
         var config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
         config.gitBranch = "existing"
-        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
-            XCTAssertEqual(try String(contentsOf: cwd.appendingPathComponent("value.txt"), encoding: .utf8), "existing work\n")
-            try self.write("value.txt", "improved\n", at: cwd)
-            return self.success()
-        }, dataDirectory: data, force: true)
+        let record = try Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                XCTAssertEqual(
+                    try String(contentsOf: cwd.appendingPathComponent("value.txt"), encoding: .utf8), "existing work\n")
+                try self.write("value.txt", "improved\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data, force: true)
         XCTAssertEqual(record.outcome, "committed", record.detail ?? "")
         XCTAssertEqual(record.baseline, tip)
         XCTAssertEqual(try git(["rev-parse", "existing^"]), tip)
@@ -342,10 +384,18 @@ final class RunnerTests: RepositoryTestCase {
     }
 
     func testForceAdoptsExternallyChangedBranchWithoutChanges() throws {
-        let first = try run { cwd in try self.write("value.txt", "first\n", at: cwd); return self.success() }
+        let first = try run { cwd in
+            try self.write("value.txt", "first\n", at: cwd);
+            return self.success()
+        }
         try git(["update-ref", "refs/heads/" + first.branch, "HEAD"])
-        XCTAssertThrowsError(try run { _ in XCTFail("Must require explicit adoption"); return self.success() })
-        let record = try Runner(agent: .testAgent).run(at: checkout, harness: FakeHarness { _ in self.success() }, dataDirectory: data, force: true)
+        XCTAssertThrowsError(
+            try run { _ in
+                XCTFail("Must require explicit adoption");
+                return self.success()
+            })
+        let record = try Runner(agent: .testAgent).run(
+            at: checkout, harness: FakeHarness { _ in self.success() }, dataDirectory: data, force: true)
         XCTAssertEqual(record.outcome, "no_candidate")
         XCTAssertEqual(try run { _ in self.success() }.outcome, "no_candidate")
     }
@@ -358,16 +408,19 @@ final class RunnerTests: RepositoryTestCase {
             try self.write("value.txt", "after\n", at: cwd)
             return self.success()
         }
-        let first = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: harness, dataDirectory: data)
+        let first = try Runner(agent: .testAgent).run(
+            at: checkout, configuration: config, harness: harness, dataDirectory: data)
         XCTAssertEqual(first.outcome, "committed", first.detail ?? "")
         XCTAssertEqual(try git(["status", "--porcelain"]), "")
         let linked = temporary.appendingPathComponent("linked-force")
         try git(["worktree", "add", "-b", "existing", linked.path])
         config.gitBranch = "existing"
-        let second = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
-            try self.write("value.txt", "linked\n", at: cwd)
-            return self.success()
-        }, dataDirectory: data)
+        let second = try Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("value.txt", "linked\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data)
         XCTAssertEqual(second.outcome, "committed", second.detail ?? "")
         XCTAssertEqual(try git(["status", "--porcelain"], at: linked), "")
         XCTAssertEqual(try git(["show", "HEAD:value.txt"], at: linked), "linked")
@@ -379,12 +432,14 @@ final class RunnerTests: RepositoryTestCase {
         let original = try git(["rev-parse", "HEAD"])
         var config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
         config.gitBranch = "existing"
-        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
-            try self.write("value.txt", "improvement\n", at: cwd)
-            // Simulate another process deleting the target while the harness runs.
-            try self.git(["update-ref", "-d", "refs/heads/existing"])
-            return self.success()
-        }, dataDirectory: data, force: true)
+        let record = try Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("value.txt", "improvement\n", at: cwd)
+                // Simulate another process deleting the target while the harness runs.
+                try self.git(["update-ref", "-d", "refs/heads/existing"])
+                return self.success()
+            }, dataDirectory: data, force: true)
         XCTAssertNotEqual(record.outcome, "committed")
         XCTAssertEqual(try git(["branch", "--list", "existing"]), "")
         XCTAssertEqual(try git(["rev-parse", "HEAD"]), original)
@@ -399,17 +454,19 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertEqual(main.commonDirectory, other.commonDirectory)
         let lock = try RepositoryLock(at: main.commonDirectory.appendingPathComponent("swift-agent.lock"))
         defer { lock.release() }
-        XCTAssertThrowsError(try Runner(agent: .testAgent).run(at: linked, harness: FakeHarness { _ in self.success() }, dataDirectory: data))
+        XCTAssertThrowsError(
+            try Runner(agent: .testAgent).run(at: linked, harness: FakeHarness { _ in self.success() }, dataDirectory: data))
     }
     func testDetachedDevelopmentCheckoutIsSupported() throws {
         try git(["checkout", "--detach"])
-        let record = try run { cwd in try self.write("value.txt", "after\n", at: cwd); return self.success() }
+        let record = try run { cwd in
+            try self.write("value.txt", "after\n", at: cwd);
+            return self.success()
+        }
         XCTAssertEqual(record.outcome, "committed", record.detail ?? "")
         XCTAssertEqual(try git(["rev-parse", "--abbrev-ref", "HEAD"]), "HEAD")
     }
-    func testOrdinaryDirectoryIsDetected() throws {
-        XCTAssertFalse(try Workspace(at: temporary).isGit)
-    }
+    func testOrdinaryDirectoryIsDetected() throws { XCTAssertFalse(try Workspace(at: temporary).isGit) }
     func testEmptyRepositoryIsRejected() throws {
         let empty = temporary.appendingPathComponent("empty")
         try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
@@ -422,7 +479,8 @@ final class RunnerTests: RepositoryTestCase {
     }
     func testNewSymlinkIsRejected() throws {
         let record = try run { cwd in
-            try FileManager.default.createSymbolicLink(atPath: cwd.appendingPathComponent("link").path, withDestinationPath: "/etc/passwd")
+            try FileManager.default.createSymbolicLink(
+                atPath: cwd.appendingPathComponent("link").path, withDestinationPath: "/etc/passwd")
             return self.success()
         }
         XCTAssertEqual(record.outcome, "rejected")
@@ -432,10 +490,12 @@ final class RunnerTests: RepositoryTestCase {
         // The baseline is read-only; the changed content triggers a side effect in the final check.
         var config = Configuration(agent: .testAgent)
         config.verification = ["if grep -q after value.txt; then printf mutated >> value.txt; fi"]
-        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
-            try self.write("value.txt", "after\n", at: cwd)
-            return self.success()
-        }, dataDirectory: data)
+        let record = try Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("value.txt", "after\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data)
         XCTAssertEqual(record.outcome, "rejected")
         try assertNoCommit()
     }
@@ -460,7 +520,11 @@ final class RunnerTests: RepositoryTestCase {
     func testCorruptHistoryBlocksUnsafeRestart() throws {
         let store = try StateStore(repository: Workspace(at: checkout), dataDirectory: data)
         try Data("invalid JSON".utf8).write(to: store.directory.appendingPathComponent("latest.json"))
-        XCTAssertThrowsError(try run { _ in XCTFail("Must not resume with corrupt history"); return self.success() })
+        XCTAssertThrowsError(
+            try run { _ in
+                XCTFail("Must not resume with corrupt history");
+                return self.success()
+            })
     }
 
     func testFinalVerificationCannotRelyOnIgnoredHarnessArtifacts() throws {
@@ -471,11 +535,13 @@ final class RunnerTests: RepositoryTestCase {
 
         var config = Configuration(agent: .testAgent)
         config.verification = ["test $(cat value.txt) = before || test -f local-input.txt"]
-        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
-            try self.write("value.txt", "after\n", at: cwd)
-            try self.write("local-input.txt", "local input\n", at: cwd)
-            return self.success()
-        }, dataDirectory: data)
+        let record = try Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("value.txt", "after\n", at: cwd)
+                try self.write("local-input.txt", "local input\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data)
 
         XCTAssertEqual(record.outcome, "verification_failed", record.detail ?? "")
         XCTAssertEqual(try git(["rev-list", "--all", "-1"]), baseline)
@@ -484,7 +550,8 @@ final class RunnerTests: RepositoryTestCase {
     }
 
     func testTrackedBuildChangesAreRejected() throws {
-        try FileManager.default.createDirectory(at: checkout.appendingPathComponent(".build"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: checkout.appendingPathComponent(".build"), withIntermediateDirectories: true)
         try write(".build/tracked.txt", "original\n")
         try git(["add", "-f", ".build/tracked.txt"])
         try git(["commit", "-m", "Track a build fixture"])
@@ -502,10 +569,13 @@ final class RunnerTests: RepositoryTestCase {
         let alias = temporary.appendingPathComponent("checkout-alias")
         try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: checkout)
         for location in [inside, alias.appendingPathComponent("state")] {
-            XCTAssertThrowsError(try Runner(agent: .testAgent).run(at: checkout, harness: FakeHarness { _ in
-                XCTFail("Harness should not run")
-                return self.success()
-            }, dataDirectory: location))
+            XCTAssertThrowsError(
+                try Runner(agent: .testAgent).run(
+                    at: checkout,
+                    harness: FakeHarness { _ in
+                        XCTFail("Harness should not run")
+                        return self.success()
+                    }, dataDirectory: location))
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: inside.path))
         XCTAssertTrue(try git(["status", "--porcelain"]).isEmpty)

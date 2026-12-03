@@ -18,17 +18,15 @@ func writeGenerated(_ source: String, to output: URL) throws {
 }
 
 func missionSource(_ data: Data) throws -> String {
-    guard let prompt = String(data: data, encoding: .utf8),
-          !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-        throw GenerationError("Mission must be nonempty UTF-8 Markdown")
-    }
+    guard let prompt = String(data: data, encoding: .utf8), !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else { throw GenerationError("Mission must be nonempty UTF-8 Markdown") }
     return """
-    // Generated mission. Do not edit.
-    enum EmbeddedMission {
-        static let prompt = \(swiftString(prompt))
-    }
+        // Generated mission. Do not edit.
+        enum EmbeddedMission {
+            static let prompt = \(swiftString(prompt))
+        }
 
-    """
+        """
 }
 
 // Explicit paths keep the executable reusable independently of the plugin convention.

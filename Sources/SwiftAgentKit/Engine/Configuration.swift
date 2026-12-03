@@ -1,9 +1,7 @@
 import Foundation
 
 /// Delivery is independent of the Git action and workspace layout.
-public enum DeliveryMode: String, Codable, Sendable, CaseIterable {
-    case local, git
-}
+public enum DeliveryMode: String, Codable, Sendable, CaseIterable { case local, git }
 
 public enum GitAction: String, Codable, Sendable, CaseIterable { case commit, push, pr }
 public enum WorkspaceLayout: String, Codable, Sendable, CaseIterable { case standard, io, tasks }
@@ -68,8 +66,8 @@ public struct Configuration: Codable {
         let keys = try decoder.container(keyedBy: SettingKey.self).allKeys.map(\.stringValue)
         let unknown = Set(keys).subtracting(CodingKeys.allCases.map(\.rawValue)).sorted()
         guard unknown.isEmpty else {
-            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
-                debugDescription: "Unknown settings: " + unknown.joined(separator: ", ")))
+            throw DecodingError.dataCorrupted(
+                .init(codingPath: decoder.codingPath, debugDescription: "Unknown settings: " + unknown.joined(separator: ", ")))
         }
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = Configuration()
@@ -141,14 +139,18 @@ public struct Configuration: Codable {
 
     /// Shared by runtime settings and personal mission discovery.
     static func directory(for agent: AgentDefinition) -> URL {
-        let base = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
-            .flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil }
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config")
+        let base =
+            ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"].flatMap {
+                $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil
+            } ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config")
         return base.appendingPathComponent(agent.stateNamespace)
     }
 
     public static func load(workspace: Workspace, agent: AgentDefinition = .generic) throws -> Configuration {
-        let urls = [directory(for: agent).appendingPathComponent("config.json"), workspace.root.appendingPathComponent(agent.executableName + ".json")]
+        let urls = [
+            directory(for: agent).appendingPathComponent("config.json"),
+            workspace.root.appendingPathComponent(agent.executableName + ".json"),
+        ]
         var dictionary: [String: Any] = [:]
         let supportedKeys = Set(CodingKeys.allCases.map(\.rawValue))
         var sources: [String] = []
@@ -159,25 +161,21 @@ public struct Configuration: Codable {
                     throw AgentError.message("Expected a JSON object")
                 }
                 let unknown = Set(object.keys).subtracting(supportedKeys).sorted()
-                guard unknown.isEmpty else {
-                    throw AgentError.message("Unknown settings: " + unknown.joined(separator: ", "))
-                }
+                guard unknown.isEmpty else { throw AgentError.message("Unknown settings: " + unknown.joined(separator: ", ")) }
                 values = object
-            } catch {
-                throw AgentError.message("Cannot load configuration at \(url.path): \(error)")
-            }
+            } catch { throw AgentError.message("Cannot load configuration at \(url.path): \(error)") }
             sources.append(url.path)
             dictionary.merge(values) { _, new in new }
         }
-        let defaults = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Configuration(agent: agent))) as! [String: Any]
+        let defaults =
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(Configuration(agent: agent))) as! [String: Any]
         let merged = defaults.merging(dictionary) { _, new in new }
         do {
-            let configuration = try JSONDecoder().decode(Configuration.self, from: JSONSerialization.data(withJSONObject: merged))
+            let configuration = try JSONDecoder().decode(
+                Configuration.self, from: JSONSerialization.data(withJSONObject: merged))
             try configuration.validate()
             return configuration
-        } catch {
-            throw AgentError.message("Invalid configuration (\(sources.joined(separator: ", "))): \(error)")
-        }
+        } catch { throw AgentError.message("Invalid configuration (\(sources.joined(separator: ", "))): \(error)") }
     }
 
     /// Settings as a run applies them. An application default branch fills an unset
@@ -192,27 +190,25 @@ public struct Configuration: Codable {
         if gitIdentity == "git" { return [:] }
         let value = gitIdentity.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !gitIdentity.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              let opening = value.lastIndex(of: "<"), value.hasSuffix(">") else {
-            throw AgentError.message("Commit identity must be 'git' or 'Name <email>'")
-        }
+            let opening = value.lastIndex(of: "<"), value.hasSuffix(">")
+        else { throw AgentError.message("Commit identity must be 'git' or 'Name <email>'") }
         let name = value[..<opening].trimmingCharacters(in: .whitespaces)
         let email = String(value[value.index(after: opening)..<value.index(before: value.endIndex)])
-        guard !name.isEmpty, !email.isEmpty,
-              !name.contains(where: { "<>".contains($0) }),
-              !email.contains(where: { $0.isWhitespace || "<>".contains($0) }) else {
-            throw AgentError.message("Commit identity must be 'git' or 'Name <email>'")
-        }
-        return ["GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email,
-                "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email]
+        guard !name.isEmpty, !email.isEmpty, !name.contains(where: { "<>".contains($0) }),
+            !email.contains(where: { $0.isWhitespace || "<>".contains($0) })
+        else { throw AgentError.message("Commit identity must be 'git' or 'Name <email>'") }
+        return ["GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email, "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email]
     }
 
     public func validate(workspace: Workspace) throws {
         try validate()
         guard workspace.isGit || mode == .local else {
-            throw AgentError.message("Git delivery requires a Git repository with an initial commit. Use --mode local for an ordinary directory.")
+            throw AgentError.message(
+                "Git delivery requires a Git repository with an initial commit. Use --mode local for an ordinary directory.")
         }
         guard workspace.isGit || (gitBranch == nil && base == nil) else {
-            throw AgentError.message("Branch and base settings require a Git workspace; remove --branch/--base for an ordinary directory.")
+            throw AgentError.message(
+                "Branch and base settings require a Git workspace; remove --branch/--base for an ordinary directory.")
         }
     }
 
@@ -228,9 +224,7 @@ public struct Configuration: Codable {
         if layout == .tasks { try WorkspaceFiles.validateRelativeDirectory(tasksPath) }
         if let reviewerHarness, reviewerHarness.isEmpty { throw AgentError.message("reviewerHarness must not be empty") }
         if layout == .io {
-            for path in [inputPath, outputPath] {
-                try WorkspaceFiles.validateRelativeDirectory(path)
-            }
+            for path in [inputPath, outputPath] { try WorkspaceFiles.validateRelativeDirectory(path) }
             let input = URL(fileURLWithPath: "/").appendingPathComponent(inputPath).standardizedFileURL.path
             let output = URL(fileURLWithPath: "/").appendingPathComponent(outputPath).standardizedFileURL.path
             guard input != output, !input.hasPrefix(output + "/"), !output.hasPrefix(input + "/") else {
@@ -238,24 +232,22 @@ public struct Configuration: Codable {
             }
         }
         guard gitBranch.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.hasPrefix("-") }) ?? true,
-              base.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.hasPrefix("-") }) ?? true else {
-            throw AgentError.message("Branch and base must be nonempty names or revisions")
-        }
-        guard let host = URLComponents(string: ollamaHost), ["http", "https"].contains(host.scheme),
-              let hostname = host.host, !hostname.isEmpty, host.query == nil, host.fragment == nil,
-              host.user == nil, host.password == nil,
-              ollamaMaxTurns > 0, ollamaMaxTurns <= 200,
-              ollamaContextLength >= 4096, ollamaContextLength <= 1_048_576,
-              ollamaModel.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? true else {
-            throw AgentError.message("Invalid Ollama settings: use an HTTP(S) ollamaHost, a nonempty model, 1–200 turns, and 4096–1048576 context tokens")
+            base.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.hasPrefix("-") }) ?? true
+        else { throw AgentError.message("Branch and base must be nonempty names or revisions") }
+        guard let host = URLComponents(string: ollamaHost), ["http", "https"].contains(host.scheme), let hostname = host.host,
+            !hostname.isEmpty, host.query == nil, host.fragment == nil, host.user == nil, host.password == nil,
+            ollamaMaxTurns > 0, ollamaMaxTurns <= 200, ollamaContextLength >= 4096, ollamaContextLength <= 1_048_576,
+            ollamaModel.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? true
+        else {
+            throw AgentError.message(
+                "Invalid Ollama settings: use an HTTP(S) ollamaHost, a nonempty model, 1–200 turns, and 4096–1048576 context tokens"
+            )
         }
         guard maxIterations > 0, failureLimit > 0, saturationLimit > 0,
-              customCommand.map({ !$0.isEmpty && !$0[0].isEmpty }) ?? true,
-              timeoutSeconds.isFinite, timeoutSeconds > 0, timeoutSeconds <= 86400,
-              maxChangedFiles > 0, maxChangedFiles <= 100,
-              baseline?.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? true,
-              verification?.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? true else {
-            throw AgentError.message("Invalid limits or empty verification command in repository configuration")
-        }
+            customCommand.map({ !$0.isEmpty && !$0[0].isEmpty }) ?? true, timeoutSeconds.isFinite, timeoutSeconds > 0,
+            timeoutSeconds <= 86400, maxChangedFiles > 0, maxChangedFiles <= 100,
+            baseline?.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? true,
+            verification?.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? true
+        else { throw AgentError.message("Invalid limits or empty verification command in repository configuration") }
     }
 }

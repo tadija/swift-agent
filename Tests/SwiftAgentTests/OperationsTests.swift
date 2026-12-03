@@ -1,7 +1,6 @@
 import XCTest
 @testable import SwiftAgentKit
 
-
 final class OperationsTests: XCTestCase {
     func testRepositoryLockRefusesSymlinksAndReleasesForReuse() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -23,9 +22,7 @@ final class OperationsTests: XCTestCase {
 
     func testDurationValidation() throws {
         XCTAssertEqual(try ExecutionWindow.duration("4h"), 14400)
-        for value in ["0h", "-1s", "nanm", "8d", "200h", "4"] {
-            XCTAssertThrowsError(try ExecutionWindow.duration(value))
-        }
+        for value in ["0h", "-1s", "nanm", "8d", "200h", "4"] { XCTAssertThrowsError(try ExecutionWindow.duration(value)) }
     }
     func testNextLocalOccurrence() throws {
         var calendar = Calendar(identifier: .gregorian)
@@ -41,15 +38,12 @@ final class OperationsTests: XCTestCase {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
 
-        let springStart = try XCTUnwrap(calendar.date(from:
-            DateComponents(year: 2026, month: 3, day: 8, hour: 0)))
+        let springStart = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 3, day: 8, hour: 0)))
         let springDeadline = try ExecutionWindow.until("02:30", now: springStart, calendar: calendar)
-        let springExpected = try XCTUnwrap(calendar.date(from:
-            DateComponents(year: 2026, month: 3, day: 8, hour: 3)))
+        let springExpected = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 3, day: 8, hour: 3)))
         XCTAssertEqual(springDeadline, springExpected)
 
-        let autumnStart = try XCTUnwrap(calendar.date(from:
-            DateComponents(year: 2026, month: 11, day: 1, hour: 0)))
+        let autumnStart = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 11, day: 1, hour: 0)))
         let autumnDeadline = try ExecutionWindow.until("01:30", now: autumnStart, calendar: calendar)
         // The first 01:30 is 90 elapsed minutes after midnight, before clocks fall back.
         XCTAssertEqual(autumnDeadline.timeIntervalSince(autumnStart), 90 * 60)

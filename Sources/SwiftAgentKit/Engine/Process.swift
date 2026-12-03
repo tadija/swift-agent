@@ -1,14 +1,18 @@
 import Foundation
 import ProcessSupport
 #if os(Linux)
-import Glibc
+    import Glibc
 #else
-import Darwin
+    import Darwin
 #endif
 
 public enum AgentError: Error, CustomStringConvertible {
     case message(String)
-    public var description: String { switch self { case .message(let value): return value } }
+    public var description: String {
+        switch self {
+        case .message(let value): return value
+        }
+    }
 }
 
 public enum Cancellation {
@@ -48,13 +52,13 @@ public struct CommandResult {
 /// Files rather than pipes avoid deadlocks when a child produces large output.
 public final class CommandRunner {
     public init() {}
-    public func run(_ executable: String, _ arguments: [String], cwd: URL,
-                    timeout: TimeInterval = 1800, environment: [String: String] = [:],
-                    cancellable: Bool = true) throws -> CommandResult {
+    public func run(
+        _ executable: String, _ arguments: [String], cwd: URL, timeout: TimeInterval = 1800,
+        environment: [String: String] = [:], cancellable: Bool = true
+    ) throws -> CommandResult {
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        guard FileManager.default.createFile(atPath: temporary.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
-            throw AgentError.message("Cannot create command log")
-        }
+        guard FileManager.default.createFile(atPath: temporary.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        else { throw AgentError.message("Cannot create command log") }
         defer { try? FileManager.default.removeItem(at: temporary) }
         let output = try FileHandle(forWritingTo: temporary)
         defer { try? output.close() }
@@ -72,10 +76,13 @@ public final class CommandRunner {
         var pid: pid_t = 0
         let spawnResult = argumentPointers.withUnsafeBufferPointer { argv in
             environmentPointers.withUnsafeBufferPointer { envp in
-                swift_agent_spawn(executable, argv.baseAddress!, envp.baseAddress!, cwd.path, input, output.fileDescriptor, &pid)
+                swift_agent_spawn(
+                    executable, argv.baseAddress!, envp.baseAddress!, cwd.path, input, output.fileDescriptor, &pid)
             }
         }
-        guard spawnResult == 0 else { throw AgentError.message("Cannot launch \(executable): \(String(cString: strerror(spawnResult)))") }
+        guard spawnResult == 0 else {
+            throw AgentError.message("Cannot launch \(executable): \(String(cString: strerror(spawnResult)))")
+        }
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         var expired = false
         var status: Int32 = 0
@@ -93,13 +100,14 @@ public final class CommandRunner {
                 let grace = ProcessInfo.processInfo.systemUptime + 1
                 var reaped = false
                 while ProcessInfo.processInfo.systemUptime < grace {
-                    if waitpid(pid, &status, WNOHANG) == pid { reaped = true; break }
+                    if waitpid(pid, &status, WNOHANG) == pid {
+                        reaped = true;
+                        break
+                    }
                     Thread.sleep(forTimeInterval: 0.02)
                 }
                 kill(-pid, SIGKILL)
-                if !reaped {
-                    while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
-                }
+                if !reaped { while waitpid(pid, &status, 0) == -1 && errno == EINTR {} }
                 break
             }
             // Reap short Git commands promptly; back off for long harness/test runs.
@@ -114,8 +122,8 @@ public final class CommandRunner {
         try reader.seek(toOffset: size > 1_048_576 ? size - 1_048_576 : 0)
         let data = try reader.read(upToCount: 1_048_576) ?? Data()
         let exitCode: Int32 = (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
-        return CommandResult(status: exitCode,
-                             output: String(decoding: data, as: UTF8.self), timedOut: expired,
-                             outputTruncated: size > 1_048_576, outputIsUTF8: String(data: data, encoding: .utf8) != nil)
+        return CommandResult(
+            status: exitCode, output: String(decoding: data, as: UTF8.self), timedOut: expired,
+            outputTruncated: size > 1_048_576, outputIsUTF8: String(data: data, encoding: .utf8) != nil)
     }
 }

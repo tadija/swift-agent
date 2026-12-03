@@ -1,7 +1,6 @@
 import XCTest
 @testable import SwiftAgentKit
 
-
 final class ProcessTests: XCTestCase {
     private var directory: URL!
     private let commands = CommandRunner()
@@ -22,8 +21,8 @@ final class ProcessTests: XCTestCase {
         let commands = CommandRunner()
         let limit = 1_048_576
         for size in [limit, limit + 1] {
-            let result = try commands.run("/bin/sh", ["-c", "head -c \(size) /dev/zero"],
-                                          cwd: FileManager.default.temporaryDirectory)
+            let result = try commands.run(
+                "/bin/sh", ["-c", "head -c \(size) /dev/zero"], cwd: FileManager.default.temporaryDirectory)
 
             XCTAssertEqual(result.status, 0)
             XCTAssertFalse(result.timedOut)
@@ -34,8 +33,8 @@ final class ProcessTests: XCTestCase {
     }
 
     func testInvalidUTF8IsFlaggedDespiteReplacementDecoding() throws {
-        let result = try CommandRunner().run("/bin/sh", ["-c", "printf 'before\\377after'"],
-                                              cwd: FileManager.default.temporaryDirectory)
+        let result = try CommandRunner().run(
+            "/bin/sh", ["-c", "printf 'before\\377after'"], cwd: FileManager.default.temporaryDirectory)
 
         XCTAssertEqual(result.status, 0)
         XCTAssertFalse(result.timedOut)

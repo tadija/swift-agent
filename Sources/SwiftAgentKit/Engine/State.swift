@@ -1,21 +1,26 @@
 import Foundation
 #if os(Linux)
-import Glibc
+    import Glibc
 #else
-import Darwin
+    import Darwin
 #endif
 
 struct RepositoryLock {
     let descriptor: Int32
     init(at url: URL) throws {
         descriptor = open(url.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, S_IRUSR | S_IWUSR)
-        guard descriptor >= 0 else { throw AgentError.message("Cannot open workspace lock at \(url.path): \(String(cString: strerror(errno)))") }
+        guard descriptor >= 0 else {
+            throw AgentError.message("Cannot open workspace lock at \(url.path): \(String(cString: strerror(errno)))")
+        }
         guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
             close(descriptor)
             throw AgentError.message("Another agent run holds this workspace's lock")
         }
     }
-    func release() { flock(descriptor, LOCK_UN); close(descriptor) }
+    func release() {
+        flock(descriptor, LOCK_UN);
+        close(descriptor)
+    }
 }
 
 public struct Check: Codable {
@@ -57,7 +62,9 @@ extension Record {
         if let phase { phaseSeconds[phase] = ProcessInfo.processInfo.systemUptime - started }
     }
 
-    public var succeeded: Bool { ["completed", "changed", "committed", "pushed", "pr_opened", "no_candidate"].contains(outcome) }
+    public var succeeded: Bool {
+        ["completed", "changed", "committed", "pushed", "pr_opened", "no_candidate"].contains(outcome)
+    }
 
     private enum CodingKeys: String, CodingKey {
         case gitAction, layout, review, taskPath
@@ -110,18 +117,18 @@ struct StateStore {
         directory = components.reduce(base.appendingPathComponent("repositories")) { $0.appendingPathComponent($1) }
         let statePath = Self.canonicalPath(for: directory)
         for field in try repository.worktreeFields() where field.hasPrefix("worktree ") {
-            let checkout = URL(fileURLWithPath: String(field.dropFirst("worktree ".count)))
-                .standardizedFileURL.resolvingSymlinksInPath().path
+            let checkout = URL(fileURLWithPath: String(field.dropFirst("worktree ".count))).standardizedFileURL
+                .resolvingSymlinksInPath().path
             guard statePath != checkout, !statePath.hasPrefix(checkout == "/" ? "/" : checkout + "/") else {
                 throw AgentError.message("Agent data directory must be outside the workspace and all Git worktrees")
             }
         }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                               attributes: [.posixPermissions: 0o700])
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     }
     static func baseDirectory(agent: AgentDefinition) -> URL {
-        let base = ProcessInfo.processInfo.environment["XDG_DATA_HOME"]
-            .flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil }
+        let base =
+            ProcessInfo.processInfo.environment["XDG_DATA_HOME"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil }
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share")
         return base.appendingPathComponent(agent.stateNamespace)
     }
@@ -135,9 +142,7 @@ struct StateStore {
             suffix.append(ancestor.lastPathComponent)
             ancestor.deleteLastPathComponent()
         }
-        return suffix.reversed().reduce(ancestor.resolvingSymlinksInPath()) {
-            $0.appendingPathComponent($1)
-        }.path
+        return suffix.reversed().reduce(ancestor.resolvingSymlinksInPath()) { $0.appendingPathComponent($1) }.path
     }
 
     var latest: Record? {
@@ -148,14 +153,11 @@ struct StateStore {
         }
     }
     func history() throws -> [Record] {
-        try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "json" && !["latest.json", "branches.json"].contains($0.lastPathComponent) }
-            .map { try JSONDecoder().decode(Record.self, from: Data(contentsOf: $0)) }
-            .sorted { $0.started > $1.started }
+        try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).filter {
+            $0.pathExtension == "json" && !["latest.json", "branches.json"].contains($0.lastPathComponent)
+        }.map { try JSONDecoder().decode(Record.self, from: Data(contentsOf: $0)) }.sorted { $0.started > $1.started }
     }
-    func recent(branch: String) throws -> [Record] {
-        Array(try history().lazy.filter { $0.branch == branch }.prefix(10))
-    }
+    func recent(branch: String) throws -> [Record] { Array(try history().lazy.filter { $0.branch == branch }.prefix(10)) }
     func ownedBranches() throws -> [String: String] {
         let url = directory.appendingPathComponent("branches.json")
         guard FileManager.default.fileExists(atPath: url.path) else { return [:] }

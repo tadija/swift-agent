@@ -17,19 +17,19 @@ let package = Package(name: "Consumer", platforms: [.macOS(.v13)], products: [.e
 PACKAGE
 cat > "$fixture/Sources/DocumentationAgent/main.swift" <<'SWIFT'
 import SwiftAgentKit
+
 #if os(Linux)
-import Glibc
+    import Glibc
 #else
-import Darwin
+    import Darwin
 #endif
+
 let product = EmbeddedProduct.metadata
-let agent = AgentDefinition(name: product.name, executableName: product.executableName,
-                            mission: EmbeddedMission.prompt, commitIdentity: product.gitIdentity,
-                            defaultMode: product.mode.flatMap(DeliveryMode.init(rawValue:)) ?? .local,
-                            defaultBranch: product.gitBranch)
-let update = try product.update.map {
-    try SourceUpdateConfiguration(repository: $0.repository, reference: $0.reference)
-}
+let agent = AgentDefinition(
+    name: product.name, executableName: product.executableName, mission: EmbeddedMission.prompt,
+    commitIdentity: product.gitIdentity, defaultMode: product.mode.flatMap(DeliveryMode.init(rawValue:)) ?? .local,
+    defaultBranch: product.gitBranch)
+let update = try product.update.map { try SourceUpdateConfiguration(repository: $0.repository, reference: $0.reference) }
 exit(AgentCLI.run(agent: agent, version: product.displayVersion, sourceUpdate: update))
 SWIFT
 printf '%s\n' 'Improve one usage example.' > "$fixture/Sources/DocumentationAgent/prompt.md"

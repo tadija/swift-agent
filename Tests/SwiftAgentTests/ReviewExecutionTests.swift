@@ -10,18 +10,23 @@ final class ReviewExecutionTests: RepositoryTestCase {
         let reviewer = FakeHarness { cwd in
             XCTAssertEqual(try String(contentsOf: cwd.appendingPathComponent("value.txt"), encoding: .utf8), "after\n")
             XCTAssertFalse(FileManager.default.fileExists(atPath: cwd.appendingPathComponent(".git").path))
-            return CommandResult(status: 0, output: #"{"accepted":true,"reason":"The fix meets the mission and checks pass."}"#, timedOut: false)
+            return CommandResult(
+                status: 0, output: #"{"accepted":true,"reason":"The fix meets the mission and checks pass."}"#, timedOut: false)
         }
-        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
-            try self.write("value.txt", "after\n", at: cwd)
-            return self.success()
-        }, dataDirectory: data, reviewer: reviewer, onEvent: { events.append($0) })
+        let record = try Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("value.txt", "after\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data, reviewer: reviewer, onEvent: { events.append($0) })
         XCTAssertEqual(record.outcome, "committed", record.detail ?? "")
         XCTAssertEqual(record.review?.outcome, "accepted")
         XCTAssertEqual(record.checks.count, 1)
         let types = events.map(\.type)
-        XCTAssertLessThan(try XCTUnwrap(types.firstIndex(of: "verification_finished")), try XCTUnwrap(types.firstIndex(of: "review_started")))
-        XCTAssertLessThan(try XCTUnwrap(types.firstIndex(of: "review_finished")), try XCTUnwrap(types.firstIndex(of: "delivery_finished")))
+        XCTAssertLessThan(
+            try XCTUnwrap(types.firstIndex(of: "verification_finished")), try XCTUnwrap(types.firstIndex(of: "review_started")))
+        XCTAssertLessThan(
+            try XCTUnwrap(types.firstIndex(of: "review_finished")), try XCTUnwrap(types.firstIndex(of: "delivery_finished")))
         XCTAssertEqual(types.first, "run_started")
         XCTAssertEqual(types.last, "run_finished")
         XCTAssertEqual(Set(events.map(\.sessionID)).count, 1)
@@ -39,11 +44,15 @@ final class ReviewExecutionTests: RepositoryTestCase {
                 let output = kind == "malformed" ? "looks good" : "{\"accepted\":\(kind != "reject"),\"reason\":\"Reviewed\"}"
                 return CommandResult(status: kind == "exit" ? 1 : 0, output: output, timedOut: kind == "timeout")
             }
-            let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
-                try self.write("value.txt", "candidate", at: cwd)
-                return self.success()
-            }, dataDirectory: data, reviewer: reviewer)
-            let expected = kind == "reject" ? "review_rejected" : (kind == "timeout" ? "timed_out" : (kind == "cancel" ? "cancelled" : "review_failed"))
+            let record = try Runner(agent: .testAgent).run(
+                at: checkout, configuration: config,
+                harness: FakeHarness { cwd in
+                    try self.write("value.txt", "candidate", at: cwd)
+                    return self.success()
+                }, dataDirectory: data, reviewer: reviewer)
+            let expected =
+                kind == "reject"
+                ? "review_rejected" : (kind == "timeout" ? "timed_out" : (kind == "cancel" ? "cancelled" : "review_failed"))
             XCTAssertEqual(record.outcome, expected, record.detail ?? "")
             XCTAssertNil(record.commit)
             XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent("value.txt"), encoding: .utf8), "before\n")
@@ -55,13 +64,16 @@ final class ReviewExecutionTests: RepositoryTestCase {
     func testVerificationFailureDoesNotInvokeReviewer() throws {
         var config = Configuration(agent: .testAgent)
         config.verification = ["false"]
-        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
-            try self.write("value.txt", "candidate", at: cwd)
-            return self.success()
-        }, dataDirectory: data, reviewer: FakeHarness { _ in
-            XCTFail("Reviewer must not bypass failed verification")
-            return self.success()
-        })
+        let record = try Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("value.txt", "candidate", at: cwd)
+                return self.success()
+            }, dataDirectory: data,
+            reviewer: FakeHarness { _ in
+                XCTFail("Reviewer must not bypass failed verification")
+                return self.success()
+            })
         XCTAssertEqual(record.outcome, "verification_failed")
         XCTAssertNil(record.review)
     }
@@ -75,14 +87,20 @@ final class ReviewExecutionTests: RepositoryTestCase {
         config.missionName = "release-notes"
         config.baseline = []
         config.verification = ["test -s output/release-notes.md"]
-        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
-            try self.write("output/release-notes.md", "Release notes", at: cwd)
-            return self.success()
-        }, dataDirectory: data, reviewer: FakeHarness { cwd in
-            XCTAssertEqual(try String(contentsOf: cwd.appendingPathComponent("input/source.txt"), encoding: .utf8), "Original source")
-            XCTAssertEqual(try String(contentsOf: cwd.appendingPathComponent("output/release-notes.md"), encoding: .utf8), "Release notes")
-            return CommandResult(status: 0, output: #"{"accepted":true,"reason":"Matches source"}"#, timedOut: false)
-        })
+        let record = try Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("output/release-notes.md", "Release notes", at: cwd)
+                return self.success()
+            }, dataDirectory: data,
+            reviewer: FakeHarness { cwd in
+                XCTAssertEqual(
+                    try String(contentsOf: cwd.appendingPathComponent("input/source.txt"), encoding: .utf8), "Original source")
+                XCTAssertEqual(
+                    try String(contentsOf: cwd.appendingPathComponent("output/release-notes.md"), encoding: .utf8),
+                    "Release notes")
+                return CommandResult(status: 0, output: #"{"accepted":true,"reason":"Matches source"}"#, timedOut: false)
+            })
         XCTAssertEqual(record.outcome, "committed", record.detail ?? "")
     }
 
@@ -91,13 +109,16 @@ final class ReviewExecutionTests: RepositoryTestCase {
         var config = Configuration(agent: .testAgent)
         config.mode = .local
         config.verification = []
-        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
-            try self.write("value.txt", "executor", at: cwd)
-            return self.success()
-        }, dataDirectory: data, reviewer: FakeHarness { cwd in
-            try self.write("value.txt", "reviewer", at: cwd)
-            return CommandResult(status: 0, output: #"{"accepted":true,"reason":"Good"}"#, timedOut: false)
-        })
+        let record = try Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("value.txt", "executor", at: cwd)
+                return self.success()
+            }, dataDirectory: data,
+            reviewer: FakeHarness { cwd in
+                try self.write("value.txt", "reviewer", at: cwd)
+                return CommandResult(status: 0, output: #"{"accepted":true,"reason":"Good"}"#, timedOut: false)
+            })
         XCTAssertEqual(record.outcome, "review_failed")
         XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent("value.txt"), encoding: .utf8), "executor")
     }

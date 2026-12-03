@@ -13,7 +13,8 @@ final class MissionExecutionTests: RepositoryTestCase {
         XCTAssertEqual(Set(Missions.all.map(\.name)).count, 5)
         XCTAssertThrowsError(try Missions.named("unknown"))
         var config = Configuration()
-        XCTAssertEqual(try config.mission(workspace: Workspace(at: checkout), agent: .testAgent), AgentDefinition.testAgent.mission)
+        XCTAssertEqual(
+            try config.mission(workspace: Workspace(at: checkout), agent: .testAgent), AgentDefinition.testAgent.mission)
         config.missionName = "translation"
         XCTAssertEqual(try config.mission(workspace: Workspace(at: checkout)), try Missions.named("translation").markdown)
         XCTAssertNotNil(try config.resolvedMission(workspace: Workspace(at: checkout)).completionCriteria)
@@ -63,17 +64,21 @@ final class MissionExecutionTests: RepositoryTestCase {
         var config = Configuration(agent: .testAgent)
         config.completionCriteria = "Value is present"
         config.verification = ["test -s value.txt"]
-        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { _ in
-            CommandResult(status: 0, output: "Review value\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
-        }, dataDirectory: data)
+        let record = try Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { _ in
+                CommandResult(status: 0, output: "Review value\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
+            }, dataDirectory: data)
         XCTAssertEqual(record.outcome, "completed", record.detail ?? "")
         XCTAssertEqual(record.checks.count, 1)
         XCTAssertNil(record.commit)
         try assertNoCommit()
         config.verification = ["false"]
-        let failed = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { _ in
-            CommandResult(status: 0, output: "Review value\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
-        }, dataDirectory: data)
+        let failed = try Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { _ in
+                CommandResult(status: 0, output: "Review value\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
+            }, dataDirectory: data)
         XCTAssertEqual(failed.outcome, "verification_failed")
     }
 
@@ -82,13 +87,16 @@ final class MissionExecutionTests: RepositoryTestCase {
         config.mode = .local
         config.completionCriteria = "Value is present"
         config.verification = []
-        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { _ in
-            try self.write("value.txt", "Concurrent user edit")
-            return CommandResult(status: 0, output: "Review value\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
-        }, dataDirectory: data)
+        let record = try Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { _ in
+                try self.write("value.txt", "Concurrent user edit")
+                return CommandResult(status: 0, output: "Review value\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
+            }, dataDirectory: data)
         XCTAssertEqual(record.outcome, "rejected")
         XCTAssertTrue(record.detail?.contains("completion was not accepted") == true)
-        XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent("value.txt"), encoding: .utf8), "Concurrent user edit")
+        XCTAssertEqual(
+            try String(contentsOf: checkout.appendingPathComponent("value.txt"), encoding: .utf8), "Concurrent user edit")
     }
 
     func testAcceptedCompletionAcrossGitDeliveryAndInputRejection() throws {
@@ -100,17 +108,22 @@ final class MissionExecutionTests: RepositoryTestCase {
             config.missionName = "release-notes"
             config.verification = ["test -s output/release-notes.md"]
             config.baseline = []
-            let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
-                try self.write("output/release-notes.md", mode.rawValue, at: cwd)
-                return CommandResult(status: 0, output: "Write release notes\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
-            }, dataDirectory: data)
+            let record = try Runner(agent: .testAgent).run(
+                at: checkout, configuration: config,
+                harness: FakeHarness { cwd in
+                    try self.write("output/release-notes.md", mode.rawValue, at: cwd)
+                    return CommandResult(
+                        status: 0, output: "Write release notes\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
+                }, dataDirectory: data)
             XCTAssertEqual(record.outcome, "completed", record.detail ?? "")
             XCTAssertFalse(record.paths.isEmpty)
             XCTAssertEqual(record.commit != nil, mode == .git)
-            let rejected = try Runner(agent: .testAgent).run(at: checkout, configuration: config, harness: FakeHarness { cwd in
-                try self.write("input/tampered.txt", "bad", at: cwd)
-                return CommandResult(status: 0, output: "Complete\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
-            }, dataDirectory: data)
+            let rejected = try Runner(agent: .testAgent).run(
+                at: checkout, configuration: config,
+                harness: FakeHarness { cwd in
+                    try self.write("input/tampered.txt", "bad", at: cwd)
+                    return CommandResult(status: 0, output: "Complete\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
+                }, dataDirectory: data)
             XCTAssertFalse(rejected.succeeded)
             XCTAssertNotEqual(rejected.outcome, "completed")
             // Accept local output into the fixture before switching delivery to Git;
@@ -130,8 +143,11 @@ final class MissionExecutionTests: RepositoryTestCase {
         config.saturationLimit = 2
         config.verification = []
         let first = NamedHarness(name: "failure") { _, _ in CommandResult(status: 1, output: "failed", timedOut: false) }
-        let second = NamedHarness(name: "continuous") { _, _ in CommandResult(status: 0, output: "Review\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false) }
-        let records = try Runner(agent: .testAgent).runSession(at: checkout, configuration: config, harnesses: [first, second], dataDirectory: data)
+        let second = NamedHarness(name: "continuous") { _, _ in
+            CommandResult(status: 0, output: "Review\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
+        }
+        let records = try Runner(agent: .testAgent).runSession(
+            at: checkout, configuration: config, harnesses: [first, second], dataDirectory: data)
         XCTAssertEqual(records.map(\.harness), ["failure", "continuous", "failure", "continuous", "failure"])
         XCTAssertFalse(records.contains { $0.outcome == "completed" })
         XCTAssertThrowsError(try Runner().runSession(at: checkout, configuration: config, harnesses: [], dataDirectory: data))

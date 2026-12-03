@@ -12,15 +12,17 @@ public struct AgentDefinition: Sendable {
     public let stateNamespace: String
     public let consecutiveNoCandidateLimit: Int
 
-    public init(name: String, executableName: String, mission: String? = nil,
-                commitIdentity: String? = nil,
-                stateNamespace: String? = nil, consecutiveNoCandidateLimit: Int = 2,
-                defaultMode: DeliveryMode = .local, defaultBranch: String? = nil,
-                defaultGitAction: GitAction = .commit, defaultLayout: WorkspaceLayout = .standard, completionCriteria: String? = nil) {
+    public init(
+        name: String, executableName: String, mission: String? = nil, commitIdentity: String? = nil,
+        stateNamespace: String? = nil, consecutiveNoCandidateLimit: Int = 2, defaultMode: DeliveryMode = .local,
+        defaultBranch: String? = nil, defaultGitAction: GitAction = .commit, defaultLayout: WorkspaceLayout = .standard,
+        completionCriteria: String? = nil
+    ) {
         precondition(!name.isEmpty)
         for component in [executableName, stateNamespace ?? executableName] {
-            precondition(!component.isEmpty && component != "." && component != ".." &&
-                         component.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") })
+            precondition(
+                !component.isEmpty && component != "." && component != ".."
+                    && component.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") })
         }
         precondition(consecutiveNoCandidateLimit > 0)
         self.defaultMode = defaultMode

@@ -21,12 +21,16 @@ public struct Workspace {
         isGit = probe.status == 0 && probe.output.trimmingCharacters(in: .whitespacesAndNewlines) == "true"
         if !isGit {
             var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory), isDirectory.boolValue else { throw AgentError.message("Workspace must be an existing directory") }
+            guard FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory), isDirectory.boolValue
+            else { throw AgentError.message("Workspace must be an existing directory") }
             root = directory.standardizedFileURL.resolvingSymlinksInPath()
             let identity = root.path.utf8.map { String(format: "%02x", $0) }.joined()
             let components = stride(from: 0, to: identity.count, by: 100).map { String(identity.dropFirst($0).prefix(100)) }
-            commonDirectory = components.reduce(FileManager.default.temporaryDirectory.appendingPathComponent("swift-agent-workspace-locks")) { $0.appendingPathComponent($1) }
-            try FileManager.default.createDirectory(at: commonDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            commonDirectory = components.reduce(
+                FileManager.default.temporaryDirectory.appendingPathComponent("swift-agent-workspace-locks")
+            ) { $0.appendingPathComponent($1) }
+            try FileManager.default.createDirectory(
+                at: commonDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             return
         }
         root = URL(fileURLWithPath: try resolve(["rev-parse", "--show-toplevel"])).standardizedFileURL.resolvingSymlinksInPath()
@@ -35,10 +39,14 @@ public struct Workspace {
         _ = try git(["rev-parse", "--verify", "HEAD^{commit}"])
     }
 
-    @discardableResult
-    public func git(_ args: [String], at cwd: URL? = nil, environment: [String: String] = [:]) throws -> String {
-        let result = try commands.run("/usr/bin/env", ["git", "-c", "core.hooksPath=/dev/null"] + args,
-                                      cwd: cwd ?? root, environment: environment.merging(["GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"]) { _, required in required }, cancellable: false)
+    @discardableResult public func git(
+        _ args: [String], at cwd: URL? = nil, environment: [String: String] = [:]
+    ) throws -> String {
+        let result = try commands.run(
+            "/usr/bin/env", ["git", "-c", "core.hooksPath=/dev/null"] + args, cwd: cwd ?? root,
+            environment: environment.merging(["GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"]) { _, required in
+                required
+            }, cancellable: false)
         guard result.status == 0 else { throw AgentError.message("git \(args.first ?? ""): \(result.output)") }
         guard !result.outputTruncated, result.outputIsUTF8 else {
             throw AgentError.message("Git output exceeds the 1 MiB limit or is not valid UTF-8")
@@ -48,11 +56,14 @@ public struct Workspace {
 
     func ref(_ name: String) -> String? { try? git(["rev-parse", "--verify", name + "^{commit}"]) }
     func isAncestor(_ ancestor: String, _ descendant: String) -> Bool {
-        (try? commands.run("/usr/bin/env", ["git", "merge-base", "--is-ancestor", ancestor, descendant],
-                           cwd: root, environment: ["GIT_NO_REPLACE_OBJECTS": "1"]).status) == 0
+        (try? commands.run(
+            "/usr/bin/env", ["git", "merge-base", "--is-ancestor", ancestor, descendant], cwd: root,
+            environment: ["GIT_NO_REPLACE_OBJECTS": "1"]
+        ).status) == 0
     }
     func worktreeFields() throws -> [Substring] {
-        isGit ? try git(["worktree", "list", "--porcelain", "-z"]).split(separator: "\0") : [Substring("worktree " + root.path)]
+        isGit
+            ? try git(["worktree", "list", "--porcelain", "-z"]).split(separator: "\0") : [Substring("worktree " + root.path)]
     }
     func checkout(for ref: String) throws -> URL? {
         var directory: URL?

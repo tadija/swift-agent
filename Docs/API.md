@@ -35,14 +35,14 @@ import Foundation
 import SwiftAgentKit
 
 let directory = URL(fileURLWithPath: "/path/to/repository")
-let agent = AgentDefinition(name: "Documentation Agent", executableName: "doc-agent",
-                            mission: "Improve one missing or incorrect usage example.")
+let agent = AgentDefinition(
+    name: "Documentation Agent", executableName: "doc-agent", mission: "Improve one missing or incorrect usage example.")
 var configuration = try Configuration.load(workspace: Workspace(at: directory), agent: agent)
 configuration.maxIterations = 3
 let harness = try Harnesses.select(configuration: configuration, directory: directory)
 let records = try Runner(agent: agent).runSession(
-    at: directory, configuration: configuration, harness: harness,
-    onProgress: { print($0) }, onIteration: { print($0.outcome) })
+    at: directory, configuration: configuration, harness: harness, onProgress: { print($0) }, onIteration: { print($0.outcome) }
+)
 ```
 
 Use `Configuration(agent: agent)` for defaults without loading files. Create or
@@ -147,11 +147,12 @@ example command lines, and documentation link. Commands, options, and defaults
 continue to come from the shared CLI. Existing callers retain the generic help.
 
 ```swift
-exit(AgentCLI.run(agent: agent, version: product.displayVersion,
-    help: CLIHelp(
-        summary: "small, verified codebase improvements.",
-        examples: ["my-agent run", "my-agent run --count 5"],
-        documentationURL: "https://github.com/your-organization/my-agent#usage")))
+exit(
+    AgentCLI.run(
+        agent: agent, version: product.displayVersion,
+        help: CLIHelp(
+            summary: "small, verified codebase improvements.", examples: ["my-agent run", "my-agent run --count 5"],
+            documentationURL: "https://github.com/your-organization/my-agent#usage")))
 ```
 
 Examples are complete command lines, printed verbatim. Omit `examples` to use the
@@ -173,8 +174,7 @@ configuration.layout = .tasks
 configuration.maxIterations = 10
 configuration.reviewerHarness = "claude"
 let records = try Runner().runSession(
-    at: directory, configuration: configuration,
-    onEvent: { event in print(event.type, event.sessionID) })
+    at: directory, configuration: configuration, onEvent: { event in print(event.type, event.sessionID) })
 ```
 
 `Missions.discover(workspace:agent:)` and the workspace-aware `Missions.named`

@@ -29,13 +29,13 @@ final class PromptTests: RepositoryTestCase {
             let runner = Runner(agent: .testAgent)
             let preview = try runner.prompt(at: checkout, configuration: configuration, dataDirectory: data)
             var deliveryOutcome: String?
-            let record = try runner.run(at: checkout, configuration: configuration,
+            let record = try runner.run(
+                at: checkout, configuration: configuration,
                 harness: FakeHarnessPromptAdapter { prompt, _ in
                     XCTAssertEqual(prompt, preview)
                     return self.success()
-                }, dataDirectory: data, onEvent: { event in
-                    if event.type == "delivery_finished" { deliveryOutcome = event.outcome }
-                })
+                }, dataDirectory: data,
+                onEvent: { event in if event.type == "delivery_finished" { deliveryOutcome = event.outcome } })
             XCTAssertEqual(record.outcome, "no_candidate", record.detail ?? "")
             XCTAssertEqual(deliveryOutcome, record.outcome)
         }
@@ -57,8 +57,9 @@ final class PromptTests: RepositoryTestCase {
                 XCTFail("Invalid prompt must never reach harness")
                 return self.success()
             }
-            XCTAssertThrowsError(try Runner(agent: .testAgent).runSession(at: checkout, configuration: config,
-                                                        harness: harness, dataDirectory: data))
+            XCTAssertThrowsError(
+                try Runner(agent: .testAgent).runSession(
+                    at: checkout, configuration: config, harness: harness, dataDirectory: data))
             XCTAssertFalse(FileManager.default.fileExists(atPath: data.path))
         }
     }
@@ -68,7 +69,8 @@ final class PromptTests: RepositoryTestCase {
         var config = Configuration(agent: .testAgent)
         config.prompt = "mission.md"
         config.verification = []
-        let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config,
+        let record = try Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
             harness: FakeHarnessPromptAdapter { prompt, directory in
                 XCTAssertTrue(prompt.contains(Planner.executionContract))
                 try self.write("swift-agent.json", "{}", at: directory)
@@ -86,18 +88,22 @@ final class PromptTests: RepositoryTestCase {
         configuration.verification = ["test -s value.txt"]
         let initial = try runner.prompt(at: checkout, configuration: configuration, dataDirectory: data)
         XCTAssertTrue(initial.contains(configuration.instructions))
-        let first = try runner.run(at: checkout, configuration: configuration, harness: FakeHarnessPromptAdapter { prompt, directory in
-            XCTAssertEqual(prompt, initial)
-            try self.write("value.txt", "after\n", at: directory)
-            return CommandResult(status: 0, output: "Correct preview fixture", timedOut: false)
-        }, dataDirectory: data)
+        let first = try runner.run(
+            at: checkout, configuration: configuration,
+            harness: FakeHarnessPromptAdapter { prompt, directory in
+                XCTAssertEqual(prompt, initial)
+                try self.write("value.txt", "after\n", at: directory)
+                return CommandResult(status: 0, output: "Correct preview fixture", timedOut: false)
+            }, dataDirectory: data)
         XCTAssertEqual(first.outcome, "committed")
         let next = try runner.prompt(at: checkout, configuration: configuration, dataDirectory: data)
         XCTAssertTrue(next.contains("Outcome: committed. Task: Correct preview fixture"))
-        let second = try runner.run(at: checkout, configuration: configuration, harness: FakeHarnessPromptAdapter { prompt, _ in
-            XCTAssertEqual(prompt, next)
-            return CommandResult(status: 0, output: "No candidate", timedOut: false)
-        }, dataDirectory: data)
+        let second = try runner.run(
+            at: checkout, configuration: configuration,
+            harness: FakeHarnessPromptAdapter { prompt, _ in
+                XCTAssertEqual(prompt, next)
+                return CommandResult(status: 0, output: "No candidate", timedOut: false)
+            }, dataDirectory: data)
         XCTAssertEqual(second.outcome, "no_candidate")
         configuration.gitBranch = "swift-agent/unrelated"
         let unrelated = try runner.prompt(at: checkout, configuration: configuration, dataDirectory: data)
@@ -109,7 +115,5 @@ private struct FakeHarnessPromptAdapter: HarnessAdapter {
     let name = "prompt-fixture"
     var action: (String, URL) throws -> CommandResult
     func detect(in directory: URL) throws {}
-    func run(prompt: String, cwd: URL, timeout: TimeInterval) throws -> CommandResult {
-        try action(prompt, cwd)
-    }
+    func run(prompt: String, cwd: URL, timeout: TimeInterval) throws -> CommandResult { try action(prompt, cwd) }
 }

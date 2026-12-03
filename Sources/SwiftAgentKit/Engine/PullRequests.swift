@@ -3,8 +3,9 @@ import Foundation
 /// The GitHub CLI supplies host selection and authentication independently of Git authorship.
 struct PullRequests {
     var command: ([String], URL, TimeInterval) throws -> CommandResult = { arguments, directory, timeout in
-        try CommandRunner().run("/usr/bin/env", ["gh"] + arguments, cwd: directory, timeout: timeout,
-                                environment: ["GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"])
+        try CommandRunner().run(
+            "/usr/bin/env", ["gh"] + arguments, cwd: directory, timeout: timeout,
+            environment: ["GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"])
     }
 
     private func run(_ arguments: [String], repository: Workspace, timeout: TimeInterval) throws -> String {
@@ -22,18 +23,22 @@ struct PullRequests {
         _ = try run(["auth", "status"], repository: repository, timeout: timeout)
     }
 
-    func publish(repository: Workspace, branch: String, base: String, title: String, bodyFile: URL,
-                 timeout: TimeInterval) throws -> String {
+    func publish(
+        repository: Workspace, branch: String, base: String, title: String, bodyFile: URL, timeout: TimeInterval
+    ) throws -> String {
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
-        let output = try run(["pr", "list", "--state", "open", "--head", branch, "--base", base,
-                              "--json", "url", "--limit", "1"], repository: repository, timeout: timeout)
+        let output = try run(
+            ["pr", "list", "--state", "open", "--head", branch, "--base", base, "--json", "url", "--limit", "1"],
+            repository: repository, timeout: timeout)
         struct Existing: Decodable { let url: String }
         let existing = try JSONDecoder().decode([Existing].self, from: Data(output.utf8))
         let url: String
-        if let existing = existing.first { url = existing.url }
-        else {
-            url = try run(["pr", "create", "--head", branch, "--base", base, "--title", title,
-                           "--body-file", bodyFile.path], repository: repository, timeout: deadline - ProcessInfo.processInfo.systemUptime)
+        if let existing = existing.first {
+            url = existing.url
+        } else {
+            url = try run(
+                ["pr", "create", "--head", branch, "--base", base, "--title", title, "--body-file", bodyFile.path],
+                repository: repository, timeout: deadline - ProcessInfo.processInfo.systemUptime)
         }
         guard let parsed = URL(string: url), parsed.scheme == "https", parsed.host != nil else {
             throw AgentError.message("GitHub CLI did not return a pull request URL: \(url)")

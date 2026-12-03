@@ -21,8 +21,10 @@ public struct ExecutionEvent: Codable, Sendable {
     public let checkCount: Int?
     public let failedCheckCount: Int?
 
-    public init(type: String, sessionID: String, workspace: String, record: Record? = nil,
-                outcome: String? = nil, taskPath: String? = nil) {
+    public init(
+        type: String, sessionID: String, workspace: String, record: Record? = nil, outcome: String? = nil,
+        taskPath: String? = nil
+    ) {
         schemaVersion = 1
         self.type = type
         timestamp = Date()

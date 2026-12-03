@@ -6,7 +6,9 @@ final class MissionDiscoveryTests: RepositoryTestCase {
         let workspace = try Workspace(at: checkout)
         let user = temporary.appendingPathComponent("missions")
         let local = checkout.appendingPathComponent("missions")
-        for directory in [user, local] { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
+        for directory in [user, local] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
         try Data("User translation".utf8).write(to: user.appendingPathComponent("translation.md"))
         try Data("Local translation".utf8).write(to: local.appendingPathComponent("translation.md"))
         try Data("Personal mission".utf8).write(to: user.appendingPathComponent("personal.md"))
@@ -24,8 +26,9 @@ final class MissionDiscoveryTests: RepositoryTestCase {
         let resolved = try config.resolvedMission(workspace: workspace)
         XCTAssertEqual(resolved.markdown, "Local translation")
         XCTAssertEqual(resolved.origin, "workspace")
-        XCTAssertEqual(resolved.sourcePath.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path },
-                       local.appendingPathComponent("translation.md").resolvingSymlinksInPath().path)
+        XCTAssertEqual(
+            resolved.sourcePath.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path },
+            local.appendingPathComponent("translation.md").resolvingSymlinksInPath().path)
         XCTAssertNil(resolved.completionCriteria)
         XCTAssertEqual(config.missionName, "translation")
         let product = AgentDefinition(name: "Other Agent", executableName: "other-agent")
@@ -37,8 +40,9 @@ final class MissionDiscoveryTests: RepositoryTestCase {
 
     func testResolutionKeepsRuntimeCriteriaAndEmbeddedDefaultsSeparate() throws {
         let workspace = try Workspace(at: checkout)
-        let agent = AgentDefinition(name: "Finite Agent", executableName: "finite-agent", mission: "Finish the assignment",
-                                    completionCriteria: "All work is reviewed")
+        let agent = AgentDefinition(
+            name: "Finite Agent", executableName: "finite-agent", mission: "Finish the assignment",
+            completionCriteria: "All work is reviewed")
         var config = Configuration(agent: agent)
         let embedded = try config.resolvedMission(workspace: workspace, agent: agent)
         XCTAssertEqual(embedded.origin, "embedded")

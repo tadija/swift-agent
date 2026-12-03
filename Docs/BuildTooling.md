@@ -20,25 +20,13 @@ Requires Swift 6.4+, macOS 13+ or Linux:
 import PackageDescription
 
 let package = Package(
-    name: "DocumentationAgent",
-    platforms: [.macOS(.v13)],
-    products: [.executable(name: "doc-agent", targets: ["doc-agent"])],
-    dependencies: [
-        .package(url: "https://github.com/tadija/swift-agent.git", .upToNextMinor(from: "0.2.5"))
-    ],
+    name: "DocumentationAgent", platforms: [.macOS(.v13)], products: [.executable(name: "doc-agent", targets: ["doc-agent"])],
+    dependencies: [.package(url: "https://github.com/tadija/swift-agent.git", .upToNextMinor(from: "0.2.5"))],
     targets: [
         .executableTarget(
-            name: "doc-agent",
-            dependencies: [
-                .product(name: "SwiftAgentKit", package: "swift-agent")
-            ],
-            exclude: ["prompt.md", "agent.json"],
-            plugins: [
-                .plugin(name: "AgentProductPlugin", package: "swift-agent")
-            ]
-        )
-    ]
-)
+            name: "doc-agent", dependencies: [.product(name: "SwiftAgentKit", package: "swift-agent")],
+            exclude: ["prompt.md", "agent.json"], plugins: [.plugin(name: "AgentProductPlugin", package: "swift-agent")])
+    ])
 ```
 
 `exclude` suppresses SwiftPM's unhandled-file warnings; the plugin reads the named
@@ -74,26 +62,20 @@ Check examples against the implementation and preserve public behavior.
 
 ```swift
 import SwiftAgentKit
+
 #if os(Linux)
-import Glibc
+    import Glibc
 #else
-import Darwin
+    import Darwin
 #endif
 
 let product = EmbeddedProduct.metadata
 let agent = AgentDefinition(
-    name: product.name,
-    executableName: product.executableName,
-    mission: EmbeddedMission.prompt,
-    commitIdentity: product.gitIdentity,
-    defaultMode: product.mode.flatMap(DeliveryMode.init(rawValue:)) ?? .local,
-    defaultBranch: product.gitBranch,
-    defaultGitAction: product.gitAction.flatMap(GitAction.init(rawValue:)) ?? .commit,
-    defaultLayout: product.layout.flatMap(WorkspaceLayout.init(rawValue:)) ?? .standard
-)
-let update = try product.update.map {
-    try SourceUpdateConfiguration(repository: $0.repository, reference: $0.reference)
-}
+    name: product.name, executableName: product.executableName, mission: EmbeddedMission.prompt,
+    commitIdentity: product.gitIdentity, defaultMode: product.mode.flatMap(DeliveryMode.init(rawValue:)) ?? .local,
+    defaultBranch: product.gitBranch, defaultGitAction: product.gitAction.flatMap(GitAction.init(rawValue:)) ?? .commit,
+    defaultLayout: product.layout.flatMap(WorkspaceLayout.init(rawValue:)) ?? .standard)
+let update = try product.update.map { try SourceUpdateConfiguration(repository: $0.repository, reference: $0.reference) }
 exit(AgentCLI.run(agent: agent, version: product.displayVersion, sourceUpdate: update))
 ```
 
@@ -143,9 +125,8 @@ deterministic unless its automatic-build mode is explicitly requested.
 A product without an embedded mission uses the same plugin:
 
 ```swift
-.executableTarget(name: "MetadataOnly", exclude: ["agent.json"], plugins: [
-    .plugin(name: "AgentProductPlugin", package: "swift-agent")
-])
+.executableTarget(
+    name: "MetadataOnly", exclude: ["agent.json"], plugins: [.plugin(name: "AgentProductPlugin", package: "swift-agent")])
 ```
 
 Omit `prompt.md` and construct `AgentDefinition` without its `mission` argument.

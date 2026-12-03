@@ -1,8 +1,8 @@
 import Foundation
 #if os(Linux)
-import Glibc
+    import Glibc
 #else
-import Darwin
+    import Darwin
 #endif
 
 struct OllamaTools {
@@ -14,20 +14,45 @@ struct OllamaTools {
 
     var schemas: [[String: Any]] {
         func tool(_ name: String, _ description: String, _ properties: [String: Any], _ required: [String]) -> [String: Any] {
-            ["type": "function", "function": ["name": name, "description": description,
-                "parameters": ["type": "object", "properties": properties, "required": required, "additionalProperties": false]]]
+            [
+                "type": "function",
+                "function": [
+                    "name": name, "description": description,
+                    "parameters": [
+                        "type": "object", "properties": properties, "required": required, "additionalProperties": false,
+                    ],
+                ],
+            ]
         }
         let path: [String: String] = ["type": "string", "description": "Path relative to the workspace root"]
         let text: [String: String] = ["type": "string"]
         let result = [
-            tool("list_files", "List workspace files, optionally below a directory. Output is capped; use a narrower directory when truncated.", ["path": path], []),
-            tool("read_file", "Read UTF-8 file lines (at most 1 MiB per file). Defaults to the first 200 lines; use start_line and line_count to page.",
-                 ["path": path, "start_line": ["type": "integer"], "line_count": ["type": "integer"]], ["path"]),
-            tool("search", "Search files for a literal, case-sensitive string, optionally below a directory. Returns up to 100 matching lines.", ["query": text, "path": path], ["query"]),
-            tool("write_file", "Create or replace a UTF-8 file. Read existing files first; preserve unrelated content. No symlinks or protected paths.", ["path": path, "content": text], ["path", "content"]),
-            tool("replace_text", "Replace exactly one occurrence of old_text in a UTF-8 file. Fails if missing or ambiguous.", ["path": path, "old_text": text, "new_text": text], ["path", "old_text", "new_text"])
+            tool(
+                "list_files",
+                "List workspace files, optionally below a directory. Output is capped; use a narrower directory when truncated.",
+                ["path": path], []),
+            tool(
+                "read_file",
+                "Read UTF-8 file lines (at most 1 MiB per file). Defaults to the first 200 lines; use start_line and line_count to page.",
+                ["path": path, "start_line": ["type": "integer"], "line_count": ["type": "integer"]], ["path"]),
+            tool(
+                "search",
+                "Search files for a literal, case-sensitive string, optionally below a directory. Returns up to 100 matching lines.",
+                ["query": text, "path": path], ["query"]),
+            tool(
+                "write_file",
+                "Create or replace a UTF-8 file. Read existing files first; preserve unrelated content. No symlinks or protected paths.",
+                ["path": path, "content": text], ["path", "content"]),
+            tool(
+                "replace_text", "Replace exactly one occurrence of old_text in a UTF-8 file. Fails if missing or ambiguous.",
+                ["path": path, "old_text": text, "new_text": text], ["path", "old_text", "new_text"]),
         ]
-        return result + [tool("run_command", "Execute a shell command in the worktree for Git inspection, builds, and tests. No filesystem sandbox; engine constraints still apply.", ["command": text], ["command"])]
+        return result + [
+            tool(
+                "run_command",
+                "Execute a shell command in the worktree for Git inspection, builds, and tests. No filesystem sandbox; engine constraints still apply.",
+                ["command": text], ["command"])
+        ]
     }
 
     func checkBudget() throws {
@@ -47,14 +72,17 @@ struct OllamaTools {
             return value
         }
         switch name {
-        case "list_files":
-            return Self.bounded(try files(below: arguments["path"] as? String ?? ".").joined(separator: "\n"))
+        case "list_files": return Self.bounded(try files(below: arguments["path"] as? String ?? ".").joined(separator: "\n"))
         case "read_file":
             let lines = try read(path: string("path")).components(separatedBy: "\n")
             let start = arguments["start_line"] as? Int ?? 1
             let count = arguments["line_count"] as? Int ?? 200
-            guard start > 0, count > 0, count <= 1000 else { throw AgentError.message("Invalid line range (maximum 1000 lines)") }
-            return Self.bounded(lines.dropFirst(start - 1).prefix(count).enumerated().map { "\(start + $0.offset): \($0.element)" }.joined(separator: "\n"))
+            guard start > 0, count > 0, count <= 1000 else {
+                throw AgentError.message("Invalid line range (maximum 1000 lines)")
+            }
+            return Self.bounded(
+                lines.dropFirst(start - 1).prefix(count).enumerated().map { "\(start + $0.offset): \($0.element)" }.joined(
+                    separator: "\n"))
         case "search":
             let query = try string("query")
             guard !query.isEmpty else { throw AgentError.message("Search query must not be empty") }
@@ -82,12 +110,12 @@ struct OllamaTools {
             try write(path: path, content: content.replacingOccurrences(of: old, with: new))
             return "Text replaced"
         case "run_command":
-            let result = try commands.run("/bin/sh", ["-c", try string("command")], cwd: root,
-                                          timeout: max(0.001, deadline - ProcessInfo.processInfo.systemUptime))
+            let result = try commands.run(
+                "/bin/sh", ["-c", try string("command")], cwd: root,
+                timeout: max(0.001, deadline - ProcessInfo.processInfo.systemUptime))
             try checkBudget()
             return "Exit status: \(result.status)\n" + Self.bounded(result.output)
-        default:
-            throw AgentError.message("Unknown tool: \(name)")
+        default: throw AgentError.message("Unknown tool: \(name)")
         }
     }
 
@@ -101,20 +129,29 @@ struct OllamaTools {
         var url = base
         for part in parts where !part.isEmpty && part != "." {
             let lower = part.lowercased()
-            guard layout == .io || (![".git", "secrets", "credentials"].contains(lower) && lower != ".env" && !lower.hasPrefix(".env.") && !lower.hasSuffix(".pem") && !lower.hasSuffix(".key")) else { throw AgentError.message("Restricted path: \(path)") }
+            guard
+                layout == .io
+                    || (![".git", "secrets", "credentials"].contains(lower) && lower != ".env" && !lower.hasPrefix(".env.")
+                        && !lower.hasSuffix(".pem") && !lower.hasSuffix(".key"))
+            else { throw AgentError.message("Restricted path: \(path)") }
             url.appendPathComponent(part)
             if let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-               attributes[.type] as? FileAttributeType == .typeSymbolicLink {
+                attributes[.type] as? FileAttributeType == .typeSymbolicLink
+            {
                 throw AgentError.message("Symlinks are not supported: \(path)")
             }
         }
-        guard url.path == base.path || url.path.hasPrefix(base.path + "/") else { throw AgentError.message("Path escapes worktree") }
+        guard url.path == base.path || url.path.hasPrefix(base.path + "/") else {
+            throw AgentError.message("Path escapes worktree")
+        }
         if writing {
             guard url != base else { throw AgentError.message("Cannot write the worktree root") }
             let relative = String(url.path.dropFirst(base.path.count + 1))
             if layout == .io {
                 guard relative.hasPrefix("output/") else { throw AgentError.message("IO edits must be inside output/") }
-            } else { try ChangePolicy.validate(path: relative, protectedPaths: protectedPaths) }
+            } else {
+                try ChangePolicy.validate(path: relative, protectedPaths: protectedPaths)
+            }
         }
         return url
     }
@@ -123,15 +160,24 @@ struct OllamaTools {
         let directory = try resolve(path)
         let base = root.standardizedFileURL.resolvingSymlinksInPath()
         let fm = FileManager.default
-        guard let entries = fm.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return [] }
+        guard let entries = fm.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        else { return [] }
         var paths: [String] = []
         for case let url as URL in entries {
             try checkBudget()
-            if layout != .io && [".git", ".build", "node_modules", "dist", "build"].contains(url.lastPathComponent) { entries.skipDescendants(); continue }
+            if layout != .io && [".git", ".build", "node_modules", "dist", "build"].contains(url.lastPathComponent) {
+                entries.skipDescendants();
+                continue
+            }
             let relative = String(url.standardizedFileURL.resolvingSymlinksInPath().path.dropFirst(base.path.count + 1))
-            guard (try? resolve(relative)) != nil else { entries.skipDescendants(); continue }
+            guard (try? resolve(relative)) != nil else {
+                entries.skipDescendants();
+                continue
+            }
             if try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true { paths.append(relative) }
-            guard paths.count <= 10000 else { throw AgentError.message("File listing exceeds 10000 entries; select a subdirectory") }
+            guard paths.count <= 10000 else {
+                throw AgentError.message("File listing exceeds 10000 entries; select a subdirectory")
+            }
         }
         return paths.sorted()
     }
@@ -140,9 +186,8 @@ struct OllamaTools {
         let url = try resolve(path)
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         guard attributes[.type] as? FileAttributeType == .typeRegular,
-              (attributes[.size] as? NSNumber)?.intValue ?? Int.max <= 1_048_576 else {
-            throw AgentError.message("Expected a regular UTF-8 file of at most 1 MiB")
-        }
+            (attributes[.size] as? NSNumber)?.intValue ?? Int.max <= 1_048_576
+        else { throw AgentError.message("Expected a regular UTF-8 file of at most 1 MiB") }
         return try String(contentsOf: url, encoding: .utf8)
     }
 

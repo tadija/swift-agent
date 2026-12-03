@@ -171,3 +171,13 @@ the release report rather than keeping historical results in this guide.
 Local fixtures exercise Git pushes and PR behavior without external publication.
 Linux, alternate architectures, and live harness services require their own checks;
 a passing local fixture does not verify them.
+
+## Swift formatting
+
+The repository uses `swift format` with four-space indentation and a 128-column
+limit configured in `.swift-format`. Format and check Swift files with:
+
+```sh
+swift format format --in-place --recursive Package.swift Sources Tests Plugins
+swift format lint --strict --recursive Package.swift Sources Tests Plugins
+```

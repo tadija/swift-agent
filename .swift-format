@@ -1,0 +1,12 @@
+{
+  "indentation": {
+    "spaces": 4
+  },
+  "lineLength": 128,
+  "rules": {
+    "OnlyOneTrailingClosureArgument": false,
+    "ReplaceForEachWithForLoop": false
+  },
+  "prioritizeKeepingFunctionOutputTogether": true,
+  "respectsExistingLineBreaks": false
+}

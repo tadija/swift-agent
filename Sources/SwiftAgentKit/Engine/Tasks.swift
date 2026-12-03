@@ -18,23 +18,29 @@ struct TaskQueue {
                 try WorkspaceFiles.validatePath(directory, within: root)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             }
-        } catch { lock.release(); throw error }
+        } catch {
+            lock.release();
+            throw error
+        }
     }
 
     func files(in directory: URL) throws -> [URL] {
-        try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-            .filter { $0.pathExtension == "md" }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
-            .map { url in
-                let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-                guard values.isRegularFile == true, values.isSymbolicLink != true else { throw AgentError.message("Tasks must be regular Markdown files: " + url.path) }
-                return url
+        try FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]
+        ).filter { $0.pathExtension == "md" }.sorted { $0.lastPathComponent < $1.lastPathComponent }.map { url in
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isRegularFile == true, values.isSymbolicLink != true else {
+                throw AgentError.message("Tasks must be regular Markdown files: " + url.path)
             }
+            return url
+        }
     }
 
     func next() throws -> (url: URL, text: String, resumed: Bool)? {
         let active = try files(in: root.appendingPathComponent("wip"))
-        guard active.count <= 1 else { throw AgentError.message("Multiple active tasks; leave only one Markdown file in tasks/wip") }
+        guard active.count <= 1 else {
+            throw AgentError.message("Multiple active tasks; leave only one Markdown file in tasks/wip")
+        }
         if let url = active.first { return (url, try Missions.read(url), true) }
         guard let queued = try files(in: root).first else { return nil }
         let text = try Missions.read(queued)

@@ -6,9 +6,10 @@ public struct CLIHelp: Sendable {
     public let documentationURL: String
 
     /// Examples are complete command lines. Nil uses the generic mission examples.
-    public init(summary: String = "iterative workspace automation.", examples: [String]? = nil,
-                documentationURL: String = "https://github.com/tadija/swift-agent/tree/main/Docs",
-                overview: String? = nil) {
+    public init(
+        summary: String = "iterative workspace automation.", examples: [String]? = nil,
+        documentationURL: String = "https://github.com/tadija/swift-agent/tree/main/Docs", overview: String? = nil
+    ) {
         self.overview = overview
         self.summary = summary
         self.examples = examples

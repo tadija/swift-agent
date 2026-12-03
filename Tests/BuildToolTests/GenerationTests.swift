@@ -11,12 +11,8 @@ final class GenerationTests: XCTestCase {
         XCTAssertTrue(product.source.contains("let mode: String?"))
         XCTAssertTrue(product.source.contains("gitBranch: " + ProductMetadataGenerator.swiftString("example-agent")))
         XCTAssertNil(try metadata().mode)
-        for mode in ["branch", "", "unknown"] {
-            XCTAssertThrowsError(try metadata(["mode": mode]))
-        }
-        for branch in ["", "-main", "has space", "line\nbreak"] {
-            XCTAssertThrowsError(try metadata(["gitBranch": branch]))
-        }
+        for mode in ["branch", "", "unknown"] { XCTAssertThrowsError(try metadata(["mode": mode])) }
+        for branch in ["", "-main", "has space", "line\nbreak"] { XCTAssertThrowsError(try metadata(["gitBranch": branch])) }
     }
 
     func testIndependentLayoutAndGitActionMetadata() throws {
@@ -30,9 +26,7 @@ final class GenerationTests: XCTestCase {
                 }
             }
         }
-        for mode in ["commit", "push", "pr"] {
-            XCTAssertThrowsError(try metadata(["mode": mode]))
-        }
+        for mode in ["commit", "push", "pr"] { XCTAssertThrowsError(try metadata(["mode": mode])) }
         XCTAssertThrowsError(try metadata(["push": true]))
         XCTAssertThrowsError(try metadata(["branch": "main"]))
         XCTAssertThrowsError(try metadata(["commitIdentity": "git"]))
@@ -60,22 +54,20 @@ final class GenerationTests: XCTestCase {
         XCTAssertTrue(try metadata(["build": NSNull()]).source(automaticBuild: true).contains("build: EmbeddedBuild.stamp"))
         let explicit = try metadata(["build": "release-check"])
         XCTAssertFalse(explicit.source(automaticBuild: true).contains("EmbeddedBuild.stamp"))
-        XCTAssertTrue(explicit.source(automaticBuild: true).contains("build: " + ProductMetadataGenerator.swiftString("release-check")))
+        XCTAssertTrue(
+            explicit.source(automaticBuild: true).contains("build: " + ProductMetadataGenerator.swiftString("release-check")))
         XCTAssertTrue(try metadata().source.contains("build: nil"))
     }
 
     func testMetadataRejectsInvalidValuesTypesMissingFieldsAndRuntimeSettings() throws {
         for fields: [String: Any] in [
-            ["name": " \n"], ["name": "Name\nOther"], ["name": 1], ["version": NSNull()],
-            ["executableName": ""], ["executableName": "../agent"], ["executableName": "agent tool"],
-            ["executableName": "é"], ["gitIdentity": []],
-            ["build": ""], ["build": "\n"], ["build": 42], ["harness": "codex"], ["prompt": "prompt.md"], ["maxIterations": 2]
-        ] {
-            XCTAssertThrowsError(try metadata(fields), "\(fields)")
-        }
-        for version in ["", "0.2", "v0.2.0", "01.2.0", "1.02.0", "1.2.03", "1.0.0-01", "1.0.0-", "1.0.0+", "1.0.0\n", "1.0.0 extra"] {
-            XCTAssertThrowsError(try metadata(["version": version]), version)
-        }
+            ["name": " \n"], ["name": "Name\nOther"], ["name": 1], ["version": NSNull()], ["executableName": ""],
+            ["executableName": "../agent"], ["executableName": "agent tool"], ["executableName": "é"], ["gitIdentity": []],
+            ["build": ""], ["build": "\n"], ["build": 42], ["harness": "codex"], ["prompt": "prompt.md"], ["maxIterations": 2],
+        ] { XCTAssertThrowsError(try metadata(fields), "\(fields)") }
+        for version in [
+            "", "0.2", "v0.2.0", "01.2.0", "1.02.0", "1.2.03", "1.0.0-01", "1.0.0-", "1.0.0+", "1.0.0\n", "1.0.0 extra",
+        ] { XCTAssertThrowsError(try metadata(["version": version]), version) }
         for data in [Data("[]".utf8), Data("null".utf8), Data("{}".utf8), Data("{invalid}".utf8)] {
             XCTAssertThrowsError(try ProductMetadata.parse(data))
         }
@@ -96,11 +88,10 @@ final class GenerationTests: XCTestCase {
             XCTAssertTrue(product.source.contains("let gitIdentity: String?"))
             XCTAssertTrue(product.source.contains("gitIdentity: " + ProductMetadataGenerator.swiftString(identity)))
         }
-        for identity: Any in ["", " ", "Scout", "git ", "<scout@localhost>", "Scout <>",
-                              "Scout <bad email>", "Scout <nested<email>>", "Scout\n <scout@localhost>",
-                              "Scout <scout@localhost>\u{0000}", 42, false, []] {
-            XCTAssertThrowsError(try metadata(["gitIdentity": identity]), "\(identity)")
-        }
+        for identity: Any in [
+            "", " ", "Scout", "git ", "<scout@localhost>", "Scout <>", "Scout <bad email>", "Scout <nested<email>>",
+            "Scout\n <scout@localhost>", "Scout <scout@localhost>\u{0000}", 42, false, [],
+        ] { XCTAssertThrowsError(try metadata(["gitIdentity": identity]), "\(identity)") }
     }
 
     func testOptionalSourceMetadata() throws {
@@ -111,20 +102,22 @@ final class GenerationTests: XCTestCase {
         XCTAssertTrue(product.source.contains("let update: Update?"))
         XCTAssertFalse(product.source.contains("import SwiftAgent"))
         XCTAssertTrue(product.source.contains(ProductMetadataGenerator.swiftString("main")))
-        XCTAssertEqual(try metadata(["update": ["repository": "file:///tmp/source", "reference": "refs/tags/v1"]]).update?.reference, "refs/tags/v1")
-        for update: Any in [false, [:], ["repository": "relative"], ["repository": "https://example.com/source", "reference": "-bad"], ["repository": "https://example.com/source", "branch": "main"]] {
-            XCTAssertThrowsError(try metadata(["update": update]))
-        }
+        XCTAssertEqual(
+            try metadata(["update": ["repository": "file:///tmp/source", "reference": "refs/tags/v1"]]).update?.reference,
+            "refs/tags/v1")
+        for update: Any in [
+            false, [:], ["repository": "relative"], ["repository": "https://example.com/source", "reference": "-bad"],
+            ["repository": "https://example.com/source", "branch": "main"],
+        ] { XCTAssertThrowsError(try metadata(["update": update])) }
     }
 
     func testMissionRejectsEmptyWhitespaceAndInvalidUTF8() {
-        for data in [Data(), Data(" \n\t".utf8), Data([0xff, 0xfe])] {
-            XCTAssertThrowsError(try missionSource(data))
-        }
+        for data in [Data(), Data(" \n\t".utf8), Data([0xff, 0xfe])] { XCTAssertThrowsError(try missionSource(data)) }
     }
 
     func testGeneratedSourcesAreDeterministicAndPathIndependent() throws {
-        let prompt = "# Mission: café 🏕️\r\nPreserve \"quotes\", \\slashes, \\(interpolation), {prompt}, `literal` and \u{0000}.\n"
+        let prompt =
+            "# Mission: café 🏕️\r\nPreserve \"quotes\", \\slashes, \\(interpolation), {prompt}, `literal` and \u{0000}.\n"
         let source = try missionSource(Data(prompt.utf8))
         XCTAssertEqual(source, try missionSource(Data(prompt.utf8)))
         XCTAssertTrue(source.contains(EmbedMissionGenerator.swiftString(prompt)))
@@ -140,8 +133,7 @@ final class GenerationTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let writers: [(String, (String, URL) throws -> Void)] = [
-            ("mission", EmbedMissionGenerator.writeGenerated),
-            ("metadata", ProductMetadataGenerator.writeGenerated)
+            ("mission", EmbedMissionGenerator.writeGenerated), ("metadata", ProductMetadataGenerator.writeGenerated),
         ]
         for (name, write) in writers {
             let output = root.appendingPathComponent("\(name)/Embedded.swift")
@@ -152,7 +144,8 @@ final class GenerationTests: XCTestCase {
             XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: output.path)[.modificationDate] as? Date, oldDate)
             try write("second", output)
             XCTAssertEqual(try String(contentsOf: output, encoding: .utf8), "second")
-            XCTAssertNotEqual(try FileManager.default.attributesOfItem(atPath: output.path)[.modificationDate] as? Date, oldDate)
+            XCTAssertNotEqual(
+                try FileManager.default.attributesOfItem(atPath: output.path)[.modificationDate] as? Date, oldDate)
         }
     }
 }

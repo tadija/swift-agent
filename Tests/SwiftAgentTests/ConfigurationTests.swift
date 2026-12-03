@@ -40,9 +40,13 @@ final class ConfigurationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: fixture) }
         try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
         let commands = CommandRunner()
-        for args in [["init", "-b", "main"], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "Initial"]] {
-            XCTAssertEqual(try commands.run("/usr/bin/env", ["git"] + args, cwd: fixture).status, 0)
-        }
+        for args in [
+            ["init", "-b", "main"],
+            [
+                "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m",
+                "Initial",
+            ],
+        ] { XCTAssertEqual(try commands.run("/usr/bin/env", ["git"] + args, cwd: fixture).status, 0) }
         let agent = AgentDefinition(name: "Scout", executableName: "scout", defaultMode: .git, defaultBranch: "example-agent")
         let repository = try Workspace(at: fixture)
         let defaults = try Configuration.load(workspace: repository, agent: agent)
@@ -54,7 +58,7 @@ final class ConfigurationTests: XCTestCase {
         for (json, mode, action) in [
             ("{\"mode\":\"local\",\"gitBranch\":\"develop\"}", DeliveryMode.local, GitAction.commit),
             ("{\"mode\":\"git\",\"gitAction\":\"pr\",\"gitBranch\":\"develop\"}", .git, .pr),
-            ("{\"gitAction\":\"push\",\"gitBranch\":\"develop\"}", .git, .push)
+            ("{\"gitAction\":\"push\",\"gitBranch\":\"develop\"}", .git, .push),
         ] {
             try Data(json.utf8).write(to: path)
             let configuration = try Configuration.load(workspace: repository, agent: agent)
@@ -86,10 +90,10 @@ final class ConfigurationTests: XCTestCase {
                 XCTAssertNil(encoded["push"])
             }
         }
-        for json in ["{\"mode\":\"commit\"}", "{\"mode\":\"push\"}", "{\"mode\":\"pr\"}",
-                     "{\"push\":true}", "{\"push\":false}", "{\"mode\":\"git\",\"push\":false}"] {
-            XCTAssertThrowsError(try JSONDecoder().decode(Configuration.self, from: Data(json.utf8)), json)
-        }
+        for json in [
+            "{\"mode\":\"commit\"}", "{\"mode\":\"push\"}", "{\"mode\":\"pr\"}", "{\"push\":true}", "{\"push\":false}",
+            "{\"mode\":\"git\",\"push\":false}",
+        ] { XCTAssertThrowsError(try JSONDecoder().decode(Configuration.self, from: Data(json.utf8)), json) }
     }
 
     func testConfigurationErrorsIdentifySourceAndUnknownSettings() throws {
@@ -98,12 +102,22 @@ final class ConfigurationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: fixture) }
         let commands = CommandRunner()
         XCTAssertEqual(try commands.run("/usr/bin/env", ["git", "init", "-b", "main"], cwd: fixture).status, 0)
-        XCTAssertEqual(try commands.run("/usr/bin/env", ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "Initial"], cwd: fixture).status, 0)
+        XCTAssertEqual(
+            try commands.run(
+                "/usr/bin/env",
+                [
+                    "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty",
+                    "-m", "Initial",
+                ], cwd: fixture
+            ).status, 0)
         // A unique namespace keeps the fixture independent of user configuration.
         let agent = AgentDefinition(name: "Fixture", executableName: "fixture-" + UUID().uuidString)
         let path = fixture.appendingPathComponent(agent.executableName + ".json")
         let repository = try Workspace(at: fixture)
-        for json in ["{\"mode\":\"commit\"}", "{\"mode\":\"push\"}", "{\"mode\":\"pr\"}", "{\"push\":true}", "{\"push\":false}", "[]", "{", "{\"maxIterations\":\"three\"}", "{\"maxIterations\":0}", "{\"verificaton\":[],\"maxIteration\":3}"] {
+        for json in [
+            "{\"mode\":\"commit\"}", "{\"mode\":\"push\"}", "{\"mode\":\"pr\"}", "{\"push\":true}", "{\"push\":false}", "[]",
+            "{", "{\"maxIterations\":\"three\"}", "{\"maxIterations\":0}", "{\"verificaton\":[],\"maxIteration\":3}",
+        ] {
             try Data(json.utf8).write(to: path)
             XCTAssertThrowsError(try Configuration.load(workspace: repository, agent: agent)) { error in
                 XCTAssertTrue(String(describing: error).contains(path.path), "\(error)")
@@ -118,9 +132,10 @@ final class ConfigurationTests: XCTestCase {
         let data = try JSONEncoder().encode(Configuration(agent: .testAgent))
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(object.count, 30)
-        for key in ["reviewerHarness", "reviewerCommand", "missionName", "completionCriteria", "harnesses", "prompt", "ollamaModel", "harness", "customCommand", "gitBranch", "base", "baseline", "verification"] {
-            XCTAssertTrue(object[key] is NSNull, "Expected null default for \(key)")
-        }
+        for key in [
+            "reviewerHarness", "reviewerCommand", "missionName", "completionCriteria", "harnesses", "prompt", "ollamaModel",
+            "harness", "customCommand", "gitBranch", "base", "baseline", "verification",
+        ] { XCTAssertTrue(object[key] is NSNull, "Expected null default for \(key)") }
         let decoded = try JSONDecoder().decode(Configuration.self, from: data)
         try decoded.validate()
         XCTAssertEqual(decoded.maxIterations, 1)
@@ -141,7 +156,10 @@ final class ConfigurationTests: XCTestCase {
         configuration.ollamaHost = "http://192.168.1.50:11434"
         configuration.ollamaModel = "local-model:latest"
         XCTAssertNoThrow(try configuration.validate())
-        for host in ["localhost:11434", "file:///tmp/ollama", "http://", "http://user:secret@localhost:11434", "http://localhost:11434?model=x"] {
+        for host in [
+            "localhost:11434", "file:///tmp/ollama", "http://", "http://user:secret@localhost:11434",
+            "http://localhost:11434?model=x",
+        ] {
             configuration.ollamaHost = host
             XCTAssertThrowsError(try configuration.validate(), host)
         }

@@ -31,12 +31,8 @@ Without the plugin, configure the CLI directly:
 
 ```swift
 let agent = AgentDefinition(name: "Documentation Agent", executableName: "doc-agent")
-let update = try SourceUpdateConfiguration(
-    repository: "https://github.com/your-organization/doc-agent",
-    reference: "main"
-)
-let status = AgentCLI.run(agent: agent, version: "Documentation Agent 1.0.0",
-                          sourceUpdate: update)
+let update = try SourceUpdateConfiguration(repository: "https://github.com/your-organization/doc-agent", reference: "main")
+let status = AgentCLI.run(agent: agent, version: "Documentation Agent 1.0.0", sourceUpdate: update)
 ```
 
 Or call `SourceUpdater(configuration: update, agent: agent).update(executable: url)`

@@ -7,16 +7,28 @@ enum WorkspaceFiles {
         let source = source.standardizedFileURL.resolvingSymlinksInPath()
         let fm = FileManager.default
         try fm.createDirectory(at: target, withIntermediateDirectories: true)
-        guard let entries = fm.enumerator(at: source, includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]) else { return }
+        guard
+            let entries = fm.enumerator(
+                at: source, includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
+        else { return }
         for case let url as URL in entries {
-            if [".git", ".build"].contains(url.lastPathComponent) { entries.skipDescendants(); continue }
+            if [".git", ".build"].contains(url.lastPathComponent) {
+                entries.skipDescendants();
+                continue
+            }
             let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
-            guard values.isSymbolicLink != true else { entries.skipDescendants(); continue }
+            guard values.isSymbolicLink != true else {
+                entries.skipDescendants();
+                continue
+            }
             let canonical = url.standardizedFileURL.resolvingSymlinksInPath()
             let relative = String(canonical.path.dropFirst(source.path.count + 1))
             let destination = target.appendingPathComponent(relative)
-            if values.isDirectory == true { try fm.createDirectory(at: destination, withIntermediateDirectories: true) }
-            else if values.isRegularFile == true { try fm.copyItem(at: url, to: destination) }
+            if values.isDirectory == true {
+                try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+            } else if values.isRegularFile == true {
+                try fm.copyItem(at: url, to: destination)
+            }
         }
     }
 
@@ -26,7 +38,8 @@ enum WorkspaceFiles {
         for component in path.standardizedFileURL.pathComponents.dropFirst(base.standardizedFileURL.pathComponents.count) {
             current.appendPathComponent(component)
             if let attributes = try? FileManager.default.attributesOfItem(atPath: current.path),
-               attributes[.type] as? FileAttributeType == .typeSymbolicLink {
+                attributes[.type] as? FileAttributeType == .typeSymbolicLink
+            {
                 throw AgentError.message("IO paths must not traverse symlinks: " + path.path)
             }
         }
@@ -34,20 +47,30 @@ enum WorkspaceFiles {
 
     static func inventory(_ root: URL, excludingMetadata: Bool = true) throws -> [String: Int] {
         let fm = FileManager.default
-        if !excludingMetadata, (try? root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true { throw AgentError.message("IO paths must be real directories") }
+        if !excludingMetadata, (try? root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
+            throw AgentError.message("IO paths must be real directories")
+        }
         let root = root.standardizedFileURL.resolvingSymlinksInPath()
         guard fm.fileExists(atPath: root.path) else { return [:] }
         var result: [String: Int] = [:]
         if !excludingMetadata {
             let values = try root.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
-            guard values.isSymbolicLink != true, values.isDirectory == true else { throw AgentError.message("IO paths must be real directories") }
+            guard values.isSymbolicLink != true, values.isDirectory == true else {
+                throw AgentError.message("IO paths must be real directories")
+            }
             result["./"] = 0
         }
-        guard let entries = fm.enumerator(at: root, includingPropertiesForKeys: [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey], options: []) else { return result }
+        guard
+            let entries = fm.enumerator(
+                at: root, includingPropertiesForKeys: [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey], options: [])
+        else { return result }
         for case let url as URL in entries {
             let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey])
             let path = String(url.path.dropFirst(root.path.count + 1))
-            if excludingMetadata && [".git", ".build"].contains(url.lastPathComponent) { entries.skipDescendants(); continue }
+            if excludingMetadata && [".git", ".build"].contains(url.lastPathComponent) {
+                entries.skipDescendants();
+                continue
+            }
             if values.isSymbolicLink == true {
                 guard excludingMetadata else { throw AgentError.message("Symlinks are unsupported in IO material: \(path)") }
                 result[path] = try fm.destinationOfSymbolicLink(atPath: url.path).hashValue
@@ -82,8 +105,7 @@ enum WorkspaceFiles {
         try copy(source, to: candidate)
         let existed = fm.fileExists(atPath: target.path)
         if existed { try fm.moveItem(at: target, to: previous) }
-        do { try fm.moveItem(at: candidate, to: target) }
-        catch {
+        do { try fm.moveItem(at: candidate, to: target) } catch {
             if existed { try? fm.moveItem(at: previous, to: target) }
             throw error
         }
@@ -95,14 +117,21 @@ enum WorkspaceFiles {
         _ = try inventory(source, excludingMetadata: false)
         if fm.fileExists(atPath: source.path) {
             let values = try source.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
-            guard values.isDirectory == true, values.isSymbolicLink != true else { throw AgentError.message("IO paths must be real directories") }
+            guard values.isDirectory == true, values.isSymbolicLink != true else {
+                throw AgentError.message("IO paths must be real directories")
+            }
             try fm.copyItem(at: source, to: target)
-        } else { try fm.createDirectory(at: target, withIntermediateDirectories: true) }
+        } else {
+            try fm.createDirectory(at: target, withIntermediateDirectories: true)
+        }
     }
 }
 
 extension Runner {
-    func executeChecks(_ values: [String], at directory: URL, baseline: Bool, record: inout Record, store: StateStore, deadline: TimeInterval, configuration: Configuration? = nil, sourceRoot: URL? = nil) throws {
+    func executeChecks(
+        _ values: [String], at directory: URL, baseline: Bool, record: inout Record, store: StateStore, deadline: TimeInterval,
+        configuration: Configuration? = nil, sourceRoot: URL? = nil
+    ) throws {
         guard !values.isEmpty else { return }
         let fm = FileManager.default
         let stage = store.directory.resolvingSymlinksInPath().appendingPathComponent("checks-" + UUID().uuidString)
@@ -122,7 +151,8 @@ extension Runner {
         }
         let before = isIO ? try WorkspaceFiles.inventory(stage, excludingMetadata: false) : [:]
         for command in values {
-            let response = try CommandRunner().run("/bin/sh", ["-c", command], cwd: checkDirectory, timeout: Cancellation.remaining(until: deadline))
+            let response = try CommandRunner().run(
+                "/bin/sh", ["-c", command], cwd: checkDirectory, timeout: Cancellation.remaining(until: deadline))
             let check = Check(command: command, status: response.status, output: response.output)
             if baseline { record.baselineChecks.append(check) } else { record.checks.append(check) }
             try store.save(record)
@@ -135,7 +165,10 @@ extension Runner {
         }
     }
 
-    func executeHarness(_ harness: any HarnessAdapter, mission: String, config: Configuration, recent: [Record], workspace: URL, staging: URL, sourceRoot: URL? = nil, timeout: TimeInterval) throws -> CommandResult {
+    func executeHarness(
+        _ harness: any HarnessAdapter, mission: String, config: Configuration, recent: [Record], workspace: URL, staging: URL,
+        sourceRoot: URL? = nil, timeout: TimeInterval
+    ) throws -> CommandResult {
         let prompt = Planner.prompt(mission: mission, instructions: config.instructions, recent: recent, configuration: config)
         guard config.layout == .io else { return try harness.run(prompt: prompt, cwd: workspace, timeout: timeout) }
         let fm = FileManager.default
@@ -148,22 +181,31 @@ extension Runner {
         try WorkspaceFiles.validatePath(input, within: sourceRoot ?? workspace)
         try WorkspaceFiles.validatePath(output, within: workspace)
         try WorkspaceFiles.copy(input, to: stage.appendingPathComponent("input"))
-        let seedOutput = fm.fileExists(atPath: output.path) ? output : (sourceRoot ?? workspace).appendingPathComponent(config.outputPath)
+        let seedOutput =
+            fm.fileExists(atPath: output.path) ? output : (sourceRoot ?? workspace).appendingPathComponent(config.outputPath)
         try WorkspaceFiles.copy(seedOutput, to: stage.appendingPathComponent("output"))
         let original = try WorkspaceFiles.inventory(stage.appendingPathComponent("input"), excludingMetadata: false)
         let response = try harness.run(prompt: prompt, cwd: stage, timeout: timeout)
         guard response.status == 0, !response.timedOut, !Cancellation.shouldStop else { return response }
-        guard try WorkspaceFiles.inventory(stage.appendingPathComponent("input"), excludingMetadata: false) == original else { throw AgentError.message("Harness modified IO input") }
+        guard try WorkspaceFiles.inventory(stage.appendingPathComponent("input"), excludingMetadata: false) == original else {
+            throw AgentError.message("Harness modified IO input")
+        }
         _ = try WorkspaceFiles.inventory(stage.appendingPathComponent("output"), excludingMetadata: false)
         // This workspace is an isolated Git worktree or an ordinary directory's proposal stage.
         try WorkspaceFiles.deliver(stage.appendingPathComponent("output"), to: output)
         return response
     }
 
-    func directIteration(repo: Workspace, config: Configuration, harness: any HarnessAdapter, reviewer: (any HarnessAdapter)?, store: StateStore, sessionID: String, mission: String, taskPath: String?, deadline: TimeInterval, skipChecks: Bool, onProgress: (String) -> Void) throws -> Record {
+    func directIteration(
+        repo: Workspace, config: Configuration, harness: any HarnessAdapter, reviewer: (any HarnessAdapter)?, store: StateStore,
+        sessionID: String, mission: String, taskPath: String?, deadline: TimeInterval, skipChecks: Bool,
+        onProgress: (String) -> Void
+    ) throws -> Record {
         let fm = FileManager.default
         let recent = try store.recent(branch: "workspace")
-        var record = Record(id: UUID().uuidString.lowercased(), sessionID: sessionID, harness: harness.name, repository: repo.root.path, branch: "workspace", started: Date(), outcome: "running")
+        var record = Record(
+            id: UUID().uuidString.lowercased(), sessionID: sessionID, harness: harness.name, repository: repo.root.path,
+            branch: "workspace", started: Date(), outcome: "running")
         record.taskPath = taskPath
         record.mode = .local
         record.layout = config.layout
@@ -171,7 +213,9 @@ extension Runner {
         emit("iteration_started", record: record)
         let proposal = store.directory.resolvingSymlinksInPath().appendingPathComponent("proposal-" + record.id)
         let workspace = config.layout == .io ? proposal : repo.root
-        func inventory() throws -> [String: Int] { try WorkspaceFiles.inventory(workspace, excludingMetadata: config.layout != .io) }
+        func inventory() throws -> [String: Int] {
+            try WorkspaceFiles.inventory(workspace, excludingMetadata: config.layout != .io)
+        }
         defer { if config.layout == .io { try? fm.removeItem(at: proposal) } }
         func remaining() throws -> TimeInterval { try Cancellation.remaining(until: deadline) }
         var phaseStarted = ProcessInfo.processInfo.systemUptime
@@ -179,7 +223,9 @@ extension Runner {
             try beginPhase(value, record: &record, started: &phaseStarted, store: store, onProgress: onProgress)
         }
         func checks(_ values: [String], baseline: Bool) throws {
-            try executeChecks(values, at: workspace, baseline: baseline, record: &record, store: store, deadline: deadline, configuration: config, sourceRoot: workspace)
+            try executeChecks(
+                values, at: workspace, baseline: baseline, record: &record, store: store, deadline: deadline,
+                configuration: config, sourceRoot: workspace)
         }
 
         do {
@@ -194,14 +240,20 @@ extension Runner {
                 }
             }
             let before = try inventory()
-            let verification = skipChecks ? [] : (config.verification ?? (fm.fileExists(atPath: workspace.appendingPathComponent("Package.swift").path) ? ["swift test"] : []))
+            let verification =
+                skipChecks
+                ? []
+                : (config.verification
+                    ?? (fm.fileExists(atPath: workspace.appendingPathComponent("Package.swift").path) ? ["swift test"] : []))
             try phase("Baseline")
             try checks(skipChecks ? [] : (config.baseline ?? verification), baseline: true)
             guard try inventory() == before else { throw AgentError.message("Baseline checks modified workspace files") }
             try phase("Harness")
             let response: CommandResult
             do {
-                response = try executeHarness(harness, mission: mission, config: config, recent: recent, workspace: workspace, staging: store.directory, timeout: remaining())
+                response = try executeHarness(
+                    harness, mission: mission, config: config, recent: recent, workspace: workspace, staging: store.directory,
+                    timeout: remaining())
             } catch {
                 record.outcome = Cancellation.shouldStop ? "cancelled" : (config.layout == .io ? "rejected" : "harness_failed")
                 throw error
@@ -210,20 +262,33 @@ extension Runner {
             record.task = String(response.output.suffix(8192))
             _ = try remaining()
             guard !response.timedOut else { throw AgentError.message("timed_out") }
-            guard response.status == 0 else { record.outcome = "harness_failed"; throw AgentError.message("Harness exited \(response.status)") }
+            guard response.status == 0 else {
+                record.outcome = "harness_failed";
+                throw AgentError.message("Harness exited \(response.status)")
+            }
             let after = try inventory()
             record.paths = Set(before.keys).union(after.keys).filter { before[$0] != after[$0] }.sorted()
-            guard record.paths.filter({ !$0.hasSuffix("/") }).count <= config.maxChangedFiles else { throw AgentError.message("Change exceeds maxChangedFiles") }
-            for path in record.paths { try ChangePolicy.validate(path: path, protectedPaths: config.protectedPaths, allowArtifacts: config.layout == .io) }
+            guard record.paths.filter({ !$0.hasSuffix("/") }).count <= config.maxChangedFiles else {
+                throw AgentError.message("Change exceeds maxChangedFiles")
+            }
+            for path in record.paths {
+                try ChangePolicy.validate(
+                    path: path, protectedPaths: config.protectedPaths, allowArtifacts: config.layout == .io)
+            }
             try phase("Verification")
             try checks(verification, baseline: false)
             emit("verification_finished", record: record)
-            guard record.checks.allSatisfy({ $0.status == 0 }) else { record.outcome = "verification_failed"; throw AgentError.message("Required verification failed") }
+            guard record.checks.allSatisfy({ $0.status == 0 }) else {
+                record.outcome = "verification_failed";
+                throw AgentError.message("Required verification failed")
+            }
             guard try inventory() == after else { throw AgentError.message("Verification modified the proposed change") }
             if let reviewer, !record.paths.isEmpty || Planner.claimsCompletion(response.output, configuration: config) {
                 try phase("Independent review")
-                try review(reviewer, record: &record, mission: mission + "\n" + Planner.completionContext(config), workspace: workspace,
-                    staging: store.directory, configuration: config, sourceRoot: workspace, changes: "Changed paths: " + record.paths.joined(separator: ", "), deadline: deadline)
+                try review(
+                    reviewer, record: &record, mission: mission + "\n" + Planner.completionContext(config),
+                    workspace: workspace, staging: store.directory, configuration: config, sourceRoot: workspace,
+                    changes: "Changed paths: " + record.paths.joined(separator: ", "), deadline: deadline)
                 guard try inventory() == after else { throw AgentError.message("Candidate changed during review") }
             }
             _ = try remaining()
@@ -239,7 +304,10 @@ extension Runner {
                 emit("mission_completed", record: record)
             }
         } catch {
-            if record.outcome == "running" { let reason = String(describing: error); record.outcome = ["cancelled", "timed_out"].contains(reason) ? reason : "rejected" }
+            if record.outcome == "running" {
+                let reason = String(describing: error);
+                record.outcome = ["cancelled", "timed_out"].contains(reason) ? reason : "rejected"
+            }
             record.detail = String(describing: error)
         }
         record.finishPhase(started: phaseStarted)
@@ -254,9 +322,8 @@ extension WorkspaceFiles {
     static func validateRelativeDirectory(_ path: String) throws {
         let components = path.split(separator: "/", omittingEmptySubsequences: false)
         guard !path.isEmpty, !path.hasPrefix("/"), !path.contains("\0"),
-              components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && $0.lowercased() != ".git" }) else {
-            throw AgentError.message("Path must be a relative workspace directory without empty, . or .. components")
-        }
+            components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && $0.lowercased() != ".git" })
+        else { throw AgentError.message("Path must be a relative workspace directory without empty, . or .. components") }
     }
 
 }
