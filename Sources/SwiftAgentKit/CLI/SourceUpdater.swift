@@ -1,5 +1,4 @@
 import Foundation
-import SwiftAgent
 #if os(Linux)
 import Glibc
 #else

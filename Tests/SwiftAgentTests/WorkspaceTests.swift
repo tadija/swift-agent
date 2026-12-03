@@ -1,5 +1,5 @@
 import XCTest
-@testable import SwiftAgent
+@testable import SwiftAgentKit
 
 final class WorkspaceTests: RepositoryTestCase {
     func configuration(_ mode: DeliveryMode = .local, io: Bool = false) -> Configuration {

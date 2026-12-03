@@ -5,21 +5,19 @@ let package = Package(
     name: "SwiftAgent",
     platforms: [.macOS(.v13)],
     products: [
-        .library(name: "SwiftAgent", targets: ["SwiftAgent"]),
-        .library(name: "SwiftAgentCLI", targets: ["SwiftAgentCLI"]),
+        .library(name: "SwiftAgentKit", targets: ["SwiftAgentKit"]),
         .executable(name: "swift-agent", targets: ["swift-agent"]),
         .plugin(name: "AgentProductPlugin", targets: ["AgentProductPlugin"])
     ],
     targets: [
         .target(name: "ProcessSupport"),
-        .target(name: "SwiftAgent", dependencies: ["ProcessSupport"]),
-        .target(name: "SwiftAgentCLI", dependencies: ["SwiftAgent"]),
+        .target(name: "SwiftAgentKit", dependencies: ["ProcessSupport"]),
         .executableTarget(name: "EmbedMissionGenerator"),
         .executableTarget(name: "ProductMetadataGenerator"),
         .plugin(name: "AgentProductPlugin", capability: .buildTool(), dependencies: ["ProductMetadataGenerator", "EmbedMissionGenerator"]),
-        .executableTarget(name: "swift-agent", dependencies: ["SwiftAgentCLI"], exclude: ["agent.json"], plugins: ["AgentProductPlugin"]),
+        .executableTarget(name: "swift-agent", dependencies: ["SwiftAgentKit"], exclude: ["agent.json"], plugins: ["AgentProductPlugin"]),
         .testTarget(name: "BuildToolTests", dependencies: ["EmbedMissionGenerator", "ProductMetadataGenerator"]),
-        .testTarget(name: "SwiftAgentPublicTests", dependencies: ["SwiftAgent"]),
-        .testTarget(name: "SwiftAgentTests", dependencies: ["SwiftAgent", "SwiftAgentCLI"])
+        .testTarget(name: "SwiftAgentPublicTests", dependencies: ["SwiftAgentKit"]),
+        .testTarget(name: "SwiftAgentTests", dependencies: ["SwiftAgentKit"])
     ]
 )

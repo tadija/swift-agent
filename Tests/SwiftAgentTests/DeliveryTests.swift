@@ -1,5 +1,5 @@
 import XCTest
-@testable import SwiftAgent
+@testable import SwiftAgentKit
 
 final class DeliveryTests: RepositoryTestCase {
     private func config(_ mode: DeliveryMode, action: GitAction = .commit, branch: String? = nil) -> Configuration {

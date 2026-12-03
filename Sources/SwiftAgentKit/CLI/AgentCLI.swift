@@ -1,5 +1,4 @@
 import Foundation
-import SwiftAgent
 
 /// Shared command handling. The executable owns process termination and build metadata.
 public enum AgentCLI {

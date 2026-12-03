@@ -1,5 +1,5 @@
 import XCTest
-@testable import SwiftAgent
+@testable import SwiftAgentKit
 
 final class RunnerTests: RepositoryTestCase {
     func testScheduleLifecyclePreservesRepository() throws {

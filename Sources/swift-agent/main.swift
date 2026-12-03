@@ -1,5 +1,4 @@
-import SwiftAgent
-import SwiftAgentCLI
+import SwiftAgentKit
 #if os(Linux)
 import Glibc
 #else

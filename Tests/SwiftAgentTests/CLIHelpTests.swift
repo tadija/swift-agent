@@ -1,6 +1,5 @@
 import XCTest
-import SwiftAgent
-@testable import SwiftAgentCLI
+@testable import SwiftAgentKit
 
 final class CLIHelpTests: XCTestCase {
     func testGenericHelpIncludesMissionsAndScaffolding() {

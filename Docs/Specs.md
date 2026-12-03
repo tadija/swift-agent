@@ -112,7 +112,7 @@ remain separate; the entry point maps product defaults into `AgentDefinition`,
 and runtime overrides retain precedence. The generic executable has no default mission.
 
 The CLI exposes init, run, config, status, history, stop, doctor, missions, harnesses,
-schedule, and an optional source updater owned by SwiftAgentCLI. `doctor` validates
+schedule, and an optional source updater owned by SwiftAgentKit. `doctor` validates
 the resolved mission and availability of verification configuration before probing the
 harness; it does not run checks or verify authentication. Configuration diagnostics
 identify source files and unknown setting names. Relative/empty XDG base directories

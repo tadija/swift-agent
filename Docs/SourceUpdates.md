@@ -1,6 +1,6 @@
 # Source updates
 
-SwiftAgentCLI provides `SourceUpdateConfiguration` and `SourceUpdater` for
+SwiftAgentKit provides `SourceUpdateConfiguration` and `SourceUpdater` for
 building and installing an executable from its trusted source repository.
 Applications opt in through CLI configuration or call the updater directly.
 

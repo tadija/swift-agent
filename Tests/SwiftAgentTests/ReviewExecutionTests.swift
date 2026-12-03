@@ -1,5 +1,5 @@
 import XCTest
-@testable import SwiftAgent
+@testable import SwiftAgentKit
 
 final class ReviewExecutionTests: RepositoryTestCase {
     func testAcceptanceUsesVerifiedCandidateAndRecordsReview() throws {

@@ -1,5 +1,5 @@
 import XCTest
-@testable import SwiftAgent
+@testable import SwiftAgentKit
 
 final class HistoryCompatibilityTests: RepositoryTestCase {
     // Shape written before session/harness/timing metadata was required.

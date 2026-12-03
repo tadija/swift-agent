@@ -1,5 +1,5 @@
 import XCTest
-@testable import SwiftAgent
+@testable import SwiftAgentKit
 
 struct FakeHarness: HarnessAdapter {
     let name = "fake"

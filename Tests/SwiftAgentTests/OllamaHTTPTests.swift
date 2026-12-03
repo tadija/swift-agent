@@ -1,5 +1,5 @@
 import XCTest
-@testable import SwiftAgent
+@testable import SwiftAgentKit
 
 #if canImport(FoundationNetworking)
 import FoundationNetworking

@@ -1,5 +1,5 @@
 import XCTest
-@testable import SwiftAgent
+@testable import SwiftAgentKit
 
 final class TasksTests: RepositoryTestCase {
     private func setupTasks(_ names: [String], tracked: Bool = false) throws {

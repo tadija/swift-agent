@@ -1,5 +1,4 @@
 import Foundation
-import SwiftAgent
 
 /// Embedded project templates; enabled only by the generic executable.
 struct Scaffolding {
@@ -68,15 +67,14 @@ struct Scaffolding {
             dependencies: [.package(url: "https://github.com/tadija/swift-agent.git", .upToNextMinor(from: "\(version)"))],
             targets: [.executableTarget(
                 name: "\(identifier)",
-                dependencies: [.product(name: "SwiftAgent", package: "swift-agent"), .product(name: "SwiftAgentCLI", package: "swift-agent")],
+                dependencies: [.product(name: "SwiftAgentKit", package: "swift-agent")],
                 exclude: ["agent.json", "prompt.md"],
                 plugins: [.plugin(name: "AgentProductPlugin", package: "swift-agent")]
             )]
         )
         """
         let main = """
-        import SwiftAgent
-        import SwiftAgentCLI
+        import SwiftAgentKit
         #if os(Linux)
         import Glibc
         #else

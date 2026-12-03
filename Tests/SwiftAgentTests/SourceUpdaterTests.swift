@@ -1,7 +1,6 @@
 import Foundation
 import XCTest
-import SwiftAgent
-@testable import SwiftAgentCLI
+@testable import SwiftAgentKit
 
 final class SourceUpdaterTests: XCTestCase {
     let files = FileManager.default

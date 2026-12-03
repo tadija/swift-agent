@@ -30,8 +30,7 @@ let package = Package(
         .executableTarget(
             name: "doc-agent",
             dependencies: [
-                .product(name: "SwiftAgent", package: "swift-agent"),
-                .product(name: "SwiftAgentCLI", package: "swift-agent")
+                .product(name: "SwiftAgentKit", package: "swift-agent")
             ],
             exclude: ["prompt.md", "agent.json"],
             plugins: [
@@ -74,8 +73,7 @@ Check examples against the implementation and preserve public behavior.
 `Sources/doc-agent/main.swift`:
 
 ```swift
-import SwiftAgent
-import SwiftAgentCLI
+import SwiftAgentKit
 #if os(Linux)
 import Glibc
 #else
@@ -272,7 +270,7 @@ Specialized products retain that runtime configuration command but do not expose
 The generic executable opts in with its embedded product version; generated
 manifests use that version as an up-to-next-minor remote SwiftAgent requirement.
 There is no separate template version constant.
-Templates are compiled into SwiftAgentCLI and need no resources or network.
+Templates are compiled into SwiftAgentKit and need no resources or network.
 Generated metadata starts at 0.1.0, omits a build stamp (the plugin supplies it),
 and uses local delivery. An optional update repository uses the existing metadata
 schema and defaults to main. The editable mission describes objectives only.
@@ -283,7 +281,7 @@ including empty directories and symlinks, are refused. The parent must exist.
 No Git initialization, builds, commits, or remote operations occur during init.
 
 Generated products continue to own their embedded Markdown mission and defaults.
-They inherit mission selection, rotation, and completion through SwiftAgentCLI;
+They inherit mission selection, rotation, and completion through SwiftAgentKit;
 no new product metadata keys or generated strategies are required. Finite products
 can pass `completionCriteria:` to `AgentDefinition`, or configure runtime criteria.
 Keep specialized mission text in the product. For an IO product, set `"layout": "io"`

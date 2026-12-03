@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-import SwiftAgent
+import SwiftAgentKit
 
 private struct DocumentationHarness: HarnessAdapter {
     let name = "documentation-fixture"

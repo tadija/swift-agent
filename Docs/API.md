@@ -1,24 +1,26 @@
 # SwiftAgent API and specialized agents
 
 ```text
-swift-agent ─── SwiftAgentCLI ─── SwiftAgent ─── ProcessSupport (C)
-your-agent ──── SwiftAgentCLI ─── SwiftAgent
+your-agent / swift-agent ─── SwiftAgentKit ─── ProcessSupport (C)
 ```
 
-`SwiftAgent` owns the workspace lifecycle, harnesses, native Ollama tool loop,
-processes, checks, commits, limits, history, recovery, and schedules. It depends
-only on Foundation, platform facilities, and internal C process support.
-`SwiftAgentCLI` owns parsing, terminal output, signal installation, return codes,
-and source updates. Executables own process exit. `AgentProductPlugin` provides
-embedded missions and typed product metadata.
+`SwiftAgentKit` provides the engine and CLI APIs through one library product and
+one `import SwiftAgentKit`. Its sources are organized into `Engine` and `CLI`
+folders within the same module.
+
+The engine handles the workspace lifecycle, harnesses, native Ollama tool loop,
+processes, checks, commits, limits, history, recovery, and schedules. The CLI
+handles parsing, terminal output, signal installation, return codes, and source
+updates. Executables own process exit. `AgentProductPlugin` provides embedded
+missions and typed product metadata. The library depends only on Foundation,
+platform facilities, and internal C process support.
 There is no dependency on a specialized application.
 
 ## Create a specialized executable
 
 Use the [complete declarative product guide](BuildTooling.md) for a three-file
 agent, plugin manifests, schema, and generated APIs. Public package products
-are `SwiftAgent`, `SwiftAgentCLI`,
-`swift-agent`, and `AgentProductPlugin`.
+are `SwiftAgentKit`, `swift-agent`, and `AgentProductPlugin`.
 
 The plugin is optional. A programmatic executable may construct
 `AgentDefinition(name:executableName:mission:)` and pass it to `AgentCLI.run`.
@@ -30,7 +32,7 @@ the process.
 
 ```swift
 import Foundation
-import SwiftAgent
+import SwiftAgentKit
 
 let directory = URL(fileURLWithPath: "/path/to/repository")
 let agent = AgentDefinition(name: "Documentation Agent", executableName: "doc-agent",
@@ -107,7 +109,7 @@ of a statically linked binary. Supply the version display string through `AgentC
 embedded mission. Product/executable identity comes from `AgentDefinition`.
 See [source updater lifecycle and trust boundary](SourceUpdates.md).
 
-`AgentCLI.run` accepts an optional `scaffoldingVersion` capability. Only the generic executable supplies its embedded product version; downstream entry points omit it. Project generation remains internal to SwiftAgentCLI, separate from the runtime engine. The existing no-argument `init` configuration command remains available to downstream products.
+`AgentCLI.run` accepts an optional `scaffoldingVersion` capability. Only the generic executable supplies its embedded product version; downstream entry points omit it. Project generation remains internal to the CLI implementation, separate from the runtime engine. The existing no-argument `init` configuration command remains available to downstream products.
 
 ## Workspace APIs
 

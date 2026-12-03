@@ -1,5 +1,5 @@
 import XCTest
-@testable import SwiftAgent
+@testable import SwiftAgentKit
 
 
 /// Real Swift build coverage, enabled explicitly in CI and before releases.

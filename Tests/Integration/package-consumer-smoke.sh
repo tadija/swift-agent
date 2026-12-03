@@ -9,16 +9,14 @@ cat > "$fixture/Package.swift" <<PACKAGE
 import PackageDescription
 let package = Package(name: "Consumer", platforms: [.macOS(.v13)], products: [.executable(name: "doc-agent", targets: ["DocumentationAgent"])], dependencies: [.package(name: "swift-agent", path: #"$source_directory"#)], targets: [
     .executableTarget(name: "DocumentationAgent", dependencies: [
-        .product(name: "SwiftAgent", package: "swift-agent"),
-        .product(name: "SwiftAgentCLI", package: "swift-agent")
+        .product(name: "SwiftAgentKit", package: "swift-agent")
     ], exclude: ["prompt.md", "agent.json"], plugins: [
         .plugin(name: "AgentProductPlugin", package: "swift-agent")
     ])
 ])
 PACKAGE
 cat > "$fixture/Sources/DocumentationAgent/main.swift" <<'SWIFT'
-import SwiftAgent
-import SwiftAgentCLI
+import SwiftAgentKit
 #if os(Linux)
 import Glibc
 #else

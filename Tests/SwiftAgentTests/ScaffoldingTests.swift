@@ -1,5 +1,5 @@
 import XCTest
-@testable import SwiftAgentCLI
+@testable import SwiftAgentKit
 
 final class ScaffoldingTests: XCTestCase {
     func testGenerationAndValidation() throws {

@@ -131,7 +131,8 @@ in the target workspace override those defaults. See [build tooling](Docs/BuildT
 and [using an agent product](Docs/README.md#using-an-agent-product).
 [Boy Scout Agent](https://github.com/tadija/boy-scout-agent) is a working example.
 
-Embed the same engine in a Swift application with the `SwiftAgent` library;
+Use the `SwiftAgentKit` library and `import SwiftAgentKit` for both engine and CLI APIs.
+Embed the engine in a Swift application with the same library;
 see [API integration](Docs/API.md).
 
 [Documentation](Docs/README.md) · [Specification](Docs/Specs.md) · [Testing](Docs/Tests.md)
