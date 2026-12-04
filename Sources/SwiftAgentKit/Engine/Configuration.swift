@@ -13,6 +13,7 @@ public struct Configuration: Codable {
     public var gitBranch: String?
     public var gitIdentity: String = AgentDefinition.generic.commitIdentity
     public var tasksPath: String = "tasks"
+    public var taskReports: Bool = true
     public var reviewerHarness: String?
     public var reviewerCommand: [String]?
     public var inputPath: String = "input"
@@ -39,7 +40,7 @@ public struct Configuration: Codable {
     public var maxChangedFiles: Int = 12
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case mode, layout, gitAction, gitBranch, gitIdentity
-        case tasksPath, reviewerHarness, reviewerCommand, inputPath, outputPath
+        case tasksPath, taskReports, reviewerHarness, reviewerCommand, inputPath, outputPath
         case missionName, completionCriteria, harnesses, harness, ollamaModel
         case ollamaHost, ollamaMaxTurns, ollamaContextLength, customCommand, protectedPaths
         case instructions, prompt, maxIterations, failureLimit, saturationLimit
@@ -77,6 +78,7 @@ public struct Configuration: Codable {
         gitBranch = try values.decodeIfPresent(String.self, forKey: .gitBranch)
         gitIdentity = try values.decodeIfPresent(String.self, forKey: .gitIdentity) ?? defaults.gitIdentity
         tasksPath = try values.decodeIfPresent(String.self, forKey: .tasksPath) ?? defaults.tasksPath
+        taskReports = try values.decodeIfPresent(Bool.self, forKey: .taskReports) ?? defaults.taskReports
         reviewerHarness = try values.decodeIfPresent(String.self, forKey: .reviewerHarness)
         reviewerCommand = try values.decodeIfPresent([String].self, forKey: .reviewerCommand)
         inputPath = try values.decodeIfPresent(String.self, forKey: .inputPath) ?? defaults.inputPath
@@ -111,6 +113,7 @@ public struct Configuration: Codable {
         try container.encode(gitBranch, forKey: .gitBranch)
         try container.encode(gitIdentity, forKey: .gitIdentity)
         try container.encode(tasksPath, forKey: .tasksPath)
+        try container.encode(taskReports, forKey: .taskReports)
         try container.encode(reviewerHarness, forKey: .reviewerHarness)
         try container.encode(reviewerCommand, forKey: .reviewerCommand)
         try container.encode(inputPath, forKey: .inputPath)
@@ -184,6 +187,19 @@ public struct Configuration: Codable {
         var configuration = self
         if gitBranch == nil, mode == .git, gitAction != .pr { configuration.gitBranch = agent.defaultBranch }
         return configuration
+    }
+
+    func verificationCommands(at directory: URL) -> [String] {
+        if let verification { return verification }
+        if layout != .io, FileManager.default.fileExists(atPath: directory.appendingPathComponent("Package.swift").path) {
+            return ["swift test"]
+        }
+        return []
+    }
+
+    func missingVerificationMessage(at directory: URL, agent: AgentDefinition) -> String? {
+        guard verification == nil, verificationCommands(at: directory).isEmpty else { return nil }
+        return "No verification configured. Set verification commands in \(agent.executableName).json, or [] to skip them."
     }
 
     func commitEnvironment() throws -> [String: String] {

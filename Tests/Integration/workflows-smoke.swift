@@ -81,8 +81,8 @@ let user = root.appendingPathComponent("config/swift-agent/missions")
 for url in [local, user] { try fm.createDirectory(at: url, withIntermediateDirectories: true) }
 try write("User mission\n", to: user.appendingPathComponent("personal.md"))
 try write("Workspace mission\n", to: local.appendingPathComponent("personal.md"))
-try require(run(["missions"]).output.contains("personal [workspace]"), "Mission origin missing")
-let inspected = try run(["missions", "personal"])
+try require(run(["mission", "list"]).output.contains("personal [workspace]"), "Mission origin missing")
+let inspected = try run(["mission", "personal"])
 try require(
     inspected.output == "Workspace mission\n\n" && inspected.error.contains("[workspace]"),
     "Inspection mixed metadata with Markdown")

@@ -11,6 +11,103 @@ final class TasksTests: RepositoryTestCase {
         }
     }
 
+    func testDisabledReportsSkipGenerationAndTemplateValidation() throws {
+        try setupTasks(["001-first"])
+        try write("tasks/task-report-template.md", "{{invalid}}")
+        try write("tasks/tasks-report.md", "Existing summary")
+        var config = Configuration()
+        config.layout = .tasks
+        config.taskReports = false
+        config.verification = []
+        config.maxIterations = 3
+        let records = try Runner().runSession(at: checkout, configuration: config,
+            harness: FakeHarness { _ in
+                CommandResult(status: 0, output: "Verify workspace\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
+            }, dataDirectory: data)
+        XCTAssertEqual(records.count, 1)
+        XCTAssertEqual(records.first?.outcome, "completed")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/done/001-first.md").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/001-first-report.md").path))
+        XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent("tasks/tasks-report.md"), encoding: .utf8), "Existing summary")
+        try FileManager.default.removeItem(at: checkout.appendingPathComponent("tasks/tasks-report.md"))
+        let empty = try Runner().runSession(at: checkout, configuration: config,
+            harness: FakeHarness { _ in XCTFail("Empty queue must not execute"); return self.success() }, dataDirectory: data)
+        XCTAssertTrue(empty.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/tasks-report.md").path))
+    }
+
+    func testCustomReportTemplateIsFrozenAndNeverExecuted() throws {
+        try setupTasks(["001-first"])
+        try write("tasks/task-report-template.md",
+            "# {{task_id}}\n{{outcome}} / {{attempts}}\n{{summary}}\n{{git_message}}\n{{verification}}\n{{detail}}")
+        var config = Configuration()
+        config.layout = .tasks
+        config.verification = []
+        config.maxIterations = 3
+        let records = try Runner().runSession(at: checkout, configuration: config,
+            harness: FakeHarness { _ in
+                CommandResult(status: 0, output: "Verify {{outcome}} literally\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
+            }, dataDirectory: data)
+        XCTAssertEqual(records.count, 1)
+        XCTAssertEqual(records.first?.outcome, "completed")
+        let report = try String(contentsOf: checkout.appendingPathComponent("tasks/001-first-report.md"), encoding: .utf8)
+        XCTAssertTrue(report.hasPrefix("# 001-first\ncompleted / 1"))
+        XCTAssertTrue(report.contains("Verify {{outcome}} literally"))
+        XCTAssertTrue(report.contains("swift-agent: Verify {{outcome}} literally"))
+        XCTAssertFalse(report.contains("SWIFT_AGENT_MISSION_COMPLETE"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/task-report-template.md").path))
+    }
+
+    func testReportTemplateFallbackAndInvalidOverrides() throws {
+        try setupTasks([])
+        let root = checkout.appendingPathComponent("tasks")
+        XCTAssertEqual(try TaskReportTemplate(root: root).markdown, TaskReportTemplate.fallback)
+        let path = "tasks/task-report-template.md"
+        try write(path, "Saved {{task_id}}")
+        let frozen = try TaskReportTemplate(root: root)
+        try write(path, "Changed {{task_id}}")
+        XCTAssertEqual(frozen.render(["task_id": "001"]), "Saved 001")
+        for invalid in ["  ", "{{unknown}}"] {
+            try write(path, invalid)
+            XCTAssertThrowsError(try TaskQueue(workspace: Workspace(at: checkout), path: "tasks"))
+        }
+        try Data([0xff]).write(to: checkout.appendingPathComponent(path))
+        XCTAssertThrowsError(try TaskReportTemplate(root: root))
+        try FileManager.default.removeItem(at: checkout.appendingPathComponent(path))
+        try FileManager.default.createSymbolicLink(at: checkout.appendingPathComponent(path), withDestinationURL: checkout.appendingPathComponent("value.txt"))
+        XCTAssertThrowsError(try TaskReportTemplate(root: root))
+    }
+
+    func testDirectoryVariantsUseCorrectPathsAndReports() throws {
+        for name in ["TASKS", ".tasks", ".TaSkS"] {
+            try FileManager.default.createDirectory(at: checkout.appendingPathComponent(name), withIntermediateDirectories: true)
+            try write(name + "/001.md", "Verify existing workspace")
+            var config = Configuration()
+            config.layout = .tasks
+            config.verification = []
+            let record = try Runner().run(at: checkout, configuration: config,
+                harness: FakeHarness { _ in
+                    CommandResult(status: 0, output: "Verify workspace\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
+                }, dataDirectory: data)
+            XCTAssertEqual(record.outcome, "completed", record.detail ?? "")
+            XCTAssertEqual(record.taskPath, name + "/wip/001.md")
+            for path in ["done/001.md", "001-report.md", "tasks-report.md"] {
+                XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent(name + "/" + path).path))
+            }
+            try FileManager.default.removeItem(at: checkout.appendingPathComponent(name))
+        }
+    }
+
+    func testAmbiguousDefaultQueueAndExplicitOverride() throws {
+        for name in ["tasks", ".Tasks"] {
+            try FileManager.default.createDirectory(at: checkout.appendingPathComponent(name), withIntermediateDirectories: true)
+        }
+        let workspace = try Workspace(at: checkout)
+        XCTAssertThrowsError(try TaskQueue(workspace: workspace, path: "tasks"))
+        let queue = try TaskQueue(workspace: workspace, path: ".Tasks")
+        queue.lock.release()
+    }
+
     func testOrderedTasksCompleteAcrossAllWorkspaceBackends() throws {
         for backend in ["git", "git-local", "ordinary"] {
             if backend == "ordinary" { try FileManager.default.removeItem(at: checkout.appendingPathComponent(".git")) }
@@ -32,6 +129,17 @@ final class TasksTests: RepositoryTestCase {
                     try self.write("value.txt", "task \(calls)", at: cwd)
                     return CommandResult(status: 0, output: "Fulfill task\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
                 }, dataDirectory: data, onEvent: { events.append($0) })
+            let report = try String(contentsOf: checkout.appendingPathComponent("tasks/001-first-report.md"), encoding: .utf8)
+            XCTAssertTrue(report.contains("Outcome: completed"))
+            XCTAssertTrue(report.contains("Fulfill task"))
+            XCTAssertTrue(report.contains("test -s value.txt"))
+            XCTAssertTrue(report.contains(backend == "git" ? "## Git message\n" : "## Git message proposal"))
+            if let commit = records.first?.commit {
+                XCTAssertTrue(report.contains(commit))
+            }
+            let summary = try String(contentsOf: checkout.appendingPathComponent("tasks/tasks-report.md"), encoding: .utf8)
+            XCTAssertTrue(summary.contains("Completed: 3. Active: 0. Pending: 0."))
+            XCTAssertTrue(summary.contains("001-first-report.md"))
             XCTAssertEqual(records.count, 3, backend)
             XCTAssertTrue(
                 records.allSatisfy { $0.outcome == "completed" }, records.map { $0.detail ?? $0.outcome }.joined(separator: ";")
@@ -65,6 +173,9 @@ final class TasksTests: RepositoryTestCase {
             onEvent: { if $0.type == "task_resumed" { resumed = true } })
         XCTAssertTrue(resumed)
         XCTAssertEqual(failed.first?.outcome, "harness_failed")
+        let report = try String(contentsOf: checkout.appendingPathComponent("tasks/001-first-report.md"), encoding: .utf8)
+        XCTAssertTrue(report.contains("harness_failed"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/002-second-report.md").path))
         let finished = try Runner().runSession(
             at: checkout, configuration: config,
             harness: FakeHarness { _ in

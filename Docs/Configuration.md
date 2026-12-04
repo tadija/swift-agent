@@ -31,7 +31,7 @@ A minimal hand-written configuration also works:
 | Setting | Default or behavior |
 | --- | --- |
 | `baseline` | Ordered shell commands before the harness. Defaults to the resolved `verification` commands. Set `[]` to skip baseline commands. |
-| `verification` | Ordered shell commands for the proposed change in a fresh checkout. Include any setup they need. Standard Swift workspaces default to `swift test`; Git standard workspaces otherwise require configured commands or explicit `[]`. IO and ordinary non-Swift workspaces default to no commands. Set `[]` to explicitly skip project verification. |
+| `verification` | Ordered shell commands to validate the proposed change, including any setup they need. Standard Swift workspaces default to `swift test`. Set `[]` to skip explicitly. |
 | `protectedPaths` | Additional case-sensitive POSIX glob patterns against repository-relative paths. `*` can match slashes, e.g. `vendor/*`. Standard layout also applies built-in protections; IO honors explicit globs while allowing arbitrary artifacts. |
 | `prompt` | `null` falls back to `missionName` or an embedded mission; the generic executable requires a selected mission. A UTF-8 Markdown path replaces the mission. Override for one run with `--prompt PATH`. Configured relative paths use the original repository root (including global config); CLI relative paths use the invocation directory. Explicit missing, unreadable, invalid UTF-8, or whitespace-only files fail. |
 | `instructions` | Additional project preferences for the agent. Override for one run with `--instructions "..."`. |
@@ -45,10 +45,11 @@ A minimal hand-written configuration also works:
 | `mode` | `local` by default, or an application default. `local` or `git`; override with `--mode`. |
 | `gitAction` | `commit` (default), `push`, or `pr`; override with `--action`. Used by Git delivery. |
 | `layout` | `standard` (default), `io`, or `tasks`; override with `--layout`, independently of delivery. |
-| `tasksPath` | `tasks`; relative queue directory for tasks layout, with engine-managed `wip/` and `done/`. |
+| `tasksPath` | `tasks`; auto-discovers a case-insensitive, optionally dot-prefixed workspace variant. Other values select an exact relative queue directory for tasks layout, with engine-managed `wip/` and `done/`. |
+| `taskReports` | `true` by default. Set `false` to disable per-task and directory report generation and skip report template loading. Existing reports are preserved. |
 | `reviewerHarness` | Optional independent reviewer name, selected separately from executor rotation; CLI `--reviewer NAME`. |
 | `reviewerCommand` | Executable/argument array with `{prompt}` for `reviewerHarness: "custom"`, independent of `customCommand`. |
-| `inputPath`, `outputPath` | `input` and `output`. Nonoverlapping relative directories without traversal or symlinks. IO and task directory paths reject empty, `.`, `..`, and `.git` components, including repeated or trailing slashes. The IO harness sees conventional `input/` and `output/` regardless of overrides. |
+| `inputPath`, `outputPath` | `input` and `output`; defaults auto-discover case-insensitive, optionally dot-prefixed variants. Other values select exact paths. Nonoverlapping relative directories without traversal or symlinks. IO and task directory paths reject empty, `.`, `..`, and `.git` components, including repeated or trailing slashes. The IO harness sees conventional `input/` and `output/` regardless of overrides. |
 | `gitBranch` | Working branch for local/commit/push, topic branch for PRs. Defaults to the current branch (application defaults may override commit/push); PRs generate a topic branch. Override with `--branch`. |
 | `base` | Starting revision for a new branch. In PR mode, the target/base branch, defaulting to the branch from which the session starts. Override with `--base`. |
 | `maxIterations` | 1 attempt per invocation. Override with `--count`. |
@@ -205,7 +206,7 @@ swift-agent run --skip-checks
 
 `--skip-checks` takes no value and skips baseline and verification commands for
 every iteration in the run, including configured commands and automatic Swift
-checks. It also permits running projects without detected verification.
+checks. It also suppresses the warning for unconfigured verification.
 To skip only one phase, configure its command array as `[]`.
 
 Commands run in order from the worktree root, in each phase's separate checkout. Include dependency installation or other setup in each phase that needs it; baseline build artifacts are not shared with verification. Command failures are recorded; publishing requires all final verification commands to succeed. Baseline failures are retained for comparison and diagnostics.
@@ -248,11 +249,11 @@ Skip baseline commands while keeping final verification:
 }
 ```
 
-Use different commands for each phase by providing both arrays. Omitted `baseline` uses the resolved verification commands. Omitted `verification` uses automatic Swift detection; other projects still require explicit configuration.
+Use different commands for each phase by providing both arrays. Omitted `baseline` uses the resolved verification commands. Omitted `verification` uses automatic Swift detection. Otherwise, `run` and `doctor` warn and continue without project commands; configure commands or explicit `[]` to suppress the warning.
 
 To skip both sets of project commands, set `"baseline": []` and `"verification": []`. An empty `verification` array also skips baseline commands when `baseline` is omitted. Explicit empty arrays override automatic detection. Empty strings inside either array are invalid.
 
-Skipping commands is an explicit opt-in to commits without those project checks. Git isolation, protected-path checks, diff validation, and clean-tree integrity checks still run. The harness may run its own tests independently.
+Git isolation, protected-path checks, diff validation, and clean-tree integrity checks still run. The harness may run its own tests independently.
 
 ## Commit identity
 
@@ -302,6 +303,14 @@ and schedules from their definition. See [creating an agent](API.md).
 
 ## IO layout and ordinary directories
 
+Default workspace directories accept any letter case and an optional leading dot,
+for example `Input/` and `.OUTPUT/`. An existing variant is reused; absent directories
+use `input/` and `output/`. Multiple matching variants are an ambiguity error.
+Nondefault `inputPath` and `outputPath` values select exact paths. The harness still
+sees canonical `input/` and `output/`; verification commands use the resolved workspace
+paths (for example `test -s .OUTPUT/report.md`).
+
+
 Set `"layout": "io"` with either delivery mode. Input is optional; arbitrary regular
 files, binary content, and nested directories are supported. Output is preserved
 and refined across iterations. Harness work occurs in a disposable stage; only
@@ -316,10 +325,9 @@ verification and replaces output only after acceptance. Neither ordinary-directo
 path provides comprehensive rollback, conflict detection, or isolation from arbitrary
 shell commands. Choose Git for stronger guarantees. Do not edit output concurrently.
 
-For ordinary standard directories, absent verification detects Swift packages or
-resolves to no commands. IO defaults to no commands unless explicitly configured. Git standard layout retains explicit verification
-configuration requirements (`[]` skips checks). Define checks appropriate to your
-artifacts; a build system or test suite is not required.
+Standard workspaces detect Swift packages; otherwise checks default to none.
+IO uses configured commands only. Define checks appropriate to your artifacts;
+a build system or test suite is not required.
 
 IO checks run in a disposable workspace containing source material and the exact
 output proposal at the configured paths, including ignored/untracked input. They
@@ -330,8 +338,8 @@ move conflicting files, or choose another branch, before retrying.
 
 ## Reusable missions, rotation, and completion
 
-`missionName` selects a discovered workspace/user mission or a compiled-in Markdown mission. `swift-agent missions` lists
-effective names and origins; `swift-agent missions NAME` prints the Markdown.
+`missionName` selects a discovered workspace/user mission or a compiled-in Markdown mission. `swift-agent mission list` lists
+effective names and origins; `swift-agent mission NAME` prints the Markdown.
 Discovery is filesystem-only; see [personal missions](Missions.md#personal-mission-discovery). Set `layout` explicitly: documentation and
 code-review use standard; release-notes, translation, and data-extraction use io.
 Library missions do not silently change execution limits, layout, or delivery.

@@ -9,7 +9,7 @@ public enum AgentCLI {
                 "\(agent.executableName) run --mission release-notes --layout io --count 5",
                 "\(agent.executableName) run --prompt mission.md --harness codex",
                 "\(agent.executableName) run --prompt mission.md --mode git --action pr",
-                "\(agent.executableName) missions documentation > mission.md",
+                "\(agent.executableName) mission documentation > mission.md",
             ]
         return """
             \(agent.name) — \(help.summary)
@@ -25,8 +25,8 @@ public enum AgentCLI {
               history          List recorded workspace iterations
               stop             Request cancellation of the active session
               doctor           Check workspace, mission, harness, and verification
-              missions [NAME]  List discovered missions with origins, or print Markdown
-              harnesses        List built-in harness availability
+              mission list|NAME List discovered missions with origins, or print Markdown
+              harness          List built-in harness availability
               schedule         Manage generated daily schedule files
 
             Run options:
@@ -67,7 +67,7 @@ public enum AgentCLI {
             Defaults:
               CLI options override workspace and user configuration.
               Harness: auto-detect. Checks: swift test for standard Swift packages;
-              other Git standard workspaces require verification commands or explicit [].
+              otherwise configure verification commands or [] to skip them.
               Local delivery leaves file changes; git delivery commits unless push/pr is selected.
               Ordinary standard directories run directly; failed attempts may leave edits.
               IO preserves input/ and delivers output/.
@@ -90,7 +90,7 @@ public enum AgentCLI {
             \(overview)\(examples)
 
             Inspect: \(name) config, \(name) config --prompt, \(name) status, \(name) history
-            Control: \(name) stop, \(name) doctor, \(name) harnesses, \(name) missions, \(name) schedule
+            Control: \(name) stop, \(name) doctor, \(name) harness, \(name) mission, \(name) schedule
             Setup: \(name) init\(sourceUpdateEnabled ? ", " + name + " update" : "")
 
             Full command and option reference: \(name) run --help
@@ -143,7 +143,7 @@ public enum AgentCLI {
         do {
             let args = arguments
             let commands = [
-                "update", "init", "run", "config", "status", "history", "stop", "doctor", "harnesses", "missions", "schedule",
+                "update", "init", "run", "config", "status", "history", "stop", "doctor", "harness", "mission", "schedule",
             ]
             let commandHelp =
                 args.last == "--help"
@@ -159,6 +159,10 @@ public enum AgentCLI {
             } else {
                 let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
                 let runner = Runner(agent: agent)
+                func warnIfVerificationIsUnset(_ configuration: Configuration) {
+                    guard let message = configuration.missingVerificationMessage(at: directory, agent: agent) else { return }
+                    FileHandle.standardError.write(Data("Warning: \(message)\n".utf8))
+                }
                 switch args[0] {
                 case "update":
                     guard args.count == 1 else { throw AgentError.message("update takes no options") }
@@ -181,10 +185,10 @@ public enum AgentCLI {
                     data.append(0x0A)
                     try data.write(to: destination, options: .withoutOverwriting)
                     print("Created \(destination.path)")
-                case "missions":
-                    guard args.count <= 2 else { throw AgentError.message("Use missions [NAME]") }
+                case "mission":
+                    guard args.count == 2 else { throw AgentError.message("Use mission list or mission NAME") }
                     let workspace = try Workspace(at: directory)
-                    if args.count == 2 {
+                    if args[1] != "list" {
                         let mission = try Missions.named(args[1], workspace: workspace, agent: agent)
                         FileHandle.standardError.write(
                             Data(
@@ -300,6 +304,7 @@ public enum AgentCLI {
                     try configuration.validate(workspace: workspace)
                     _ = try configuration.mission(workspace: workspace, agent: agent)
                     let harnesses = try Harnesses.selectAll(configuration: configuration, directory: directory, yolo: yolo)
+                    if !skipChecks { warnIfVerificationIsUnset(configuration) }
                     if yolo { report("YOLO mode enabled.") }
                     report(
                         "Harnesses: \(harnesses.map(\.name).joined(separator: ", ")). Up to \(configuration.maxIterations) iterations…"
@@ -411,8 +416,8 @@ public enum AgentCLI {
                             decoding: try encoder.encode(
                                 Configuration.load(workspace: Workspace(at: directory), agent: agent).effective(agent: agent)),
                             as: UTF8.self))
-                case "harnesses":
-                    guard args.count == 1 else { throw AgentError.message("harnesses takes no options") }
+                case "harness":
+                    guard args.count == 1 else { throw AgentError.message("harness takes no options") }
                     let configuration: Configuration
                     if let repository = try? Workspace(at: directory) {
                         configuration = try Configuration.load(workspace: repository, agent: agent)
@@ -431,16 +436,8 @@ public enum AgentCLI {
                     let configuration = try Configuration.load(workspace: repository, agent: agent)
                     try configuration.validate(workspace: repository)
                     _ = try configuration.mission(workspace: repository, agent: agent)
-                    guard
-                        !repository.isGit || configuration.layout == .io || configuration.verification != nil
-                            || FileManager.default.fileExists(
-                                atPath: repository.root.appendingPathComponent("Package.swift").path)
-                    else {
-                        throw AgentError.message(
-                            "No verification configured. Set verification commands in \(agent.executableName).json (or [] to explicitly skip them)."
-                        )
-                    }
                     let harnesses = try Harnesses.selectAll(configuration: configuration, directory: directory)
+                    warnIfVerificationIsUnset(configuration)
                     let reviewer = try Harnesses.selectReviewer(configuration: configuration, directory: directory)
                     try reviewer?.detect(in: directory)
                     for harness in harnesses { try harness.detect(in: directory) }
@@ -448,7 +445,7 @@ public enum AgentCLI {
                         commands.map { $0.isEmpty ? "skipped" : $0.joined(separator: "; ") }
                     }
                     print(
-                        "Workspace (\(repository.isGit ? "Git" : "ordinary directory")) and mission OK. Harnesses: \(harnesses.map(\.name).joined(separator: ", ")). Baseline: \(describe(configuration.baseline) ?? "same as verification"). Verification: \(describe(configuration.verification) ?? "automatic Swift detection; otherwise configure verification")"
+                        "Workspace (\(repository.isGit ? "Git" : "ordinary directory")) and mission OK. Harnesses: \(harnesses.map(\.name).joined(separator: ", ")). Baseline: \(describe(configuration.baseline) ?? "same as verification"). Verification: \(describe(configuration.verification) ?? (!configuration.verificationCommands(at: directory).isEmpty ? "swift test (automatic)" : "skipped"))"
                     )
                 case "history":
                     guard args.count == 1 else { throw AgentError.message("history takes no options") }

@@ -2,6 +2,15 @@ import XCTest
 @testable import SwiftAgentKit
 
 final class ConfigurationTests: XCTestCase {
+    func testTaskReportsDefaultsAndRoundTrip() throws {
+        XCTAssertTrue(Configuration().taskReports)
+        XCTAssertTrue(try JSONDecoder().decode(Configuration.self, from: Data("{}".utf8)).taskReports)
+        let disabled = try JSONDecoder().decode(Configuration.self, from: Data(#"{"taskReports":false}"#.utf8))
+        XCTAssertFalse(disabled.taskReports)
+        let roundTrip = try JSONDecoder().decode(Configuration.self, from: JSONEncoder().encode(disabled))
+        XCTAssertFalse(roundTrip.taskReports)
+    }
+
     func testRuntimeGitKeysRoundTripAndRejectOldNames() throws {
         let data = Data(#"{"gitIdentity":"git","gitBranch":"improvements"}"#.utf8)
         let configuration = try JSONDecoder().decode(Configuration.self, from: data)
@@ -131,7 +140,8 @@ final class ConfigurationTests: XCTestCase {
     func testDefaultEncodingIncludesAutomaticSettingsAsNull() throws {
         let data = try JSONEncoder().encode(Configuration(agent: .testAgent))
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        XCTAssertEqual(object.count, 30)
+        XCTAssertEqual(object.count, 31)
+        XCTAssertEqual(object["taskReports"] as? Bool, true)
         for key in [
             "reviewerHarness", "reviewerCommand", "missionName", "completionCriteria", "harnesses", "prompt", "ollamaModel",
             "harness", "customCommand", "gitBranch", "base", "baseline", "verification",

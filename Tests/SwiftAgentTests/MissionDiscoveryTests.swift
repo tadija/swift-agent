@@ -2,6 +2,25 @@ import XCTest
 @testable import SwiftAgentKit
 
 final class MissionDiscoveryTests: RepositoryTestCase {
+    func testDirectoryVariantsAndAmbiguity() throws {
+        let workspace = try Workspace(at: checkout)
+        for name in ["MISSIONS", ".missions", ".MiSsIoNs"] {
+            let directory = checkout.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try write(name + "/personal.md", "Variant mission")
+            let mission = try Missions.named("personal", workspace: workspace)
+            XCTAssertEqual(mission.markdown, "Variant mission")
+            XCTAssertTrue(mission.sourcePath?.contains(name + "/personal.md") == true)
+            try FileManager.default.removeItem(at: directory)
+        }
+        for name in ["missions", ".MISSIONS"] {
+            try FileManager.default.createDirectory(at: checkout.appendingPathComponent(name), withIntermediateDirectories: true)
+        }
+        XCTAssertThrowsError(try Missions.discover(workspace: workspace)) { error in
+            XCTAssertTrue(String(describing: error).contains("Ambiguous workspace missions"))
+        }
+    }
+
     func testWorkspaceUserAndBundledPrecedence() throws {
         let workspace = try Workspace(at: checkout)
         let user = temporary.appendingPathComponent("missions")

@@ -9,8 +9,12 @@ mkdir -p "$fixture/project/input" "$fixture/bin"
 cd "$fixture/project"
 printf 'name: Ada\n' > input/person.txt
 export PATH="$fixture/bin:$PATH"
-"$agent" missions | grep -q data-extraction
-"$agent" missions documentation | grep -q 'Documentation improvement'
+"$agent" mission list | grep -q data-extraction
+if "$agent" missions > "$fixture/removed-command" 2>&1; then exit 1; fi
+grep -q 'Unknown command' "$fixture/removed-command"
+if "$agent" mission > "$fixture/missing-subcommand" 2>&1; then exit 1; fi
+grep -q 'Use mission list or mission NAME' "$fixture/missing-subcommand"
+"$agent" mission documentation | grep -q 'Documentation improvement'
 cat > "$fixture/bin/extract" <<'HARNESS'
 #!/bin/sh
 case "$1" in *'Structured data extraction'*'Completion criteria:'*) ;; *) exit 2;; esac

@@ -134,7 +134,51 @@ swift-agent run --layout tasks --count 10
 swift-agent run --layout tasks --mode git --action push --count 10
 ```
 
-Each direct `.md` file is a finite assignment against the workspace. Files are
+Reports are enabled by default. Set `"taskReports": false` in `swift-agent.json`
+to disable both per-task reports and `tasks-report.md`. Existing reports are left
+untouched, and report templates are not loaded when reporting is disabled.
+Task execution, lifecycle moves, and execution history still work normally.
+
+With reports enabled, each attempted task gets `<task-filename-without-extension>-report.md`
+in the queue root, with its latest outcome, executor explanation, verification, and Git
+message (a proposal in local mode), plus commit IDs when created. Reports refresh on
+resumption and list attempts from the current session. `tasks-report.md` summarizes
+all pending, active, and completed assignments with links to available reports, including
+when a run ends at its iteration limit. Reports remain unstaged alongside queue moves.
+`tasks-report.md`, all `*-report.md` filenames, and `task-report-template.md` are
+reserved and never executed.
+
+### Task report template
+
+Place `task-report-template.md` in the selected queue root (including hidden or
+custom queue directories) to override per-task report formatting. Without it,
+SwiftAgent uses its built-in Markdown template. The template is loaded once before
+the run; blank, invalid UTF-8, nonregular, symlinked, or unknown-placeholder templates
+fail before tasks execute. `tasks-report.md` retains the built-in directory summary.
+
+```markdown
+# {{task_id}} report
+Outcome: {{outcome}} ({{attempts}} attempts this session)
+
+{{summary}}
+
+## Verification
+{{verification}}
+
+## Git message{{git_message_kind}}
+{{git_message}}
+
+{{commits}}
+{{detail}}
+```
+
+Placeholders are optional and use the exact spelling above. `task_id` is the task
+filename without `.md`; `git_message_kind` is ` proposal` when no commit was created
+in the current session, otherwise empty. `commits` lists commit IDs or explains
+that none were created; `detail` contains an error detail when available. Substitution
+is literal and runs once, so executor text containing placeholders is preserved.
+
+Each other direct `.md` file is a finite assignment against the workspace. Files are
 claimed in case-sensitive filename order. The engine moves one file to `wip/`
 before invoking a harness; an existing active task is resumed first. Multiple
 active Markdown files are an error. Other files and subdirectories are ignored.
@@ -144,8 +188,8 @@ The selected/embedded mission provides reusable guidance; the task supplies the
 concrete assignment. No separate mission is required for generic task runs. Task
 completion uses the existing exact completion marker, final verification, review
 when configured, and acceptance gates. Tasks inherit standard workspace change
-protections and automatic Swift checks. Other Git workspaces need configured
-verification or explicit `[]`, as with standard layout.
+protections and automatic Swift checks. Other workspaces warn when
+verification is unset; configure commands or explicit `[]`, as with standard layout.
 
 One task can span several iterations and invocations. `--count` is the maximum
 attempts for the entire run, not per task. Duration, failure, and saturation limits
@@ -169,7 +213,11 @@ queue transitions separate from branch/worktree publication and avoids marking a
 task done before remote delivery succeeds. Do not move the same queue between
 linked worktrees during a run. Candidate changes to the queue are protected.
 
-`tasksPath` overrides the relative queue root (default `tasks`). The engine rejects
+The default queue discovers `tasks/` case-insensitively, with an optional leading
+dot, so `Tasks/`, `.tasks/`, and `.TASKS/` work too. The existing spelling is used
+for lifecycle moves, events, history, reports, and protected paths. If no match exists,
+`tasks/` is created. Multiple variants produce an ambiguity error.
+A nondefault `tasksPath` selects an exact relative queue path without discovery. The engine rejects
 traversal, symlink paths, multiple active files, and destination overwrites. An
 exclusive queue lock serializes cooperating products/data roots sharing that
 physical queue. The hidden `.swift-agent-tasks.lock` file is persistent and can be

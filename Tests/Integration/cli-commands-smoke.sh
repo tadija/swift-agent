@@ -55,7 +55,7 @@ if "$agent" init ../bad > "$fixture/init-out" 2> "$fixture/init-error"; then exi
 [ ! -s "$fixture/init-out" ]
 grep -q 'swift-agent init:' "$fixture/init-error"
 if "$agent" init ../invalid > "$fixture/invalid-init" 2>&1; then exit 1; fi
-for command in init update run config status history stop doctor harnesses schedule; do
+for command in init update run config status history stop doctor harness schedule; do
   "$agent" "$command" --help > "$fixture/command-help"
   if [ "$command" = init ]; then
     grep -q 'init IDENTIFIER' "$fixture/command-help"
@@ -221,7 +221,9 @@ HARNESS
 done
 if SWIFT_AGENT_TEST_GEMINI_OLD=1 "$agent" run --harness gemini --yolo > "$fixture/old-gemini" 2>&1; then exit 1; fi
 grep -q 'Install a compatible gemini CLI' "$fixture/old-gemini"
-"$agent" harnesses > "$fixture/harnesses"
+"$agent" harness > "$fixture/harnesses"
+if "$agent" harnesses > "$fixture/removed-harnesses" 2>&1; then exit 1; fi
+grep -q 'Unknown command: harnesses' "$fixture/removed-harnesses"
 grep -q 'gemini: available' "$fixture/harnesses"
 SWIFT_AGENT_TEST_YOLO=1 "$agent" run --harness codex --yolo > "$fixture/codex-yolo"
 grep -q 'no_candidate on' "$fixture/codex-yolo"
@@ -242,7 +244,8 @@ printf '%s\n' '{"baseline":[],"verification":[]}' > swift-agent.json
 grep -q 'Baseline skipped' "$fixture/skipped-progress"
 grep -q 'Verification skipped' "$fixture/skipped-progress"
 grep -q 'committed on swift-agent/skipped' "$fixture/skipped"
-"$agent" doctor > "$fixture/skipped-doctor"
+"$agent" doctor > "$fixture/skipped-doctor" 2> "$fixture/skipped-doctor-stderr"
+if grep -q 'No verification configured' "$fixture/skipped-progress" "$fixture/skipped-doctor-stderr"; then exit 1; fi
 grep -q 'Baseline: skipped. Verification: skipped' "$fixture/skipped-doctor"
 grep -q 'Workspace (Git) and mission OK' "$fixture/skipped-doctor"
 grep -q 'Completed 1 iteration(s): 1 change(s), 0 failure(s).' "$fixture/skipped"
@@ -257,10 +260,30 @@ cmp swift-agent.json "$fixture/skip-config"
 printf '%s\n' '{}' > swift-agent.json
 "$agent" run --skip-checks --branch swift-agent/no-verification > "$fixture/no-verification" 2> "$fixture/no-verification-progress"
 grep -q 'committed on swift-agent/no-verification' "$fixture/no-verification"
-if "$agent" run --branch swift-agent/needs-verification > "$fixture/needs-verification" 2>&1; then exit 1; fi
-grep -q 'No meaningful verification detected' "$fixture/needs-verification"
-if "$agent" doctor > "$fixture/doctor-no-checks" 2>&1; then exit 1; fi
-grep -q 'No verification configured' "$fixture/doctor-no-checks"
+if grep -q 'No verification configured' "$fixture/no-verification-progress"; then exit 1; fi
+"$agent" run --branch swift-agent/default-checks > "$fixture/default-checks" 2> "$fixture/default-checks-progress"
+grep -q 'committed on swift-agent/default-checks' "$fixture/default-checks"
+grep -q 'Baseline skipped' "$fixture/default-checks-progress"
+grep -q 'Verification skipped' "$fixture/default-checks-progress"
+[ "$(grep -c 'Warning: No verification configured' "$fixture/default-checks-progress")" = 1 ]
+"$agent" doctor > "$fixture/doctor-no-checks" 2> "$fixture/doctor-no-checks-stderr"
+grep -q 'Verification: skipped' "$fixture/doctor-no-checks"
+grep -q 'Warning: No verification configured' "$fixture/doctor-no-checks-stderr"
+# Null also means unset, whereas an explicit empty array suppresses the warning.
+printf '%s\n' '{"verification":null}' > swift-agent.json
+"$agent" doctor > "$fixture/doctor-null" 2> "$fixture/doctor-null-stderr"
+grep -q 'Warning: No verification configured' "$fixture/doctor-null-stderr"
+# Swift packages resolve automatic verification without an unset-checks warning.
+printf '%s\n' 'Fixture manifest for detection only' > Package.swift
+"$agent" doctor > "$fixture/doctor-swift" 2> "$fixture/doctor-swift-stderr"
+grep -q 'Verification: swift test (automatic)' "$fixture/doctor-swift"
+if grep -q 'No verification configured' "$fixture/doctor-swift-stderr"; then exit 1; fi
+printf '%s\n' '{"verification":[]}' > swift-agent.json
+"$agent" doctor > "$fixture/doctor-swift-skipped" 2> "$fixture/doctor-swift-skipped-stderr"
+grep -q 'Verification: skipped' "$fixture/doctor-swift-skipped"
+if grep -q 'No verification configured' "$fixture/doctor-swift-skipped-stderr"; then exit 1; fi
+unlink Package.swift
+printf '%s\n' '{}' > swift-agent.json
 # A window expiring during setup is a normal stop, not a cancellation (exit 130).
 "$agent" run --duration 0.000000001s > "$fixture/expired-window"
 grep -q 'Execution window ended before an iteration started.' "$fixture/expired-window"

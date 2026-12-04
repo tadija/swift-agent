@@ -60,7 +60,7 @@ jobs:
                 ! grep -E "not found|libswift|libFoundation|libdispatch|/swift/" /tmp/dependencies
                 "/package/$PRODUCT" --version
                 "/package/$PRODUCT" --help
-                "/package/$PRODUCT" missions documentation
+                "/package/$PRODUCT" mission documentation
                 "/package/$PRODUCT" init
               '
           else

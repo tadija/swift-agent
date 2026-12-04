@@ -5,6 +5,7 @@ an agent product, or integrate the engine.
 
 | Reference | Covers |
 | --- | --- |
+| [Installation](Installation.md) | Homebrew, binary downloads, and source builds |
 | [Workflows](Workflows.md) | Independent review, JSONL events, persistent tasks, and composition scope |
 | [Missions](Missions.md) | Bundled examples, custom Markdown, and finite assignments |
 | [Configuration](Configuration.md) | Runtime settings, precedence, harnesses, delivery, and verification |

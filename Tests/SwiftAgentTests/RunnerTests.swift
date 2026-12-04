@@ -276,15 +276,16 @@ final class RunnerTests: RepositoryTestCase {
         let partial = store.directory.appendingPathComponent("worktree-" + record.id).appendingPathComponent("value.txt")
         XCTAssertEqual(try String(contentsOf: partial, encoding: .utf8), "after\n")
     }
-    func testMissingVerificationRefusesBeforeHarness() throws {
+    func testMissingVerificationDefaultsToNoChecksForNonSwiftProjects() throws {
         try FileManager.default.removeItem(at: checkout.appendingPathComponent("swift-agent.json"))
         try git(["commit", "-am", "Remove configuration"])
-        let record = try run { _ in
-            XCTFail("Harness should not run");
+        let record = try run { cwd in
+            try self.write("value.txt", "after\n", at: cwd)
             return self.success()
         }
-        XCTAssertEqual(record.outcome, "rejected")
-        XCTAssertTrue(record.detail?.contains("No meaningful verification") == true)
+        XCTAssertEqual(record.outcome, "committed", record.detail ?? "")
+        XCTAssertTrue(record.baselineChecks.isEmpty)
+        XCTAssertTrue(record.checks.isEmpty)
     }
     func testSecondRunContinuesOnSwiftAgentBranch() throws {
         let first = try run { cwd in

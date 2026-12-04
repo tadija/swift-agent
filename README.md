@@ -10,47 +10,25 @@ directory to improve a project, refine artifacts, or process a queue of tasks.
 Choose Codex, Claude Code, Pi, OpenCode, Gemini, native Ollama, or a custom command.
 There are no external Swift package dependencies.
 
-## Install
+[Install SwiftAgent](Docs/Installation.md) with Homebrew, a binary download, or a source build.
 
-Precompiled archives are available for macOS ARM64/Intel and Linux ARM64/x86-64.
-See [binary installation](Docs/Releases.md) for downloads, checksum verification,
-and runtime requirements. Install and authenticate a supported coding agent CLI,
-or [configure Ollama](Docs/Configuration.md#ollama), before running a mission.
-
-To build from source, install Swift 6.4+ on macOS or Linux:
-
-```sh
-git clone https://github.com/tadija/swift-agent.git
-cd swift-agent
-swift build -c release --product swift-agent
-
-mkdir -p "$HOME/.local/bin"
-cp "$(swift build -c release --show-bin-path)/swift-agent" "$HOME/.local/bin/"
-export PATH="$HOME/.local/bin:$PATH"
-
-swift-agent --version
-```
-
-The installed executable needs no source checkout. `swift-agent update` rebuilds
-from `main`; see [source updates](Docs/SourceUpdates.md).
+Before running a mission, install and authenticate a supported coding agent CLI,
+or [configure Ollama](Docs/Configuration.md#ollama).
 
 ## Run your first mission
 
-Run from the workspace you want to improve. Inspect a built-in mission,
-then give it up to three attempts:
+Run from the workspace you want to improve. List the available missions,
+inspect a built-in mission, then give it up to three attempts:
 
 ```sh
 cd /path/to/your/project
-swift-agent missions documentation
+swift-agent mission documentation
 swift-agent run --mission documentation --count 3
 ```
 
 Changes stay local by default. Git workspaces use isolated worktrees; ordinary
 standard/tasks runs edit directly and can retain edits after failure or rejection.
-Standard/tasks Swift packages use `swift test` automatically. Other Git
-standard/tasks workspaces need verification commands or explicit `[]` in
-`swift-agent.json`. Harnesses and checks run with your account's permissions;
-worktrees are not a sandbox.
+Set `verification` commands in `swift-agent.json` to validate changes for your project.
 
 Inspect the result and recorded outcomes:
 
@@ -69,8 +47,8 @@ A mission describes the objective, constraints, and expected result. Start with 
 built-in example and adapt its Markdown:
 
 ```sh
-swift-agent missions
-swift-agent missions documentation > mission.md
+swift-agent mission list
+swift-agent mission documentation > mission.md
 # Edit mission.md for your project.
 swift-agent run --prompt mission.md --count 3
 ```

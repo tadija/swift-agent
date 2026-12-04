@@ -48,6 +48,15 @@ public final class Runner {
 
     private func resolve(_ configuration: Configuration, repository: Workspace) throws -> Configuration {
         var configuration = configuration
+        if configuration.layout == .io {
+            if configuration.inputPath == "input" {
+                configuration.inputPath = try WorkspaceFiles.conventionalDirectory("input", in: repository.root).lastPathComponent
+            }
+            if configuration.outputPath == "output" {
+                configuration.outputPath = try WorkspaceFiles.conventionalDirectory("output", in: repository.root).lastPathComponent
+            }
+            try configuration.validate()
+        }
         if configuration.mode == .git && configuration.gitAction == .pr {
             let base = try configuration.base ?? repository.currentBranch()
             _ = try repository.git(["check-ref-format", "--branch", base])
@@ -164,9 +173,10 @@ public final class Runner {
             onEvent(ExecutionEvent(type: "run_finished", sessionID: sessionID, workspace: repo.root.path, outcome: runOutcome))
             eventHandler = { _ in }
         }
-        let queue = try configuration.layout == .tasks ? TaskQueue(workspace: repo, path: configuration.tasksPath) : nil
+        let queue = try configuration.layout == .tasks ? TaskQueue(workspace: repo, path: configuration.tasksPath, reports: configuration.taskReports) : nil
         defer { queue?.lock.release() }
-        if queue != nil {
+        if let queue {
+            configuration.tasksPath = String(queue.root.path.dropFirst(repo.root.path.count + 1))
             let literal = configuration.tasksPath.map { "\\*?[]".contains($0) ? "\\" + String($0) : String($0) }.joined()
             configuration.protectedPaths += [literal, literal + "/*"]
         }
@@ -186,6 +196,7 @@ public final class Runner {
             runOutcome = "run_failed"
             if let queue, activeTask == nil {
                 guard let selected = try queue.next() else {
+                    try queue.summary()
                     runOutcome = "tasks_empty";
                     break
                 }
@@ -227,6 +238,13 @@ public final class Runner {
                     record.detail = String(describing: error)
                     try store.save(record)
                 }
+            }
+            if configuration.taskReports, let queue, let task = activeTask?.url ?? record.taskPath.map({ repo.root.appendingPathComponent($0) }) {
+                let summary = record.task?.split(separator: "\n").first.map { String($0.prefix(100)) } ?? "Improve workspace"
+                let taskRecords = (records + [record]).filter { $0.taskPath == record.taskPath }
+                let message = try taskRecords.compactMap(\.commit).last.map { try repo.git(["log", "-1", "--format=%B", $0]) }
+                    ?? (agent.executableName + ": " + summary)
+                try queue.report(task: task, records: records + [record], message: message)
             }
             records.append(record)
             emit("iteration_finished", record: record)
@@ -389,22 +407,7 @@ public final class Runner {
             try beginPhase("Setup")
             try addWorktree(worktree)
             let refs = try repo.refs()
-            let resolvedVerification: [String]
-            if let configured = config.verification {
-                resolvedVerification = configured
-            } else if config.layout != .io
-                && FileManager.default.fileExists(atPath: worktree.appendingPathComponent("Package.swift").path)
-            {
-                resolvedVerification = ["swift test"]
-            } else {
-                resolvedVerification = []
-            }
-            guard config.layout == .io || skipChecks || config.verification != nil || !resolvedVerification.isEmpty else {
-                record.terminal = true
-                throw AgentError.message(
-                    "No meaningful verification detected. Configure verification commands in \(agent.executableName).json, or use --skip-checks or set verification to [] to skip them (Swift packages use swift test automatically)."
-                )
-            }
+            let resolvedVerification = config.verificationCommands(at: worktree)
             func assertGit(at directory: URL) throws {
                 guard try repo.git(["rev-parse", "HEAD"], at: directory) == baseline,
                     try repo.git(["rev-parse", "--abbrev-ref", "HEAD"], at: directory) == "HEAD", try repo.refs() == refs

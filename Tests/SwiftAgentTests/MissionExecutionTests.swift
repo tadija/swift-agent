@@ -10,8 +10,10 @@ private struct NamedHarness: HarnessAdapter {
 
 final class MissionExecutionTests: RepositoryTestCase {
     func testDiscoveryResolutionAndCriteria() throws {
-        XCTAssertEqual(Set(Missions.all.map(\.name)).count, 5)
+        XCTAssertEqual(Set(Missions.all.map(\.name)).count, 7)
         XCTAssertThrowsError(try Missions.named("unknown"))
+        XCTAssertNotNil(try Missions.named("planning").completionCriteria)
+        XCTAssertThrowsError(try Missions.named("task-planning"))
         var config = Configuration()
         XCTAssertEqual(
             try config.mission(workspace: Workspace(at: checkout), agent: .testAgent), AgentDefinition.testAgent.mission)

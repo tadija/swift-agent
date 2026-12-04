@@ -11,6 +11,41 @@ final class WorkspaceTests: RepositoryTestCase {
     }
     func ordinary() throws { try FileManager.default.removeItem(at: checkout.appendingPathComponent(".git")) }
 
+    func testIODirectoryVariantsAcrossBackends() throws {
+        for backend in ["git", "git-local", "ordinary"] {
+            if backend == "ordinary" { try ordinary() }
+            try FileManager.default.createDirectory(at: checkout.appendingPathComponent(".InPuT"), withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: checkout.appendingPathComponent(".OUTPUT"), withIntermediateDirectories: true)
+            try write(".InPuT/source.txt", "Source")
+            var config = configuration(backend == "git" ? .git : .local, io: true)
+            config.gitBranch = backend == "ordinary" ? nil : "main"
+            config.verification = ["test -s .OUTPUT/result.txt"]
+            let record = try Runner(agent: .testAgent).run(at: checkout, configuration: config,
+                harness: FakeHarness { cwd in
+                    XCTAssertEqual(try String(contentsOf: cwd.appendingPathComponent("input/source.txt"), encoding: .utf8), "Source")
+                    try self.write("output/result.txt", "Result", at: cwd)
+                    return self.success()
+                }, dataDirectory: data)
+            XCTAssertTrue(record.succeeded, record.detail ?? record.outcome)
+            XCTAssertTrue(record.paths.contains(".OUTPUT/result.txt"))
+            XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent(".OUTPUT/result.txt"), encoding: .utf8), "Result")
+            for name in [".InPuT", ".OUTPUT"] { try FileManager.default.removeItem(at: checkout.appendingPathComponent(name)) }
+        }
+    }
+
+    func testConventionalDirectoryRejectsAmbiguityFilesAndSymlinks() throws {
+        for name in ["input", ".INPUT"] {
+            try FileManager.default.createDirectory(at: checkout.appendingPathComponent(name), withIntermediateDirectories: true)
+        }
+        XCTAssertThrowsError(try WorkspaceFiles.conventionalDirectory("input", in: checkout))
+        for name in ["input", ".INPUT"] { try FileManager.default.removeItem(at: checkout.appendingPathComponent(name)) }
+        try write(".Input", "Not a directory")
+        XCTAssertThrowsError(try WorkspaceFiles.conventionalDirectory("input", in: checkout))
+        try FileManager.default.removeItem(at: checkout.appendingPathComponent(".Input"))
+        try FileManager.default.createSymbolicLink(at: checkout.appendingPathComponent(".Input"), withDestinationURL: temporary)
+        XCTAssertThrowsError(try WorkspaceFiles.conventionalDirectory("input", in: checkout))
+    }
+
     func testOrdinaryLocalAndHistory() throws {
         try ordinary()
         var config = configuration()

@@ -37,7 +37,7 @@ case "$reported" in "$name $version"|"$name $version ("*")") ;; *) echo "Unexpec
 grep -F "Usage: $product " help.txt
 "$executable" init
 [ -s "$product.json" ]
-"$executable" missions documentation > mission.md
+"$executable" mission documentation > mission.md
 [ -s mission.md ]
 if [ -f "$root/Sources/$product/prompt.md" ]; then
   "$executable" config --prompt > prompt.md

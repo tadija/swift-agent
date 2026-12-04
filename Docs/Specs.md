@@ -35,7 +35,8 @@ Git publication supply backend-specific mechanics within the common Runner.
 No assignment is required to contain code or tests; checks can validate artifacts.
 Ordinary standard workspaces detect Swift packages; otherwise checks default to none.
 IO defaults to no checks unless configured.
-Git standard layout retains its explicit verification policy for compatibility.
+Standard Git workspaces also detect Swift packages. The CLI warns when verification
+is unconfigured and no automatic checks apply; explicit `[]` suppresses the warning.
 
 ## Git iteration contract
 
@@ -111,9 +112,9 @@ identity, and embedding guarantees. Build-time metadata and runtime configuratio
 remain separate; the entry point maps product defaults into `AgentDefinition`,
 and runtime overrides retain precedence. The generic executable has no default mission.
 
-The CLI exposes init, run, config, status, history, stop, doctor, missions, harnesses,
+The CLI exposes init, run, config, status, history, stop, doctor, mission, harness,
 schedule, and an optional source updater owned by SwiftAgentKit. `doctor` validates
-the resolved mission and availability of verification configuration before probing the
+the resolved mission and configuration before probing the
 harness; it does not run checks or verify authentication. Configuration diagnostics
 identify source files and unknown setting names. Relative/empty XDG base directories
 are ignored. Repository lock files must not be followed through symlinks. Source updates
@@ -144,7 +145,9 @@ the same iteration engine and acceptance checks; no execution strategy is added.
 
 [Mission discovery](Missions.md#personal-mission-discovery) uses direct regular
 Markdown files under `missions/` in the invocation workspace and
-`$XDG_CONFIG_HOME/<namespace>/missions` globally. The visible `missions/` directory
+`$XDG_CONFIG_HOME/<namespace>/missions` globally. Workspace directory discovery accepts any case and an optional leading dot for
+`missions`, `tasks`, `input`, and `output`; multiple matching variants are errors.
+Nondefault runtime path overrides select exact paths. The missions directory
 is shared across products in the workspace. Workspace names shadow user names,
 which shadow bundled names. Explicit prompt files and embedded fallback missions
 remain supported. Discovered missions never inherit shadowed bundled criteria.

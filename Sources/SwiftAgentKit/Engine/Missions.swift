@@ -25,6 +25,32 @@ public struct Mission: Sendable {
 public enum Missions {
     public static let all: [Mission] = [
         Mission(
+            name: "tasks", summary: "Fulfill queued Markdown assignments (tasks)",
+            markdown: """
+                # Tackle tasks
+                Use --layout tasks to process the configured task directory. Fulfill the active assignment,
+                inspect relevant workspace context, and verify its acceptance criteria. Work across attempts
+                as needed. Explain changes, verification, and any blockers concisely in the final response.
+                SwiftAgent owns queue transitions and task reports; do not edit them yourself.
+                """, completionCriteria: nil),
+        Mission(
+            name: "planning", summary: "Turn an idea into actionable Markdown tasks (standard)",
+            markdown: """
+                # Plan tasks from an idea
+                Read the idea supplied through project guidance (--instructions) and inspect relevant workspace
+                context. If no idea is supplied, explain the missing input and do not claim completion.
+                Reuse an existing workspace tasks directory (case-insensitive, optionally dot-prefixed, such as
+                Tasks/ or .tasks/); if none exists, create tasks/. If multiple variants exist, report the
+                ambiguity rather than choosing one. Write one concise Markdown assignment per task, using ordered descriptive filenames
+                such as 001-add-feature.md. Each assignment must include its objective, relevant context,
+                scope, dependencies by task filename, acceptance criteria, and appropriate verification.
+                Order prerequisites first. Make tasks independently understandable and small enough to execute.
+                Preserve existing assignments and avoid duplicates. Reserve task-report-template.md, tasks-report.md, and *-report.md for
+                engine reports. Plan only; do not implement the tasks. Use standard layout for this mission;
+                the resulting queue can then be executed with --mission tasks --layout tasks.
+                """,
+            completionCriteria: "The supplied idea is covered by actionable, ordered Markdown assignments in the workspace tasks directory, with explicit scope, dependencies, acceptance criteria, and verification."),
+        Mission(
             name: "documentation", summary: "Continuously improve project documentation (standard)",
             markdown: """
                 # Documentation improvement
@@ -81,7 +107,7 @@ public enum Missions {
         workspace: Workspace, agent: AgentDefinition = .generic, userDirectory: URL? = nil
     ) throws -> [Mission] {
         let user = userDirectory ?? Configuration.directory(for: agent).appendingPathComponent("missions")
-        let local = workspace.root.appendingPathComponent("missions")
+        let local = try WorkspaceFiles.conventionalDirectory("missions", in: workspace.root)
         var library = Dictionary(uniqueKeysWithValues: all.map { ($0.name, $0) })
         for (directory, origin) in [(user, "user"), (local, "workspace")] {
             guard FileManager.default.fileExists(atPath: directory.path) else { continue }
@@ -110,7 +136,7 @@ public enum Missions {
             let mission = try discover(workspace: workspace, agent: agent, userDirectory: userDirectory).first(where: {
                 $0.name == name
             })
-        else { throw AgentError.message("Unknown mission: \(name). Use missions to list available missions.") }
+        else { throw AgentError.message("Unknown mission: \(name). Use mission list to list available missions.") }
         return mission
     }
 
@@ -132,7 +158,7 @@ public enum Missions {
 
     public static func named(_ name: String) throws -> Mission {
         guard let mission = all.first(where: { $0.name == name }) else {
-            throw AgentError.message("Unknown mission: \(name). Use missions to list available missions.")
+            throw AgentError.message("Unknown mission: \(name). Use mission list to list available missions.")
         }
         return mission
     }

@@ -21,7 +21,7 @@ import PackageDescription
 
 let package = Package(
     name: "DocumentationAgent", platforms: [.macOS(.v13)], products: [.executable(name: "doc-agent", targets: ["doc-agent"])],
-    dependencies: [.package(url: "https://github.com/tadija/swift-agent.git", .upToNextMinor(from: "0.2.5"))],
+    dependencies: [.package(url: "https://github.com/tadija/swift-agent.git", .upToNextMinor(from: "0.2.6"))],
     targets: [
         .executableTarget(
             name: "doc-agent", dependencies: [.product(name: "SwiftAgentKit", package: "swift-agent")],

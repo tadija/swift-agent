@@ -2,6 +2,27 @@ import Foundation
 
 /// Lightweight filesystem support; ordinary workspaces deliberately have no rollback layer.
 enum WorkspaceFiles {
+    /// Resolve conventional workspace directories without depending on filesystem case rules.
+    static func conventionalDirectory(_ name: String, in root: URL) throws -> URL {
+        let matches = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+            .filter { url in
+                let filename = url.lastPathComponent.lowercased()
+                return filename == name || filename == "." + name
+            }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        guard matches.count <= 1 else {
+            throw AgentError.message("Ambiguous workspace \(name) directory: "
+                + matches.map(\.lastPathComponent).joined(separator: ", ") + ". Keep one variant or select an explicit path.")
+        }
+        let directory = root.appendingPathComponent(matches.first?.lastPathComponent ?? name)
+        try validatePath(directory, within: root)
+        if FileManager.default.fileExists(atPath: directory.path) {
+            guard try directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+                throw AgentError.message("Workspace \(name) path must be a directory: " + directory.path)
+            }
+        }
+        return directory
+    }
+
     /// A detached filesystem copy: reviewer mutations are never used for delivery.
     static func copyForReview(_ source: URL, to target: URL) throws {
         let source = source.standardizedFileURL.resolvingSymlinksInPath()
@@ -240,11 +261,7 @@ extension Runner {
                 }
             }
             let before = try inventory()
-            let verification =
-                skipChecks
-                ? []
-                : (config.verification
-                    ?? (fm.fileExists(atPath: workspace.appendingPathComponent("Package.swift").path) ? ["swift test"] : []))
+            let verification = skipChecks ? [] : config.verificationCommands(at: workspace)
             try phase("Baseline")
             try checks(skipChecks ? [] : (config.baseline ?? verification), baseline: true)
             guard try inventory() == before else { throw AgentError.message("Baseline checks modified workspace files") }

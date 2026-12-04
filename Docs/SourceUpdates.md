@@ -4,6 +4,32 @@ SwiftAgentKit provides `SourceUpdateConfiguration` and `SourceUpdater` for
 building and installing an executable from its trusted source repository.
 Applications opt in through CLI configuration or call the updater directly.
 
+## Install and update from source
+
+The [installation guide](Installation.md) covers Homebrew, binary downloads, and the
+initial source checkout. From the directory containing that checkout, choose a
+custom destination with:
+
+```sh
+INSTALL_DIR=/path/to/bin ./swift-agent/install.sh
+```
+
+The installer builds a release binary, checks its version, and installs it to
+`~/.local/bin` by default. `PRODUCT_NAME`, `PACKAGE_DIR`, and `INSTALL_DIR` can be
+set in the environment; package paths are independent of the current directory.
+Keep the installation directory on your `PATH`. The installed executable needs
+no source checkout.
+
+To rebuild an existing source installation from the configured repository's `main`:
+
+```sh
+swift-agent update
+```
+
+This requires Git and Swift 6.4+; it builds from source rather than downloading a
+release binary. For Homebrew installations, use `brew update && brew upgrade swift-agent`.
+For manual binary installations, replace the executable with a newer verified archive.
+
 ## Opt in
 
 Use the [minimal agent example](BuildTooling.md). Its optional declaration is:

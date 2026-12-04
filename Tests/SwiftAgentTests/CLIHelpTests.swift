@@ -6,6 +6,12 @@ final class CLIHelpTests: XCTestCase {
         let text = AgentCLI.helpText(agent: .generic, sourceUpdateEnabled: true, scaffoldingEnabled: true, help: CLIHelp())
         XCTAssertTrue(text.contains("swift-agent run --mission documentation --count 3"))
         XCTAssertTrue(text.contains("agent package with init NAME"))
+        XCTAssertTrue(text.contains("mission list|NAME"))
+        XCTAssertTrue(text.contains("harness          List built-in harness availability"))
+        XCTAssertFalse(text.contains("harnesses        List"))
+        XCTAssertTrue(text.contains("swift-agent mission documentation"))
+        XCTAssertFalse(text.contains("missions [NAME]"))
+        XCTAssertFalse(text.contains("swift-agent missions"))
         XCTAssertTrue(text.contains("update           Update"))
     }
 
