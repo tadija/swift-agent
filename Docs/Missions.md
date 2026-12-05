@@ -57,7 +57,7 @@ project's documentation style. Leave the workspace unchanged if no useful fix ex
 ```
 
 To reuse it, set `"prompt": "mission.md"` in `swag.json`. See the
-[example prompt](Examples/PROMPT.md) and [runtime configuration](Examples/swag.json).
+[example prompts](Examples/prompts.md) and [runtime configuration](Examples/swag-standard.json).
 To distribute it as a standalone executable, use
 `swag init my-agent` and edit `Sources/my-agent/prompt.md`; see
 [agent scaffolding](BuildTooling.md#agent-project-scaffolding).
@@ -73,7 +73,7 @@ swag run --prompt mission.md --mode io --count 10 \
 ```
 
 Configure artifact checks for stronger completion assurance. The
-[finite IO configuration](Examples/finite-io.json) demonstrates output existence
+[finite IO configuration](Examples/swag-io.json) demonstrates output existence
 checks; add content or schema validation appropriate to your assignment.
 Continuous missions instead stop at execution limits or repeated empty attempts
 or failures. See [operations](Operations.md) for stopping and recovery.

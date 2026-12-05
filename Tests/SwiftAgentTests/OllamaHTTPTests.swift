@@ -6,9 +6,12 @@ import XCTest
 #endif
 
 final class OllamaHTTPTests: XCTestCase {
+    override func invokeTest() {
+        ExecutionContext.$isRequested.withValue({ CLISignals.requested != 0 }) { super.invokeTest() }
+    }
     override func tearDown() {
         OllamaURLProtocol.handler = nil
-        Cancellation.requested = 0
+        CLISignals.requested = 0
         super.tearDown()
     }
 
@@ -57,7 +60,7 @@ final class OllamaHTTPTests: XCTestCase {
             try OllamaHTTP.post(
                 host: "http://localhost:11434", endpoint: "api/chat", body: [:], timeout: 0.1, configuration: config))
         XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 2)
-        Cancellation.requested = 1
+        CLISignals.requested = 1
         XCTAssertThrowsError(
             try OllamaHTTP.post(
                 host: "http://localhost:11434", endpoint: "api/chat", body: [:], timeout: 10, configuration: config))

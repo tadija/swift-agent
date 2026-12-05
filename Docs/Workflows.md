@@ -49,7 +49,7 @@ For a custom reviewer, configure its command separately from the executor:
 
 Reviewers reuse the usual harness/Ollama settings without adapter-specific rewrites.
 Reviewer selection uses
-normal permission delivery, independently of an executor's `--yolo` flag. Reusing a
+normal permission mode, independently of an executor's `--yolo` flag. Reusing a
 harness name is allowed; review is a separate invocation, not a conversation.
 
 A disposable copy prevents reviewer edits from entering accepted deliverables;
@@ -92,9 +92,9 @@ events. Existing history retains diagnostics under the existing retention policy
 Workspace paths and task filenames are included, so treat the event stream as
 local operational data.
 
-Every event has `schemaVersion: 1`, `type`, ISO-8601 `timestamp`, `sessionID`, and
+Every event has `schemaVersion: 2`, `type`, ISO-8601 `timestamp`, `sessionID`, and
 `workspace`. Iteration events also have `iterationID`, `branch`, `harness`, `delivery`,
-`mode`, `outcome`, `terminal`, `checkCount`, and `failedCheckCount`, `baselineCheckCount`, and `failedBaselineCheckCount`; `phase` and `taskPath`
+`mode`, optional `gitAction`, `outcome`, `terminal`, `checkCount`, and `failedCheckCount`, `baselineCheckCount`, and `failedBaselineCheckCount`; `phase` and `taskPath`
 appear when applicable. Optional fields are omitted rather than encoded as null.
 Consumers should ignore unknown fields and event types.
 
@@ -121,6 +121,10 @@ JSONL uses the same exit codes as human output; an empty task queue succeeds.
 
 ## Tasks mode
 
+Copy the [tasks configuration](Examples/swag-tasks.json) to `swag.json` and
+adapt its verification commands to your project. Add Markdown assignments to
+the queue:
+
 ```text
 tasks/
     001-first-task.md
@@ -131,7 +135,7 @@ tasks/
 
 ```sh
 swag run --mode tasks --count 10
-swag run --mode tasks --delivery git --git-action push --count 10
+swag run --mode tasks --delivery git --action push --count 10
 ```
 
 Reports are enabled by default. Set `"taskReports": false` in `swag.json`

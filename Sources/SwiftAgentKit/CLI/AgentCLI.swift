@@ -8,7 +8,7 @@ public enum AgentCLI {
                 "\(agent.executableName) run --mission documentation --count 3",
                 "\(agent.executableName) run --mission release-notes --mode io --count 5",
                 "\(agent.executableName) run --prompt mission.md --harness codex",
-                "\(agent.executableName) run --prompt mission.md --delivery git --git-action pr",
+                "\(agent.executableName) run --prompt mission.md --delivery git --action pr",
                 "\(agent.executableName) mission documentation > mission.md",
             ]
         return """
@@ -41,16 +41,16 @@ public enum AgentCLI {
               --harness NAME                    codex, claude, pi, opencode, gemini, ollama, or custom
               --ollama-model NAME               Installed Ollama model with tool support
               --ollama-host URL                 Ollama server URL
-              --mode LAYOUT                   standard, io, or tasks (default: \(agent.defaultMode.rawValue))
-              --git-action ACTION                   commit, push, or pr (default: \(Configuration(agent: agent).gitAction.rawValue))
-              --delivery MODE                       local or git (default: \(Configuration(agent: agent).delivery.rawValue))
+              --mode MODE                       standard, io, or tasks (default: \(agent.defaultMode.rawValue))
+              --action ACTION                   commit, push, or pr (default: \(Configuration(agent: agent).gitAction.rawValue))
+              --delivery DELIVERY               local or git (default: \(Configuration(agent: agent).delivery.rawValue))
               --branch NAME --base REV           Working branch and starting revision / PR base
               --force                           Adopt an existing target branch from its tip
               --identity VALUE                  \"Name <email>\" or git for configured Git identity
               --prompt PATH                     Use custom mission Markdown (instead of --mission)
               --instructions TEXT               Override configured project guidance
               --skip-checks                     Skip both baseline and verification commands
-              --yolo                            Enable permissive delivery (Ollama already allows shell commands)
+              --yolo                            Enable permissive harness permissions (Ollama already allows shell commands)
 
             Config options:
               --prompt                          Print the full prompt with instructions and recent history
@@ -127,6 +127,18 @@ public enum AgentCLI {
                 return 1
             }
         }
+        CLISignals.install()
+        return ExecutionContext.$isRequested.withValue({ CLISignals.requested != 0 }) {
+            execute(
+                agent: agent, arguments: arguments, version: version, sourceUpdate: sourceUpdate,
+                scaffoldingVersion: scaffoldingVersion, overview: overview, help: help)
+        }
+    }
+
+    private static func execute(
+        agent: AgentDefinition, arguments: [String], version: String?, sourceUpdate: SourceUpdateConfiguration?,
+        scaffoldingVersion: String?, overview: String?, help: String
+    ) -> Int32 {
         var structuredOutput = false
         var eventSessionID = UUID().uuidString.lowercased()
         func writeEvent(_ event: ExecutionEvent) {
@@ -139,7 +151,6 @@ public enum AgentCLI {
                 FileHandle.standardOutput.write(Data([0x0a]))
             }
         }
-        Cancellation.install()
         do {
             let args = arguments
             let commands = [
@@ -178,12 +189,7 @@ public enum AgentCLI {
                     }
                 case "init":
                     guard args.count == 1 else { throw AgentError.message("init takes no options") }
-                    let destination = directory.appendingPathComponent("\(agent.executableName).json")
-                    let encoder = JSONEncoder()
-                    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-                    var data = try encoder.encode(Configuration(agent: agent))
-                    data.append(0x0A)
-                    try data.write(to: destination, options: .withoutOverwriting)
+                    let destination = try Configuration(agent: agent).writeNew(at: directory, agent: agent)
                     print("Created \(destination.path)")
                 case "mission":
                     guard args.count == 2 else { throw AgentError.message("Use mission list or mission NAME") }
@@ -258,9 +264,9 @@ public enum AgentCLI {
                                 throw AgentError.message("--mode must be standard, io, or tasks")
                             }
                             configuration.mode = mode
-                        case "--git-action":
+                        case "--action":
                             guard let action = GitAction(rawValue: value) else {
-                                throw AgentError.message("--git-action must be commit, push, or pr")
+                                throw AgentError.message("--action must be commit, push, or pr")
                             }
                             configuration.gitAction = action
                         case "--delivery":
@@ -300,24 +306,24 @@ public enum AgentCLI {
                     guard !(options.contains("--mission") && options.contains("--prompt")),
                         !(options.contains("--harness") && options.contains("--harnesses"))
                     else { throw AgentError.message("Choose --mission or --prompt, and --harness or --harnesses") }
-                    let workspace = try Workspace(at: directory)
-                    try configuration.validate(workspace: workspace)
-                    _ = try configuration.mission(workspace: workspace, agent: agent)
-                    let harnesses = try Harnesses.selectAll(configuration: configuration, directory: directory, yolo: yolo)
                     if !skipChecks { warnIfVerificationIsUnset(configuration) }
                     if yolo { report("YOLO mode enabled.") }
-                    report(
-                        "Harnesses: \(harnesses.map(\.name).joined(separator: ", ")). Up to \(configuration.maxIterations) iterations…"
-                    )
-                    let records = try runner.runSession(
-                        at: directory, configuration: configuration, harnesses: harnesses, deadline: deadline, force: force,
-                        skipChecks: skipChecks, onEvent: { event in if structuredOutput { writeEvent(event) } },
-                        onProgress: { message in FileHandle.standardError.write(Data((message + "\n").utf8)) }
+                    let request = RunRequest(
+                        directory: directory, configuration: configuration, deadline: deadline, force: force,
+                        skipChecks: skipChecks, yolo: yolo)
+                    let result = try runner.execute(
+                        request, onEvent: { event in if structuredOutput { writeEvent(event) } },
+                        onHarnessesSelected: { names in
+                            report(
+                                "Harnesses: \(names.joined(separator: ", ")). Up to \(configuration.maxIterations) iterations…")
+                        }, onProgress: { message in FileHandle.standardError.write(Data((message + "\n").utf8)) }
                     ) { record in
                         report(
                             "\(record.outcome) on \(record.branch)\(record.commit.map { " (\($0))" } ?? "") [\(record.harness)]"
                         )
-                        if let checkout = record.checkout, record.delivery == .local && !record.paths.isEmpty && record.succeeded {
+                        if let checkout = record.checkout,
+                            record.delivery == .local && !record.paths.isEmpty && record.succeeded
+                        {
                             report("Changes left in \(checkout)")
                         }
                         if let url = record.pullRequest { report("Pull request: \(url)") }
@@ -338,17 +344,13 @@ public enum AgentCLI {
                         }
                         if let detail = record.detail { report(detail) }
                     }
-                    guard Cancellation.requested == 0 else { return 130 }
+                    guard CLISignals.requested == 0, result.stopReason != .cancelled else { return 130 }
+                    let records = result.records
                     guard let record = records.last else {
-                        if configuration.mode == .tasks, Cancellation.requested == 0 {
-                            report("No tasks remain or the execution window ended.")
-                            return 0
-                        }
-                        if let deadline, Date() >= deadline {
-                            report("Execution window ended before an iteration started.")
-                            return 0
-                        }
-                        return 130
+                        report(
+                            result.stopReason == .queueEmpty
+                                ? "No tasks remain." : "Execution window ended before an iteration started.")
+                        return 0
                     }
                     let changes = records.filter { $0.succeeded && !$0.paths.isEmpty }.count
                     let failures = records.filter { !$0.succeeded || $0.terminal }.count
@@ -356,21 +358,14 @@ public enum AgentCLI {
                     if record.outcome == "completed", !record.terminal {
                         report(configuration.mode == .tasks ? "Task completed." : "Mission completed.")
                     }
-                    if records.count < configuration.maxIterations && !record.terminal && record.outcome != "completed" {
-                        let emptyStreak = records.reversed().prefix { $0.succeeded && $0.paths.isEmpty }.count
-                        let failureStreak = records.reversed().prefix { !$0.succeeded }.count
-                        if emptyStreak >= configuration.saturationLimit {
+                    if records.count < configuration.maxIterations {
+                        switch result.stopReason {
+                        case .saturationLimit:
                             report("Stopped after \(configuration.saturationLimit) consecutive attempts without a candidate.")
-                        }
-                        switch record.outcome {
-                        case "harness_failed", "verification_failed", "rejected", "review_rejected", "review_failed":
-                            if failureStreak >= configuration.failureLimit {
-                                report("Stopped after \(configuration.failureLimit) consecutive failures.")
-                            }
+                        case .failureLimit: report("Stopped after \(configuration.failureLimit) consecutive failures.")
                         default: break
                         }
                     }
-                    if record.outcome == "cancelled" { return 130 }
                     if record.terminal { return 1 }
                     if !record.succeeded { return 1 }
                 case "schedule":
@@ -432,20 +427,14 @@ public enum AgentCLI {
                     }
                 case "doctor":
                     guard args.count == 1 else { throw AgentError.message("doctor takes no options") }
-                    let repository = try Workspace(at: directory)
-                    let configuration = try Configuration.load(workspace: repository, agent: agent)
-                    try configuration.validate(workspace: repository)
-                    _ = try configuration.mission(workspace: repository, agent: agent)
-                    let harnesses = try Harnesses.selectAll(configuration: configuration, directory: directory)
+                    let diagnostics = try runner.diagnose(at: directory)
+                    let configuration = diagnostics.configuration
                     warnIfVerificationIsUnset(configuration)
-                    let reviewer = try Harnesses.selectReviewer(configuration: configuration, directory: directory)
-                    try reviewer?.detect(in: directory)
-                    for harness in harnesses { try harness.detect(in: directory) }
                     func describe(_ commands: [String]?) -> String? {
                         commands.map { $0.isEmpty ? "skipped" : $0.joined(separator: "; ") }
                     }
                     print(
-                        "Workspace (\(repository.isGit ? "Git" : "ordinary directory")) and mission OK. Harnesses: \(harnesses.map(\.name).joined(separator: ", ")). Baseline: \(describe(configuration.baseline) ?? "same as verification"). Verification: \(describe(configuration.verification) ?? (!configuration.verificationCommands(at: directory).isEmpty ? "swift test (automatic)" : "skipped"))"
+                        "Workspace (\(diagnostics.isGit ? "Git" : "ordinary directory")) and mission OK. Harnesses: \(diagnostics.harnesses.joined(separator: ", ")). Baseline: \(describe(configuration.baseline) ?? "same as verification"). Verification: \(describe(configuration.verification) ?? (!configuration.verificationCommands(at: directory).isEmpty ? "swift test (automatic)" : "skipped"))"
                     )
                 case "history":
                     guard args.count == 1 else { throw AgentError.message("history takes no options") }
@@ -461,7 +450,7 @@ public enum AgentCLI {
                             "Session: \(record.sessionID)\nBranch: \(record.branch)\nOutcome: \(record.outcome)\nHarness: \(record.harness)"
                         )
                         print(
-                            "Delivery: \(record.delivery.rawValue). Mode: \(record.mode?.rawValue ?? "standard"). Git action: \(record.gitAction?.rawValue ?? "none")"
+                            "Delivery: \(record.delivery.rawValue). Mode: \(record.mode.rawValue). Git action: \(record.gitAction?.rawValue ?? "none")"
                         )
                         if let checkout = record.checkout { print("Checkout: \(checkout)") }
                         if let url = record.pullRequest { print("Pull request: \(url)") }
@@ -482,7 +471,7 @@ public enum AgentCLI {
             if structuredOutput {
                 writeEvent(
                     ExecutionEvent(
-                        type: "failure", sessionID: eventSessionID, workspace: FileManager.default.currentDirectoryPath,
+                        type: .failure, sessionID: eventSessionID, workspace: FileManager.default.currentDirectoryPath,
                         outcome: "run_failed"))
             }
             FileHandle.standardError.write(Data("\(agent.executableName): \(error)\n".utf8))
@@ -491,5 +480,14 @@ public enum AgentCLI {
 
         return 0
 
+    }
+}
+
+enum CLISignals {
+    nonisolated(unsafe) static var requested: Int32 = 0
+    static func install() {
+        requested = 0
+        signal(SIGINT) { _ in CLISignals.requested = 1 }
+        signal(SIGTERM) { _ in CLISignals.requested = 1 }
     }
 }

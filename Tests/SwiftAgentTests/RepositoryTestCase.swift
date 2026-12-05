@@ -9,13 +9,16 @@ struct FakeHarness: HarnessAdapter {
 }
 
 class RepositoryTestCase: XCTestCase {
+    override func invokeTest() {
+        ExecutionContext.$isRequested.withValue({ CLISignals.requested != 0 }) { super.invokeTest() }
+    }
     var temporary: URL!
     var checkout: URL!
     var data: URL!
     let commands = CommandRunner()
 
     override func setUpWithError() throws {
-        Cancellation.requested = 0
+        CLISignals.requested = 0
         temporary = FileManager.default.temporaryDirectory.appendingPathComponent("swag-tests-" + UUID().uuidString)
         checkout = temporary.appendingPathComponent("project")
         data = temporary.appendingPathComponent("state")
@@ -29,7 +32,7 @@ class RepositoryTestCase: XCTestCase {
         try git(["commit", "-m", "Initial"])
     }
     override func tearDownWithError() throws {
-        Cancellation.requested = 0
+        CLISignals.requested = 0
         if let temporary { try? FileManager.default.removeItem(at: temporary) }
     }
     func write(_ path: String, _ content: String, at root: URL? = nil) throws {

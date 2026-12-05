@@ -5,13 +5,11 @@ your-agent / swag ─── SwiftAgentKit ─── ProcessSupport (C)
 ```
 
 `SwiftAgentKit` provides the engine and CLI APIs through one library product and
-one `import SwiftAgentKit`. Its sources are organized into `Engine` and `CLI`
-folders within the same module.
+one `import SwiftAgentKit`. The module contains the execution engine, product tooling and reusable CLI.
 
 The engine handles the workspace lifecycle, harnesses, native Ollama tool loop,
 processes, checks, commits, limits, history, recovery, and schedules. The CLI
-handles parsing, terminal output, signal installation, return codes, and source
-updates. Executables own process exit. `AgentProductPlugin` provides embedded
+handles parsing, terminal output, signal installation and return codes. Executables own process exit. `AgentProductPlugin` provides embedded
 missions and typed product metadata. The library depends only on Foundation,
 platform facilities, and internal C process support.
 There is no dependency on a specialized application.
@@ -39,15 +37,15 @@ let agent = AgentDefinition(
     name: "Documentation Agent", executableName: "doc-agent", mission: "Improve one missing or incorrect usage example.")
 var configuration = try Configuration.load(workspace: Workspace(at: directory), agent: agent)
 configuration.maxIterations = 3
-let harness = try Harnesses.select(configuration: configuration, directory: directory)
-let records = try Runner(agent: agent).runSession(
-    at: directory, configuration: configuration, harness: harness, onProgress: { print($0) }, onIteration: { print($0.outcome) }
-)
+let session = Runner(agent: agent).start(RunRequest(directory: directory, configuration: configuration))
+for await event in session.events { print(event.type) }
+let result = try await session.result.value
+print(result.stopReason, result.records.count)
 ```
 
 Use `Configuration(agent: agent)` for defaults without loading files. Create or
 load configuration with the same agent to apply its identity and stop defaults.
-`Runner.run` executes one iteration; `runSession` executes a bounded sequence.
+`Runner.run` executes one iteration; `execute` executes a bounded sequence.
 `Runner.prompt`, `status`, `history`, and `stop` provide repository operations.
 `Record` and `Check` report results, including session identity, harness, delivery,
 outcome, phase timings, destination checkout, and pull-request URL.
@@ -57,12 +55,20 @@ Implement `HarnessAdapter` for a custom harness, or use `Harnesses` for built-in
 CLI integrations and Ollama. `CommandRunner` and `CommandResult` provide bounded
 subprocess execution. Errors use `AgentError`.
 
-Process and harness APIs are synchronous. Cancellation is cooperative through
-`Cancellation` and repository stop markers, with process-group termination and
-bounded grace periods. Programmatic callers install signal handlers explicitly
-with `Cancellation.install()`. Cancellation state is process-wide: run one session
-at a time in an embedding process. Concurrent sessions within one process and
-task-local cancellation are not supported.
+`Runner` is a synchronous, non-Sendable object. Keep it on its owning actor or thread.
+The Sendable session handle can be shared for observation and cancellation.
+Each `start` creates a session with its own engine callbacks and cancellation state.
+Blocking process and harness work runs on a background queue. The single-reader
+event stream buffers events until consumed and finishes on success or error.
+Setup errors propagate through the result and can occur before the first lifecycle event.
+The result distinguishes an empty task queue, deadline, cancellation, iteration and
+consecutive-stop limits, mission completion, timeout and terminal failure.
+Call `session.cancel()` to request cancellation, then await the result for cleanup.
+A custom harness can poll `ExecutionContext.isCancellationRequested` during synchronous work.
+Dropping the handle or ending event consumption leaves execution running.
+Repository locks serialize access by rejecting conflicting sessions.
+Synchronous clients can call `Runner.execute(_:harnesses:reviewer:onEvent:onHarnessesSelected:onProgress:onIteration:)`
+with the same request and optional custom adapters.
 
 An explicit `dataDirectory` replaces the resolved state root. Supply distinct
 roots for distinct agents when overriding it.
@@ -76,7 +82,7 @@ Applications can set `AgentDefinition(defaultDelivery: .git, defaultBranch: "doc
 to override the engine's local-on-current-branch defaults. CLI options, repository
 config, and user config take precedence. Build metadata may declare `delivery` and
 `gitBranch`; pass their generated values to those initializer arguments. See
-[delivery options](Configuration.md#delivery-modes-and-branches).
+[delivery options](Configuration.md#delivery-and-branches).
 
 Definitions contain a display name, executable name, optional Markdown mission,
 and optional commit identity, branch/state namespaces, and consecutive
@@ -109,7 +115,7 @@ of a statically linked binary. Supply the version display string through `AgentC
 embedded mission. Product/executable identity comes from `AgentDefinition`.
 See [source updater lifecycle and trust boundary](SourceUpdates.md).
 
-`AgentCLI.run` accepts an optional `scaffoldingVersion` capability. Only the generic executable supplies its embedded product version; downstream entry points omit it. Project generation remains internal to the CLI implementation, separate from the runtime engine. The existing no-argument `init` configuration command remains available to downstream products.
+`AgentCLI.run` accepts an optional `scaffoldingVersion` capability. Only the generic executable supplies its embedded product version; downstream entry points omit it. Programmatic clients can generate packages with `AgentProject.generate(identifier:name:at:dependencyVersion:repository:)`. The existing no-argument `init` configuration command remains available to downstream products.
 
 ## Workspace APIs
 
@@ -120,10 +126,12 @@ mission text, completion criteria, and provenance together with
 uses this same resolver.
 
 Set `configuration.delivery = .local` or `.git`, `configuration.gitAction = .commit`,
-and `configuration.mode = .standard` or `.io` independently. IO path overrides
+and `configuration.mode = .standard`, `.io`, or `.tasks` independently. IO path overrides
 are `inputPath` and `outputPath`. `AgentDefinition` accepts `defaultGitAction` and
 `defaultMode`.
-Records include the selected delivery and optional `gitAction`/`mode` metadata.
+Use `Runner.diagnose(at:)` to resolve a mission and probe its configured adapters.
+Use `Configuration.writeNew(at:agent:)` to create a configuration file.
+Records include the selected mode and delivery, plus the Git action when applicable.
 Ordinary standard execution has no rollback.
 
 Specialized Git agents can declare `"delivery": "git", "gitAction": "commit"` and a
@@ -133,10 +141,9 @@ definition defaults when adopting those product fields.
 Mission library and finite sessions use the shared Runner. `Missions.all` and
 `Missions.named(_:)` expose compiled Markdown and optional completion criteria.
 Set `Configuration.missionName`, `completionCriteria`, or `harnesses` as needed.
-`Runner.runSession(at:configuration:...)` selects configured adapters;
-`runSession(at:configuration:harnesses:...)` accepts an ordered nonempty collection
-of adapters for embedding and deterministic tests. The existing single-adapter APIs
-remain compatible and explicitly use their supplied adapter. `Record.succeeded`
+`Runner.execute(_:)` selects configured adapters;
+supply `harnesses:` for an explicit, ordered collection of adapters.
+`Record.succeeded`
 includes `completed`; consumers switching on outcome strings should handle it.
 Completion does not set `terminal`, which continues to indicate an operational stop.
 
@@ -162,7 +169,7 @@ point; it does not change parsing, mission selection, or runtime configuration.
 
 ## Review, tasks, and execution events
 
-Runner session overloads accept an optional `reviewer: any HarnessAdapter` and
+Execution methods accept an optional `reviewer: any HarnessAdapter` and
 `onEvent: (ExecutionEvent) -> Void` callback. Omitted reviewer adapters are selected
 from `Configuration.reviewerHarness`; custom review uses `reviewerCommand`.
 Callbacks execute synchronously. Existing `onProgress` and trailing `onIteration`
@@ -173,8 +180,8 @@ var configuration = Configuration()
 configuration.mode = .tasks
 configuration.maxIterations = 10
 configuration.reviewerHarness = "claude"
-let records = try Runner().runSession(
-    at: directory, configuration: configuration, onEvent: { event in print(event.type, event.sessionID) })
+let result = try Runner().execute(
+    RunRequest(directory: directory, configuration: configuration), onEvent: { event in print(event.type, event.sessionID) })
 ```
 
 `Missions.discover(workspace:agent:)` and the workspace-aware `Missions.named`
@@ -182,14 +189,13 @@ resolve the effective personal library; `Missions.all` and `Missions.named(_:)`
 retain the bundled-only API. Mission values expose immutable `origin` and optional `sourcePath`.
 `Configuration.resolvedMission` returns the effective criteria after applying
 runtime overrides; there is no separate bundled-only criteria property.
-`Record.review` and `Record.taskPath` decode as nil for existing history.
+History uses the current record schema, including required mode, delivery and session identity.
 `ExecutionEvent` is Codable; CLI encoding uses ISO-8601 dates. See
 [workflows](Workflows.md) for the event schema and lifecycle guarantees.
 
 Products can select `.tasks` through `AgentDefinition.defaultMode` or generated
 `agent.json` mode metadata. Queue path and reviewer are runtime settings, as
-with executor harness selection. Downstream callers need no source changes to
-keep existing behavior. Exhaustive mode switches must add `.tasks`; consumers
+with executor harness selection. Exhaustive mode switches must add `.tasks`; consumers
 interpreting outcomes should handle review and task-transition failures.
 
 Products can opt into concise top-level help by passing `overview:` to `CLIHelp`.

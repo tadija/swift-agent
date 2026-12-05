@@ -20,18 +20,20 @@ final class TasksTests: RepositoryTestCase {
         config.taskReports = false
         config.verification = []
         config.maxIterations = 3
-        let records = try Runner().runSession(at: checkout, configuration: config,
-            harness: FakeHarness { _ in
+        let records = try Runner().execute(
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
+            harnesses: [FakeHarness { _ in
                 CommandResult(status: 0, output: "Verify workspace\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
-            }, dataDirectory: data)
+            }]).records
         XCTAssertEqual(records.count, 1)
         XCTAssertEqual(records.first?.outcome, "completed")
         XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/done/001-first.md").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/001-first-report.md").path))
         XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent("tasks/tasks-report.md"), encoding: .utf8), "Existing summary")
         try FileManager.default.removeItem(at: checkout.appendingPathComponent("tasks/tasks-report.md"))
-        let empty = try Runner().runSession(at: checkout, configuration: config,
-            harness: FakeHarness { _ in XCTFail("Empty queue must not execute"); return self.success() }, dataDirectory: data)
+        let empty = try Runner().execute(
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
+            harnesses: [FakeHarness { _ in XCTFail("Empty queue must not execute"); return self.success() }]).records
         XCTAssertTrue(empty.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/tasks-report.md").path))
     }
@@ -44,10 +46,11 @@ final class TasksTests: RepositoryTestCase {
         config.mode = .tasks
         config.verification = []
         config.maxIterations = 3
-        let records = try Runner().runSession(at: checkout, configuration: config,
-            harness: FakeHarness { _ in
+        let records = try Runner().execute(
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
+            harnesses: [FakeHarness { _ in
                 CommandResult(status: 0, output: "Verify {{outcome}} literally\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
-            }, dataDirectory: data)
+            }]).records
         XCTAssertEqual(records.count, 1)
         XCTAssertEqual(records.first?.outcome, "completed")
         let report = try String(contentsOf: checkout.appendingPathComponent("tasks/001-first-report.md"), encoding: .utf8)
@@ -122,13 +125,13 @@ final class TasksTests: RepositoryTestCase {
             config.maxIterations = 10
             var events: [ExecutionEvent] = []
             var calls = 0
-            let records = try Runner().runSession(
-                at: checkout, configuration: config,
-                harness: FakeHarness { cwd in
+            let records = try Runner().execute(
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
+            harnesses: [FakeHarness { cwd in
                     calls += 1
                     try self.write("value.txt", "task \(calls)", at: cwd)
                     return CommandResult(status: 0, output: "Fulfill task\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
-                }, dataDirectory: data, onEvent: { events.append($0) })
+                }], onEvent: { events.append($0) }).records
             let report = try String(contentsOf: checkout.appendingPathComponent("tasks/001-first-report.md"), encoding: .utf8)
             XCTAssertTrue(report.contains("Outcome: completed"))
             XCTAssertTrue(report.contains("Fulfill task"))
@@ -146,7 +149,7 @@ final class TasksTests: RepositoryTestCase {
             )
             XCTAssertEqual(
                 records.compactMap(\.taskPath), ["001-first", "002-second", "003-third"].map { "tasks/wip/" + $0 + ".md" })
-            XCTAssertEqual(events.filter { $0.type == "task_completed" }.count, 3)
+            XCTAssertEqual(events.filter { $0.type == .taskCompleted }.count, 3)
             XCTAssertEqual(events.last?.outcome, "tasks_empty")
             XCTAssertTrue(
                 FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/done/003-third.md").path))
@@ -158,29 +161,29 @@ final class TasksTests: RepositoryTestCase {
         var config = Configuration()
         config.mode = .tasks
         config.verification = []
-        let partial = try Runner().runSession(
-            at: checkout, configuration: config,
-            harness: FakeHarness { cwd in
+        let partial = try Runner().execute(
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
+            harnesses: [FakeHarness { cwd in
                 try self.write("value.txt", "partial", at: cwd)
                 return self.success()
-            }, dataDirectory: data)
+            }]).records
         XCTAssertEqual(partial.first?.outcome, "changed")
         XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/wip/001-first.md").path))
         var resumed = false
-        let failed = try Runner().runSession(
-            at: checkout, configuration: config,
-            harness: FakeHarness { _ in CommandResult(status: 1, output: "failed", timedOut: false) }, dataDirectory: data,
-            onEvent: { if $0.type == "task_resumed" { resumed = true } })
+        let failed = try Runner().execute(
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
+            harnesses: [FakeHarness { _ in CommandResult(status: 1, output: "failed", timedOut: false) }],
+            onEvent: { if $0.type == .taskResumed { resumed = true } }).records
         XCTAssertTrue(resumed)
         XCTAssertEqual(failed.first?.outcome, "harness_failed")
         let report = try String(contentsOf: checkout.appendingPathComponent("tasks/001-first-report.md"), encoding: .utf8)
         XCTAssertTrue(report.contains("harness_failed"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/002-second-report.md").path))
-        let finished = try Runner().runSession(
-            at: checkout, configuration: config,
-            harness: FakeHarness { _ in
+        let finished = try Runner().execute(
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
+            harnesses: [FakeHarness { _ in
                 CommandResult(status: 0, output: "Already fulfilled\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
-            }, dataDirectory: data)
+            }]).records
         XCTAssertEqual(finished.first?.outcome, "completed", finished.first?.detail ?? "")
         XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/done/001-first.md").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/002-second.md").path))
@@ -213,11 +216,11 @@ final class TasksTests: RepositoryTestCase {
         let cancelled = try Runner().run(
             at: checkout, configuration: config,
             harness: FakeHarness { _ in
-                Cancellation.requested = SIGTERM
+                CLISignals.requested = SIGTERM
                 return self.success()
             }, dataDirectory: data)
         XCTAssertEqual(cancelled.outcome, "cancelled")
-        Cancellation.requested = 0
+        CLISignals.requested = 0
         let rejected = try Runner().run(
             at: checkout, configuration: config,
             harness: FakeHarness { cwd in
@@ -238,11 +241,11 @@ final class TasksTests: RepositoryTestCase {
         config.mode = .tasks
         config.verification = []
         config.maxIterations = 5
-        let records = try Runner().runSession(
-            at: checkout, configuration: config,
-            harness: FakeHarness { _ in
+        let records = try Runner().execute(
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
+            harnesses: [FakeHarness { _ in
                 CommandResult(status: 0, output: "Already fulfilled\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
-            }, dataDirectory: data)
+            }]).records
         XCTAssertEqual(records.count, 3)
         XCTAssertTrue(records.allSatisfy { $0.outcome == "completed" })
     }

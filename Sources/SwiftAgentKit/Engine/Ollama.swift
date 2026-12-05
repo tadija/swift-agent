@@ -123,7 +123,7 @@ enum OllamaHTTP {
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         task.resume()
         while ready.wait(timeout: .now() + 0.05) == .timedOut {
-            if Cancellation.shouldStop {
+            if ExecutionContext.isCancellationRequested {
                 task.cancel();
                 throw AgentError.message("Ollama request cancelled")
             }

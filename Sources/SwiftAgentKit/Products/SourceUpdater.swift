@@ -29,7 +29,7 @@ public struct SourceUpdateConfiguration: Sendable {
     }
 }
 
-/// Source installation belongs to CLI infrastructure, never the agent runtime or build plugins.
+/// Build and atomically install a trusted source product.
 public struct SourceUpdater {
     public let configuration: SourceUpdateConfiguration
     public let agent: AgentDefinition
@@ -85,7 +85,7 @@ public struct SourceUpdater {
         try files.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? files.removeItem(at: temporary) }
         let source = temporary.appendingPathComponent("source")
-        func checkCancellation() throws { guard !Cancellation.shouldStop else { throw AgentError.message("Update cancelled") } }
+        func checkCancellation() throws { guard !ExecutionContext.isCancellationRequested else { throw AgentError.message("Update cancelled") } }
         func checked(_ arguments: [String], at directory: URL) throws -> String {
             try checkCancellation()
             let result = try run(arguments, directory)

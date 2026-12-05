@@ -31,10 +31,10 @@ models, paid APIs, installed agent CLIs, or Ollama server are needed.
 `SwiftAgentTests` covers Git isolation, ref integrity, process termination, limits,
 checks, protected paths, prompts, configuration, history, recovery, scheduling,
 harness selection, and Ollama tools. `SwiftAgentPublicTests` imports only the
-public engine to verify independent product integration.
-`HistoryCompatibilityTests` covers omitted/null legacy metadata, current-format
-round trips, invalid records, status/history/prompt access, continued runs and
-interruption recovery using existing history.
+public engine to verify independent product integration. It runs concurrent workspaces,
+cancels a single session, consumes typed events and checks that rotating task executors
+receive independent review before their tasks move to the done directory.
+
 
 `HarnessSelectionTests` checks built-in argument mappings and detection in both
 permission modes, including Ollama configuration. `cli-commands-smoke.sh` tests
@@ -85,7 +85,7 @@ belong in the consuming application's repository. Keep metadata/mission/default
 assertions and a small installed-product smoke test there; shared Git fixtures,
 review, JSONL, task, rotation, and stopping regressions stay in this suite.
 
-## Delivery modes
+## Delivery
 
 `DeliveryTests` checks local snapshots and index preservation, repeated local
 iterations, retained worktrees, checked-out branch commits, explicit branch
@@ -181,3 +181,9 @@ limit configured in `.swift-format`. Format and check Swift files with:
 swift format format --in-place --recursive Package.swift Sources Tests Plugins
 swift format lint --strict --recursive Package.swift Sources Tests Plugins
 ```
+
+## Continuous integration
+
+Branch pushes and pull requests run unit tests on macOS and Linux. Release
+validation enables external integration tests and runs all build-tool, product,
+and CLI smoke checks against release builds before binary packaging and publication.

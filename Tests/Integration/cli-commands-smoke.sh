@@ -2,10 +2,10 @@
 set -eu
 # CLI commands; fake executables validate actual argv and working directories.
 # No installed coding harness, model, credentials, or network is used.
-agent=${1:?usage: cli-commands-smoke.sh /absolute/path/to/swift-agent}
+agent=${1:?usage: cli-commands-smoke.sh /absolute/path/to/swag}
 # The old flag must fail before invoking a harness.
-if "$agent" run --git-action commit >/dev/null 2>&1; then
-    echo 'Obsolete --git-action flag was accepted' >&2
+if "$agent" run --action commit >/dev/null 2>&1; then
+    echo 'Obsolete --action flag was accepted' >&2
     exit 1
 fi
 fixture=$(mktemp -d)
@@ -289,7 +289,7 @@ printf '%s\n' '{}' > swag.json
 grep -q 'Execution window ended before an iteration started.' "$fixture/expired-window"
 
 # Every value option rejects a missing value, and boolean switches take no value.
-for option in --mode --git-action --delivery --prompt --ollama-model --ollama-host --instructions --identity --branch --base --count --harness --duration --until --unknown; do
+for option in --mode --action --delivery --prompt --ollama-model --ollama-host --instructions --identity --branch --base --count --harness --duration --until --unknown; do
   if "$agent" run "$option" > "$fixture/incomplete" 2>&1; then exit 1; fi
   grep -q 'Unknown or incomplete option' "$fixture/incomplete"
 done
@@ -313,7 +313,7 @@ grep -q 'Config Fixture' "$fixture/layered-config"
 if grep -Eq 'GLOBAL_GUIDANCE|missing-global-ref|Global Fixture|swag/global|"false"' "$fixture/layered-config"; then exit 1; fi
 export SWIFT_AGENT_TEST_PROMPT="$fixture/layered-prompt"
 cp swag.json "$fixture/precedence-config"
-"$agent" run --delivery git --git-action commit --count 1 --branch swag/cli --base main --identity git --harness codex > "$fixture/precedence-run"
+"$agent" run --delivery git --action commit --count 1 --branch swag/cli --base main --identity git --harness codex > "$fixture/precedence-run"
 grep -q 'committed on swag/cli' "$fixture/precedence-run"
 [ "$(grep -c ' on swag/cli' "$fixture/precedence-run")" = 1 ]
 [ "$(git show -s --format='%an <%ae>|%cn <%ce>' swag/cli)" = 'Fixture User <fixture@example.invalid>|Fixture User <fixture@example.invalid>' ]

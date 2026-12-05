@@ -70,8 +70,9 @@ final class DeliveryTests: RepositoryTestCase {
     func testLocalIterationsContinueFromPreviousFileChanges() throws {
         var configuration = config(.local)
         configuration.maxIterations = 3
-        let records = try Runner(agent: .testAgent).runSession(
-            at: checkout, configuration: configuration, harness: edit(), dataDirectory: data)
+        let records = try Runner(agent: .testAgent).execute(
+            RunRequest(directory: checkout, configuration: configuration, dataDirectory: data),
+            harnesses: [edit()]).records
         XCTAssertEqual(records.map(\.outcome), ["changed", "no_candidate", "no_candidate"])
         XCTAssertEqual(try git(["rev-list", "--all", "--count"]), "1")
     }
@@ -176,13 +177,13 @@ final class DeliveryTests: RepositoryTestCase {
         var configuration = config(.git, action: .pr)
         configuration.maxIterations = 2
         var iteration = 0
-        let records = try runner.runSession(
-            at: checkout, configuration: configuration,
-            harness: FakeHarness { cwd in
+        let records = try runner.execute(
+            RunRequest(directory: checkout, configuration: configuration, dataDirectory: data),
+            harnesses: [FakeHarness { cwd in
                 iteration += 1
                 try self.write("value.txt", "iteration \(iteration)\n", at: cwd)
                 return self.success()
-            }, dataDirectory: data)
+            }]).records
         XCTAssertEqual(records.map(\.outcome), ["pr_opened", "pr_opened"])
         XCTAssertEqual(created, 1)
         XCTAssertTrue(try XCTUnwrap(topic).hasPrefix("swag-project-change-"))
@@ -295,8 +296,9 @@ final class DeliveryTests: RepositoryTestCase {
         _ = try remote()
         var configuration = config(.git, action: .push, branch: "topic")
         configuration.maxIterations = 10
-        let records = try Runner(agent: .testAgent).runSession(
-            at: checkout, configuration: configuration, harness: edit(), dataDirectory: data)
+        let records = try Runner(agent: .testAgent).execute(
+            RunRequest(directory: checkout, configuration: configuration, dataDirectory: data),
+            harnesses: [edit()]).records
         XCTAssertEqual(records.count, 3)
         XCTAssertEqual(records.map(\.outcome), ["pushed", "pushed", "pushed"])
         XCTAssertEqual(records.map { $0.paths.isEmpty }, [false, true, true])

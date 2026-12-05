@@ -103,7 +103,7 @@ Local changes remain in the selected checkout; use `Record.checkout` or CLI
 output to locate retained `checkout-ID` worktrees for other branches. Push and PR
 modes preserve a committed result on delivery failure. Retry using the recorded
 branch; PR delivery reuses an open PR for that head/base. See
-[delivery options](Configuration.md#delivery-modes-and-branches).
+[delivery options](Configuration.md#delivery-and-branches).
 
 Normal rejected attempts discard their isolated
 changes after saving bounded diagnostics, as required by the verification contract.

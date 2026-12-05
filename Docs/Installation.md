@@ -2,15 +2,16 @@
 
 ## Homebrew
 
-Install precompiled binaries with the [Homebrew tap](https://github.com/tadija/homebrew-tap):
+Once the corresponding release and formula are available, install precompiled binaries with the [Homebrew tap](https://github.com/tadija/homebrew-tap):
 
 ```sh
 brew tap tadija/tap
-brew install swag
+brew install swift-agent
 ```
 
-If Homebrew requires trust, run `brew trust --formula tadija/tap/swag` and retry.
-No Swift compiler is needed. Update with `brew update && brew upgrade swag`.
+If Homebrew requires trust, run `brew trust --formula tadija/tap/swift-agent` and retry.
+The `swift-agent` formula installs the `swag` command.
+No Swift compiler is needed. Update with `brew update && brew upgrade swift-agent`.
 
 ## Download a binary
 

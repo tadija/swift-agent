@@ -24,11 +24,11 @@ final class ReviewExecutionTests: RepositoryTestCase {
         XCTAssertEqual(record.checks.count, 1)
         let types = events.map(\.type)
         XCTAssertLessThan(
-            try XCTUnwrap(types.firstIndex(of: "verification_finished")), try XCTUnwrap(types.firstIndex(of: "review_started")))
+            try XCTUnwrap(types.firstIndex(of: .verificationFinished)), try XCTUnwrap(types.firstIndex(of: .reviewStarted)))
         XCTAssertLessThan(
-            try XCTUnwrap(types.firstIndex(of: "review_finished")), try XCTUnwrap(types.firstIndex(of: "delivery_finished")))
-        XCTAssertEqual(types.first, "run_started")
-        XCTAssertEqual(types.last, "run_finished")
+            try XCTUnwrap(types.firstIndex(of: .reviewFinished)), try XCTUnwrap(types.firstIndex(of: .deliveryFinished)))
+        XCTAssertEqual(types.first, .runStarted)
+        XCTAssertEqual(types.last, .runFinished)
         XCTAssertEqual(Set(events.map(\.sessionID)).count, 1)
         let history = try Runner(agent: .testAgent).history(at: checkout, dataDirectory: data)
         XCTAssertEqual(history.first?.review?.outcome, "accepted")
@@ -40,7 +40,7 @@ final class ReviewExecutionTests: RepositoryTestCase {
             config.verification = []
             let reviewer = FakeHarness { cwd in
                 if kind == "edits" { try self.write("value.txt", "reviewer edit", at: cwd) }
-                if kind == "cancel" { Cancellation.requested = SIGTERM }
+                if kind == "cancel" { CLISignals.requested = SIGTERM }
                 let output = kind == "malformed" ? "looks good" : "{\"accepted\":\(kind != "reject"),\"reason\":\"Reviewed\"}"
                 return CommandResult(status: kind == "exit" ? 1 : 0, output: output, timedOut: kind == "timeout")
             }
@@ -57,7 +57,7 @@ final class ReviewExecutionTests: RepositoryTestCase {
             XCTAssertNil(record.commit)
             XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent("value.txt"), encoding: .utf8), "before\n")
             XCTAssertNotNil(record.review)
-            Cancellation.requested = 0
+            CLISignals.requested = 0
         }
     }
 

@@ -1,12 +1,13 @@
 {
-  "missionName": "data-extraction",
   "mode": "io",
   "delivery": "local",
+  "missionName": "data-extraction",
   "harnesses": ["codex", "claude"],
   "maxIterations": 10,
   "baseline": [],
   "verification": [
     "test -s output/records.json",
     "test -s output/report.md"
-  ]
+  ],
+  "instructions": "Make output artifacts easy to trace back to their inputs. Distinguish source facts from assumptions and flag missing information."
 }

@@ -8,30 +8,32 @@ import ProcessSupport
 
 public enum AgentError: Error, CustomStringConvertible {
     case message(String)
+    case cancelled
+    case workspaceBusy
+    case timedOut
     public var description: String {
         switch self {
         case .message(let value): return value
+        case .cancelled: return "cancelled"
+        case .workspaceBusy: return "Another agent run holds this workspace's lock"
+        case .timedOut: return "timed_out"
         }
     }
 }
 
-public enum Cancellation {
-    public nonisolated(unsafe) static var requested: Int32 = 0
-    public nonisolated(unsafe) static var stopFile: URL?
-    public static var shouldStop: Bool {
-        requested != 0 || stopFile.map { FileManager.default.fileExists(atPath: $0.path) } == true
+public enum ExecutionContext {
+    @TaskLocal static var stopFile: URL?
+    @TaskLocal static var isRequested: @Sendable () -> Bool = { false }
+    public static var isCancellationRequested: Bool {
+        Task.isCancelled || isRequested() || stopFile.map { FileManager.default.fileExists(atPath: $0.path) } == true
     }
     static func remaining(until deadline: TimeInterval) throws -> TimeInterval {
-        if shouldStop { throw AgentError.message("cancelled") }
+        if isCancellationRequested { throw AgentError.cancelled }
         let remaining = deadline - ProcessInfo.processInfo.systemUptime
-        guard remaining > 0 else { throw AgentError.message("timed_out") }
+        guard remaining > 0 else { throw AgentError.timedOut }
         return remaining
     }
 
-    public static func install() {
-        signal(SIGINT) { _ in Cancellation.requested = 1 }
-        signal(SIGTERM) { _ in Cancellation.requested = 1 }
-    }
 }
 
 public struct CommandResult {
@@ -94,7 +96,7 @@ public final class CommandRunner {
                 if errno == EINTR { continue }
                 throw AgentError.message("Cannot wait for child process")
             }
-            if ProcessInfo.processInfo.systemUptime >= deadline || (cancellable && Cancellation.shouldStop) {
+            if ProcessInfo.processInfo.systemUptime >= deadline || (cancellable && ExecutionContext.isCancellationRequested) {
                 expired = ProcessInfo.processInfo.systemUptime >= deadline
                 kill(-pid, SIGTERM)
                 let grace = ProcessInfo.processInfo.systemUptime + 1

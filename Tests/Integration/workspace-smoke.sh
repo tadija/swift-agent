@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-agent=${1:?usage: workspace-smoke.sh /absolute/path/to/swift-agent}
+agent=${1:?usage: workspace-smoke.sh /absolute/path/to/swag}
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT HUP INT TERM
 export XDG_CONFIG_HOME="$fixture/config"
@@ -58,7 +58,7 @@ git commit -qm Initial
 git init -q --bare "$fixture/remote.git"
 git remote add origin "$fixture/remote.git"
 for action in commit push pr; do
-  "$agent" run --delivery git --git-action "$action" --mode io --branch "artifacts-$action" > "$fixture/$action"
+  "$agent" run --delivery git --action "$action" --mode io --branch "artifacts-$action" > "$fixture/$action"
   git diff --name-only main "artifacts-$action" > "$fixture/paths"
   [ "$(cat "$fixture/paths")" = output/nested/artifact.bin ]
 done

@@ -56,7 +56,7 @@ struct OllamaTools {
     }
 
     func checkBudget() throws {
-        guard !Cancellation.shouldStop else { throw AgentError.message("Ollama iteration cancelled") }
+        guard !ExecutionContext.isCancellationRequested else { throw AgentError.message("Ollama iteration cancelled") }
         guard ProcessInfo.processInfo.systemUptime < deadline else { throw AgentError.message("Ollama iteration timed out") }
     }
 

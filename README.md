@@ -2,18 +2,16 @@
 
 You define the mission. SwiftAgent handles the execution.
 
-SwiftAgent is a Swift framework and CLI for iterative workspace automation.
+SwiftAgent is a native Swift toolkit for iterative workspace automation. 
+The `swag` CLI runs on the same API available to applications.
 Give it a Markdown mission: it runs bounded attempts, verifies results, records
 outcomes, and delivers accepted changes. Use it in a Git repository or an ordinary
 directory to improve a project, refine artifacts, or process a queue of tasks.
 
-Choose Codex, Claude Code, Pi, OpenCode, Gemini, native Ollama, or a custom command.
+Choose Codex, Claude Code, Pi, OpenCode, Gemini, [native Ollama](Docs/Configuration.md#ollama), or a custom command.
 There are no external Swift package dependencies.
 
 [Install SwiftAgent](Docs/Installation.md) with Homebrew, a binary download, or a source build.
-
-Before running a mission, install and authenticate a supported coding agent CLI,
-or [configure Ollama](Docs/Configuration.md#ollama).
 
 ## Run your first mission
 
@@ -79,7 +77,7 @@ swag run --mode tasks --count 10
 swag run --mission documentation --delivery git --branch improvements/docs --identity git
 
 # Push a topic branch and open a pull request (requires gh).
-swag run --mission documentation --delivery git --git-action pr
+swag run --mission documentation --delivery git --action pr
 
 # Rotate executors and independently review their changes.
 swag run --mission documentation --count 6 --harnesses codex,claude --reviewer claude

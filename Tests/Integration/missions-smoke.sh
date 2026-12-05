@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-agent=${1:?usage: missions-smoke.sh /absolute/path/to/swift-agent}
+agent=${1:?usage: missions-smoke.sh /absolute/path/to/swag}
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT HUP INT TERM
 export XDG_CONFIG_HOME="$fixture/config"

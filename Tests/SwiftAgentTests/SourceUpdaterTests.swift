@@ -3,6 +3,9 @@ import XCTest
 @testable import SwiftAgentKit
 
 final class SourceUpdaterTests: XCTestCase {
+    override func invokeTest() {
+        ExecutionContext.$isRequested.withValue({ CLISignals.requested != 0 }) { super.invokeTest() }
+    }
     let files = FileManager.default
     let agent = AgentDefinition(name: "Fixture Agent", executableName: "fixture")
     let sha = String(repeating: "a", count: 40)
@@ -22,7 +25,7 @@ final class SourceUpdaterTests: XCTestCase {
         try files.createDirectory(at: root, withIntermediateDirectories: false)
         defer {
             try? files.removeItem(at: root);
-            Cancellation.requested = 0
+            CLISignals.requested = 0
         }
         let destination = root.appendingPathComponent("fixture")
         let build = root.appendingPathComponent("build")
@@ -98,7 +101,7 @@ final class SourceUpdaterTests: XCTestCase {
                             }
                         }
                         if args.last == "--version" {
-                            if failure == "cancel" { Cancellation.requested = 1 }
+                            if failure == "cancel" { CLISignals.requested = 1 }
                             if failure == "replace" {
                                 try files.moveItem(at: destination, to: root.appendingPathComponent("saved"));
                                 try files.createDirectory(at: destination, withIntermediateDirectories: false)
@@ -180,7 +183,7 @@ final class SourceUpdaterTests: XCTestCase {
 
     func testSignalInterruptionTerminatesProcessAndPreservesInstallation() throws {
         try fixture { _, destination, build, updater in
-            Cancellation.install()
+            CLISignals.install()
             let runner = CommandRunner()
             var temporary: URL?
             let start = Date()
@@ -192,7 +195,7 @@ final class SourceUpdaterTests: XCTestCase {
             XCTAssertLessThan(Date().timeIntervalSince(start), 5)
             XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), "old binary")
             XCTAssertFalse(files.fileExists(atPath: try XCTUnwrap(temporary).path))
-            Cancellation.requested = 0
+            CLISignals.requested = 0
             try updater.update(executable: destination) { args, _ in result(args, build) }
         }
     }

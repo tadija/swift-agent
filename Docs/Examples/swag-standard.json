@@ -1,0 +1,14 @@
+{
+  "mode": "standard",
+  "delivery": "local",
+  "gitAction": "commit",
+  "missionName": "documentation",
+  "harness": "codex",
+  "maxIterations": 100,
+  "failureLimit": 3,
+  "saturationLimit": 2,
+  "verification": [
+    "swift test"
+  ],
+  "instructions": "Keep workspace changes focused on the mission. Check affected examples and references against the implementation."
+}

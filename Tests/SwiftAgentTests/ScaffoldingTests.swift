@@ -12,7 +12,7 @@ final class ScaffoldingTests: XCTestCase {
         }
         var writes = 0
         XCTAssertThrowsError(
-            try Scaffolding.generate(arguments: ["failed"], version: "0.2.0", directory: root) { data, url in
+            try AgentProject.generate(identifier: "failed", name: nil, at: root.appendingPathComponent("failed"), dependencyVersion: "0.2.0", repository: nil) { data, url in
                 writes += 1
                 if writes == 2 { throw CocoaError(.fileWriteOutOfSpace) }
                 try data.write(to: url)

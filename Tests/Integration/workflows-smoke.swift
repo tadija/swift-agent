@@ -105,7 +105,7 @@ try require(
     "Missing run boundaries")
 try require(stream.last?["outcome"] as? String == "tasks_empty", "Queue did not empty")
 try require(Set(stream.compactMap { $0["sessionID"] as? String }).count == 1, "Session identifiers differ")
-try require(stream.allSatisfy { $0["schemaVersion"] as? Int == 1 }, "Schema version missing")
+try require(stream.allSatisfy { $0["schemaVersion"] as? Int == 2 }, "Schema version missing")
 try require(run(["status"]).output.contains("Reviewed deliverable"), "Review reason missing from status")
 let claimed = stream.filter { $0["type"] as? String == "task_claimed" }.compactMap { $0["taskPath"] as? String }
 try require(claimed == ["tasks/wip/001-first.md", "tasks/wip/002-second.md"], "Task order incorrect")

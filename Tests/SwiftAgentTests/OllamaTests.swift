@@ -163,7 +163,7 @@ final class OllamaTests: RepositoryTestCase {
             return [:]
         }
         XCTAssertTrue(try adapter.run(prompt: "test", cwd: checkout, timeout: -1).timedOut)
-        Cancellation.requested = 1
+        CLISignals.requested = 1
         XCTAssertThrowsError(try adapter.run(prompt: "test", cwd: checkout, timeout: 10))
     }
 

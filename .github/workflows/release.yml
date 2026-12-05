@@ -9,7 +9,12 @@ concurrency:
   group: binary-release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  validate:
+    uses: ./.github/workflows/test.yml
+    with:
+      full: true
   release:
+    needs: validate
     permissions:
       contents: write
     uses: ./.github/workflows/binary-release.yml

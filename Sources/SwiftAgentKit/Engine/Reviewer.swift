@@ -49,7 +49,7 @@ extension Runner {
                 # Project guidance (subordinate to evaluation constraints)
                 \(configuration.instructions)
                 # Context
-                Delivery: \(record.delivery.rawValue). Mode: \(record.mode?.rawValue ?? "standard").
+                Delivery: \(record.delivery.rawValue). Mode: \(record.mode.rawValue).
                 IO paths (when applicable): input \(configuration.inputPath), output \(configuration.outputPath).
                 Executor: \(record.harness). Task: \(record.taskPath ?? "none").
                 Executor report: \(record.task ?? "none")
@@ -58,9 +58,9 @@ extension Runner {
                 # Verification results (empty means no project checks configured)
                 \(checks)
                 """
-            let response = try reviewer.run(prompt: prompt, cwd: directory, timeout: Cancellation.remaining(until: deadline))
-            _ = try Cancellation.remaining(until: deadline)
-            guard !response.timedOut else { throw AgentError.message("timed_out") }
+            let response = try reviewer.run(prompt: prompt, cwd: directory, timeout: ExecutionContext.remaining(until: deadline))
+            _ = try ExecutionContext.remaining(until: deadline)
+            guard !response.timedOut else { throw AgentError.timedOut }
             guard response.status == 0 else { throw AgentError.message("Reviewer exited \(response.status)") }
             guard try WorkspaceFiles.inventory(directory, excludingMetadata: false) == before else {
                 throw AgentError.message("Reviewer modified its evaluation workspace")
@@ -76,7 +76,7 @@ extension Runner {
             record.review = ReviewResult(
                 harness: reviewer.name, outcome: verdict.accepted ? "accepted" : "rejected",
                 reason: String(verdict.reason.prefix(8192)))
-            emit("review_finished", record: record, outcome: record.review?.outcome)
+            emit(.reviewFinished, record: record, outcome: record.review?.outcome)
             if !verdict.accepted {
                 record.outcome = "review_rejected"
                 throw AgentError.message("Independent review rejected the candidate: " + verdict.reason)
@@ -86,7 +86,7 @@ extension Runner {
                 let reason = String(describing: error)
                 record.review = ReviewResult(harness: reviewer.name, outcome: "failed", reason: String(reason.prefix(8192)))
                 record.outcome = ["cancelled", "timed_out"].contains(reason) ? reason : "review_failed"
-                emit("review_finished", record: record, outcome: "failed")
+                emit(.reviewFinished, record: record, outcome: "failed")
             }
             throw error
         }

@@ -35,7 +35,7 @@ final class PromptTests: RepositoryTestCase {
                     XCTAssertEqual(prompt, preview)
                     return self.success()
                 }, dataDirectory: data,
-                onEvent: { event in if event.type == "delivery_finished" { deliveryOutcome = event.outcome } })
+                onEvent: { event in if event.type == .deliveryFinished { deliveryOutcome = event.outcome } })
             XCTAssertEqual(record.outcome, "no_candidate", record.detail ?? "")
             XCTAssertEqual(deliveryOutcome, record.outcome)
         }
@@ -58,8 +58,9 @@ final class PromptTests: RepositoryTestCase {
                 return self.success()
             }
             XCTAssertThrowsError(
-                try Runner(agent: .testAgent).runSession(
-                    at: checkout, configuration: config, harness: harness, dataDirectory: data))
+                try Runner(agent: .testAgent).execute(
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
+            harnesses: [harness]))
             XCTAssertFalse(FileManager.default.fileExists(atPath: data.path))
         }
     }

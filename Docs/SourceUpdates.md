@@ -27,7 +27,7 @@ swag update
 ```
 
 This requires Git and Swift 6.4+; it builds from source rather than downloading a
-release binary. For Homebrew installations, use `brew update && brew upgrade swag`.
+release binary. For Homebrew installations, use `brew update && brew upgrade swift-agent`.
 For manual binary installations, replace the executable with a newer verified archive.
 
 ## Opt in
@@ -62,9 +62,7 @@ let status = AgentCLI.run(agent: agent, version: "Documentation Agent 1.0.0", so
 ```
 
 Or call `SourceUpdater(configuration: update, agent: agent).update(executable: url)`
-directly. The CLI installs cancellation signal handlers; direct callers can use
-`Cancellation.install()` and the `Cancellation` API when they own signal
-handling. The executable/product name and validation display name derive from the
+directly. The CLI owns signal handling; programmatic updates observe Swift task cancellation. The executable/product name and validation display name derive from the
 agent definition; there is no second identity configuration. The SwiftPM
 executable product must have the same name as `agent.executableName`. Release is
 the build configuration used for source updates.

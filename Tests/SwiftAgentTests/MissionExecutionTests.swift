@@ -53,11 +53,15 @@ final class MissionExecutionTests: RepositoryTestCase {
             }
         }
         let runner = Runner()
-        let records = try runner.runSession(at: checkout, configuration: config, harnesses: adapters, dataDirectory: data)
+        let records = try runner.execute(
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
+            harnesses: adapters).records
         XCTAssertEqual(records.map(\.harness), ["first", "second"])
         XCTAssertEqual(records.map(\.outcome), ["changed", "completed"])
         XCTAssertTrue(records.last!.paths.isEmpty)
-        let resumed = try runner.runSession(at: checkout, configuration: config, harnesses: adapters, dataDirectory: data)
+        let resumed = try runner.execute(
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
+            harnesses: adapters).records
         XCTAssertEqual(resumed.map(\.harness), ["first"])
         XCTAssertEqual(resumed.first?.outcome, "completed")
     }
@@ -148,11 +152,14 @@ final class MissionExecutionTests: RepositoryTestCase {
         let second = NamedHarness(name: "continuous") { _, _ in
             CommandResult(status: 0, output: "Review\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
         }
-        let records = try Runner(agent: .testAgent).runSession(
-            at: checkout, configuration: config, harnesses: [first, second], dataDirectory: data)
+        let records = try Runner(agent: .testAgent).execute(
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
+            harnesses: [first, second]).records
         XCTAssertEqual(records.map(\.harness), ["failure", "continuous", "failure", "continuous", "failure"])
         XCTAssertFalse(records.contains { $0.outcome == "completed" })
-        XCTAssertThrowsError(try Runner().runSession(at: checkout, configuration: config, harnesses: [], dataDirectory: data))
+        XCTAssertThrowsError(try Runner().execute(
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
+            harnesses: []))
         config.harnesses = []
         XCTAssertThrowsError(try config.validate())
         config.harnesses = ["unknown"]

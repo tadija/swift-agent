@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-agent=${1:?usage: delivery-smoke.sh /absolute/path/to/swift-agent}
+agent=${1:?usage: delivery-smoke.sh /absolute/path/to/swag}
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT HUP INT TERM
 export XDG_CONFIG_HOME="$fixture/config"
@@ -44,18 +44,18 @@ grep -q 'changed on main' "$fixture/local"
 [ -z "$(git diff --cached)" ]
 [ "$(cat value.txt)" = after ]
 git restore value.txt
-"$agent" run --delivery git --git-action commit > "$fixture/commit"
+"$agent" run --delivery git --action commit > "$fixture/commit"
 grep -q 'committed on main' "$fixture/commit"
 [ -z "$(git status --porcelain)" ]
 export DELIVERY_VALUE=develop
-"$agent" run --delivery git --git-action commit --branch develop > "$fixture/develop"
+"$agent" run --delivery git --action commit --branch develop > "$fixture/develop"
 grep -q 'committed on develop' "$fixture/develop"
 [ "$(git show develop:value.txt)" = develop ]
 [ "$(cat value.txt)" = after ]
 git init -q --bare "$fixture/remote.git"
 git remote add origin "$fixture/remote.git"
 export DELIVERY_VALUE=pushed
-"$agent" run --branch develop --delivery git --git-action push > "$fixture/push"
+"$agent" run --branch develop --delivery git --action push > "$fixture/push"
 grep -q 'pushed on develop' "$fixture/push"
 [ "$(git --git-dir="$fixture/remote.git" rev-parse develop)" = "$(git rev-parse develop)" ]
 [ ! -e "$DELIVERY_GH_LOG" ]
@@ -71,13 +71,13 @@ grep -q 'changed on main' "$fixture/override"
 cp "$fixture/original-config" swag.json
 git restore value.txt
 export DELIVERY_VALUE=pr
-"$agent" run --delivery git --git-action pr > "$fixture/pr-run"
+"$agent" run --delivery git --action pr > "$fixture/pr-run"
 grep -q 'pr_opened on swag-change-' "$fixture/pr-run"
 topic=$(sed -n 's/^pr_opened on \([^ ]*\).*/\1/p' "$fixture/pr-run")
 grep -q -- "--head $topic --base main" "$DELIVERY_GH_LOG"
 grep -q 'https://github.com/fixture/repo/pull/1' "$fixture/pr-run"
 export DELIVERY_VALUE=updated-pr
-"$agent" run --delivery git --git-action pr --branch "$topic" > "$fixture/pr-update"
+"$agent" run --delivery git --action pr --branch "$topic" > "$fixture/pr-update"
 [ "$(grep -c '^pr create ' "$DELIVERY_GH_LOG")" = 1 ]
 [ "$(git symbolic-ref --short HEAD)" = main ]
 # Removed delivery options and the push property must fail instead of being normalized.

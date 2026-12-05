@@ -21,3 +21,26 @@ public enum ExecutionWindow {
         return date
     }
 }
+
+public struct WorkspaceDiagnostics {
+    public let configuration: Configuration
+    public let isGit: Bool
+    public let harnesses: [String]
+    public let reviewer: String?
+}
+
+extension Runner {
+    /// Resolve the mission and probe every configured harness without executing an iteration.
+    public func diagnose(at directory: URL) throws -> WorkspaceDiagnostics {
+        let workspace = try Workspace(at: directory)
+        let configuration = try Configuration.load(workspace: workspace, agent: agent)
+        try configuration.validate(workspace: workspace)
+        _ = try configuration.resolvedMission(workspace: workspace, agent: agent)
+        let harnesses = try Harnesses.selectAll(configuration: configuration, directory: directory)
+        let reviewer = try Harnesses.selectReviewer(configuration: configuration, directory: directory)
+        try reviewer?.detect(in: directory)
+        for harness in harnesses { try harness.detect(in: directory) }
+        return WorkspaceDiagnostics(
+            configuration: configuration, isGit: workspace.isGit, harnesses: harnesses.map(\.name), reviewer: reviewer?.name)
+    }
+}

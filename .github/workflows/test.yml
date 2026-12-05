@@ -1,5 +1,14 @@
 name: Swift
-on: [push, pull_request]
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_call:
+    inputs:
+      full:
+        description: Run complete integration and release-build checks
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -19,8 +28,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: swift --version
-      - name: Complete test suite
-        run: SWIFT_AGENT_INTEGRATION_TESTS=1 swift test --parallel --num-workers 4 --xunit-output "$RUNNER_TEMP/swag-tests.xml"
+      - name: Test suite
+        env:
+          SWIFT_AGENT_INTEGRATION_TESTS: ${{ inputs.full && '1' || '0' }}
+        run: swift test --parallel --num-workers 4 --xunit-output "$RUNNER_TEMP/swag-tests.xml"
       - name: Save test timings
         if: always()
         uses: actions/upload-artifact@v4
@@ -29,27 +40,41 @@ jobs:
           path: ${{ runner.temp }}/swag-tests.xml
           if-no-files-found: ignore
       - run: sh Tests/Integration/build-tool-smoke.sh
+        if: inputs.full
       - run: sh Tests/Integration/build-stamp-smoke.sh
+        if: inputs.full
       - run: sh Tests/Integration/scaffolding-smoke.sh
+        if: inputs.full
       - run: sh Tests/Integration/package-consumer-smoke.sh
+        if: inputs.full
       - run: sh Tests/Integration/source-update-smoke.sh
+        if: inputs.full
       - name: Build and install CLI
+        if: inputs.full
         run: |
           swift build -c release --product swag
           mkdir -p /tmp/swag-bin
           cp .build/release/swag /tmp/swag-bin/
       - run: sh Tests/Integration/generic-cli-smoke.sh /tmp/swag-bin/swag
+        if: inputs.full
       - run: sh Tests/Integration/cli-commands-smoke.sh /tmp/swag-bin/swag
+        if: inputs.full
       - run: sh Tests/Integration/delivery-smoke.sh /tmp/swag-bin/swag
+        if: inputs.full
       - run: sh Tests/Integration/workspace-smoke.sh /tmp/swag-bin/swag
+        if: inputs.full
       - run: sh Tests/Integration/missions-smoke.sh /tmp/swag-bin/swag
+        if: inputs.full
       - run: swift Tests/Integration/workflows-smoke.swift /tmp/swag-bin/swag
+        if: inputs.full
       - name: Package tested CLI
+        if: inputs.full
         run: |
           mkdir -p dist/swag
           cp /tmp/swag-bin/swag README.md LICENSE dist/swag/
           tar -czf "dist/swag-$(uname -s)-$(uname -m).tar.gz" -C dist swag
       - uses: actions/upload-artifact@v4
+        if: inputs.full
         with:
           name: swag-${{ matrix.os }}
           path: dist/*.tar.gz

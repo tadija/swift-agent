@@ -14,7 +14,7 @@ struct RepositoryLock {
         }
         guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
             close(descriptor)
-            throw AgentError.message("Another agent run holds this workspace's lock")
+            throw AgentError.workspaceBusy
         }
     }
     func release() {
@@ -23,17 +23,17 @@ struct RepositoryLock {
     }
 }
 
-public struct Check: Codable {
+public struct Check: Codable, Sendable {
     public let command: String
     public let status: Int32
     public let output: String
 }
 
-public struct Record: Codable {
+public struct Record: Codable, Sendable {
     public let id: String
     public var delivery: Delivery = .git
     public var gitAction: GitAction?
-    public var mode: ExecutionMode?
+    public var mode: ExecutionMode = .standard
     public var checkout: String?
     public var pullRequest: String?
     public let sessionID: String
@@ -66,42 +66,7 @@ extension Record {
         ["completed", "changed", "committed", "pushed", "pr_opened", "no_candidate"].contains(outcome)
     }
 
-    private enum CodingKeys: String, CodingKey {
-        case gitAction, mode, review, taskPath
-        case id, delivery, checkout, pullRequest, sessionID, harness, terminal, repository, branch, started, finished, phase
-        case phaseSeconds, outcome, baseline, commit, task, paths, baselineChecks, checks, detail
-    }
 
-    public init(from decoder: any Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        id = try values.decode(String.self, forKey: .id)
-        delivery = try values.decodeIfPresent(Delivery.self, forKey: .delivery) ?? .git
-        gitAction = try values.decodeIfPresent(GitAction.self, forKey: .gitAction)
-        mode = try values.decodeIfPresent(ExecutionMode.self, forKey: .mode) ?? .standard
-        checkout = try values.decodeIfPresent(String.self, forKey: .checkout)
-        pullRequest = try values.decodeIfPresent(String.self, forKey: .pullRequest)
-        // Older history omitted these fields (or encoded null). Normalize on read
-        // while keeping the current nonoptional API and encoded record format.
-        sessionID = try values.decodeIfPresent(String.self, forKey: .sessionID) ?? id
-        harness = try values.decodeIfPresent(String.self, forKey: .harness) ?? "unknown"
-        terminal = try values.decodeIfPresent(Bool.self, forKey: .terminal) ?? false
-        phaseSeconds = try values.decodeIfPresent([String: Double].self, forKey: .phaseSeconds) ?? [:]
-        repository = try values.decode(String.self, forKey: .repository)
-        branch = try values.decode(String.self, forKey: .branch)
-        started = try values.decode(Date.self, forKey: .started)
-        finished = try values.decodeIfPresent(Date.self, forKey: .finished)
-        phase = try values.decodeIfPresent(String.self, forKey: .phase)
-        outcome = try values.decode(String.self, forKey: .outcome)
-        baseline = try values.decodeIfPresent(String.self, forKey: .baseline)
-        commit = try values.decodeIfPresent(String.self, forKey: .commit)
-        task = try values.decodeIfPresent(String.self, forKey: .task)
-        paths = try values.decode([String].self, forKey: .paths)
-        baselineChecks = try values.decode([Check].self, forKey: .baselineChecks)
-        checks = try values.decode([Check].self, forKey: .checks)
-        review = try values.decodeIfPresent(ReviewResult.self, forKey: .review)
-        taskPath = try values.decodeIfPresent(String.self, forKey: .taskPath)
-        detail = try values.decodeIfPresent(String.self, forKey: .detail)
-    }
 }
 
 struct StateStore {

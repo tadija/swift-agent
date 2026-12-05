@@ -2,18 +2,20 @@ import XCTest
 @testable import SwiftAgentKit
 
 final class ProcessTests: XCTestCase {
+    override func invokeTest() {
+        ExecutionContext.$isRequested.withValue({ CLISignals.requested != 0 }) { super.invokeTest() }
+    }
     private var directory: URL!
     private let commands = CommandRunner()
 
     override func setUpWithError() throws {
-        Cancellation.requested = 0
+        CLISignals.requested = 0
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
     override func tearDownWithError() throws {
-        Cancellation.requested = 0
-        Cancellation.stopFile = nil
+        CLISignals.requested = 0
         try FileManager.default.removeItem(at: directory)
     }
 
@@ -46,10 +48,9 @@ final class ProcessTests: XCTestCase {
     func testStopMarkerCancelsActiveCommand() throws {
         let marker = directory.appendingPathComponent("stop")
         try Data().write(to: marker)
-        Cancellation.stopFile = marker
-        defer { Cancellation.stopFile = nil }
+
         let start = Date()
-        _ = try commands.run("/bin/sh", ["-c", "sleep 30"], cwd: directory)
+        _ = try ExecutionContext.$stopFile.withValue(marker) { try commands.run("/bin/sh", ["-c", "sleep 30"], cwd: directory) }
         XCTAssertLessThan(Date().timeIntervalSince(start), 3)
     }
 

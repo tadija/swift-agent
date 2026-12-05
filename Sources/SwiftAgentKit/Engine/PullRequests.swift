@@ -9,10 +9,10 @@ struct PullRequests {
     }
 
     private func run(_ arguments: [String], repository: Workspace, timeout: TimeInterval) throws -> String {
-        if Cancellation.shouldStop { throw AgentError.message("cancelled") }
-        guard timeout > 0 else { throw AgentError.message("timed_out") }
+        if ExecutionContext.isCancellationRequested { throw AgentError.cancelled }
+        guard timeout > 0 else { throw AgentError.timedOut }
         let result = try command(arguments, repository.root, timeout)
-        if result.timedOut { throw AgentError.message("timed_out") }
+        if result.timedOut { throw AgentError.timedOut }
         guard result.status == 0, !result.outputTruncated, result.outputIsUTF8 else {
             throw AgentError.message("GitHub CLI failed: \(result.output)")
         }

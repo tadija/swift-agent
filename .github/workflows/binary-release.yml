@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v4
         if: inputs.tooling-ref != ''
         with:
-          repository: tadija/swag
+          repository: tadija/swift-agent
           ref: ${{ inputs.tooling-ref }}
           path: .release-tooling
       - uses: swift-actions/setup-swift@7e293214cba9e9225c93ce3267f17f6efdb656a8 # Swiftly-based setup

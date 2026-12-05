@@ -173,13 +173,13 @@ extension Runner {
         let before = isIO ? try WorkspaceFiles.inventory(stage, excludingMetadata: false) : [:]
         for command in values {
             let response = try CommandRunner().run(
-                "/bin/sh", ["-c", command], cwd: checkDirectory, timeout: Cancellation.remaining(until: deadline))
+                "/bin/sh", ["-c", command], cwd: checkDirectory, timeout: ExecutionContext.remaining(until: deadline))
             let check = Check(command: command, status: response.status, output: response.output)
             if baseline { record.baselineChecks.append(check) } else { record.checks.append(check) }
             try store.save(record)
-            emit(baseline ? "baseline_check_finished" : "verification_check_finished", record: record)
-            _ = try Cancellation.remaining(until: deadline)
-            if response.timedOut { throw AgentError.message("timed_out") }
+            emit(baseline ? .baselineCheckFinished : .verificationCheckFinished, record: record)
+            _ = try ExecutionContext.remaining(until: deadline)
+            if response.timedOut { throw AgentError.timedOut }
         }
         if isIO, try WorkspaceFiles.inventory(stage, excludingMetadata: false) != before {
             throw AgentError.message("Checks modified the proposed IO workspace")
@@ -207,7 +207,7 @@ extension Runner {
         try WorkspaceFiles.copy(seedOutput, to: stage.appendingPathComponent("output"))
         let original = try WorkspaceFiles.inventory(stage.appendingPathComponent("input"), excludingMetadata: false)
         let response = try harness.run(prompt: prompt, cwd: stage, timeout: timeout)
-        guard response.status == 0, !response.timedOut, !Cancellation.shouldStop else { return response }
+        guard response.status == 0, !response.timedOut, !ExecutionContext.isCancellationRequested else { return response }
         guard try WorkspaceFiles.inventory(stage.appendingPathComponent("input"), excludingMetadata: false) == original else {
             throw AgentError.message("Harness modified IO input")
         }
@@ -231,14 +231,14 @@ extension Runner {
         record.delivery = .local
         record.mode = config.mode
         record.checkout = repo.root.path
-        emit("iteration_started", record: record)
+        emit(.iterationStarted, record: record)
         let proposal = store.directory.resolvingSymlinksInPath().appendingPathComponent("proposal-" + record.id)
         let workspace = config.mode == .io ? proposal : repo.root
         func inventory() throws -> [String: Int] {
             try WorkspaceFiles.inventory(workspace, excludingMetadata: config.mode != .io)
         }
         defer { if config.mode == .io { try? fm.removeItem(at: proposal) } }
-        func remaining() throws -> TimeInterval { try Cancellation.remaining(until: deadline) }
+        func remaining() throws -> TimeInterval { try ExecutionContext.remaining(until: deadline) }
         var phaseStarted = ProcessInfo.processInfo.systemUptime
         func phase(_ value: String) throws {
             try beginPhase(value, record: &record, started: &phaseStarted, store: store, onProgress: onProgress)
@@ -272,13 +272,13 @@ extension Runner {
                     harness, mission: mission, config: config, recent: recent, workspace: workspace, staging: store.directory,
                     timeout: remaining())
             } catch {
-                record.outcome = Cancellation.shouldStop ? "cancelled" : (config.mode == .io ? "rejected" : "harness_failed")
+                record.outcome = ExecutionContext.isCancellationRequested ? "cancelled" : (config.mode == .io ? "rejected" : "harness_failed")
                 throw error
             }
-            emit("harness_finished", record: record)
+            emit(.harnessFinished, record: record)
             record.task = String(response.output.suffix(8192))
             _ = try remaining()
-            guard !response.timedOut else { throw AgentError.message("timed_out") }
+            guard !response.timedOut else { throw AgentError.timedOut }
             guard response.status == 0 else {
                 record.outcome = "harness_failed";
                 throw AgentError.message("Harness exited \(response.status)")
@@ -294,7 +294,7 @@ extension Runner {
             }
             try phase("Verification")
             try checks(verification, baseline: false)
-            emit("verification_finished", record: record)
+            emit(.verificationFinished, record: record)
             guard record.checks.allSatisfy({ $0.status == 0 }) else {
                 record.outcome = "verification_failed";
                 throw AgentError.message("Required verification failed")
@@ -315,10 +315,10 @@ extension Runner {
                 try WorkspaceFiles.deliver(proposal.appendingPathComponent(config.outputPath), to: output)
             }
             record.outcome = record.paths.isEmpty ? "no_candidate" : "changed"
-            emit("delivery_finished", record: record)
+            emit(.deliveryFinished, record: record)
             if Planner.claimsCompletion(response.output, configuration: config) {
                 record.outcome = "completed"
-                emit("mission_completed", record: record)
+                emit(.missionCompleted, record: record)
             }
         } catch {
             if record.outcome == "running" {

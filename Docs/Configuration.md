@@ -43,7 +43,7 @@ A minimal hand-written configuration also works:
 | `customCommand` | For a custom harness, give the executable and arguments as an array, e.g. `["my-agent", "{prompt}"]`. Use `{cwd}` for the worktree path. Arguments are passed directly. |
 | `gitIdentity` | Author and committer for SwiftAgent commits. Default: `Swift Agent <swag@localhost>`. Set `git` to use the configured Git identity, or supply `Name <email>`. Override with `--identity`. |
 | `delivery` | `local` by default, or an application default. `local` or `git`; override with `--delivery`. |
-| `gitAction` | `commit` (default), `push`, or `pr`; override with `--git-action`. Used by Git delivery. |
+| `gitAction` | `commit` (default), `push`, or `pr`; override with `--action`. Used by Git delivery. |
 | `mode` | `standard` (default), `io`, or `tasks`; override with `--mode`, independently of delivery. |
 | `tasksPath` | `tasks`; auto-discovers a case-insensitive, optionally dot-prefixed workspace variant. Other values select an exact relative queue directory for tasks mode, with engine-managed `wip/` and `done/`. |
 | `taskReports` | `true` by default. Set `false` to disable per-task and directory report generation and skip report template loading. Existing reports are preserved. |
@@ -62,7 +62,7 @@ as with `XDG_DATA_HOME`. Invalid configuration diagnostics identify the source p
 unknown settings are rejected by name. Precedence is CLI > repository config > user
 config > application defaults > SwiftAgent defaults.
 
-## Delivery modes and branches
+## Delivery and branches
 
 ```json
 {"delivery": "git", "gitAction": "commit", "gitBranch": "develop"}
@@ -79,9 +79,9 @@ config > application defaults > SwiftAgent defaults.
 ```sh
 swag run --delivery local
 swag run --branch develop --delivery git
-swag run --branch develop --delivery git --git-action push
-swag run --delivery git --git-action pr
-swag run --branch docs/fix --base develop --delivery git --git-action pr
+swag run --branch develop --delivery git --action push
+swag run --delivery git --action pr
+swag run --branch docs/fix --base develop --delivery git --action pr
 ```
 
 Without a branch override, PR delivery generates `<prefix>-change-<id>` once per
@@ -106,9 +106,16 @@ Push/PR failures keep the local commit and stop the session. Retry with the same
 branch and delivery; publication can finish even when the harness finds no new change.
 For an automatically generated PR branch, copy its name from output/history.
 
-[Example configuration](Examples/swag.json)
+Example configurations for each mode:
 
-## Permissive harness delivery
+- [Standard](Examples/swag-standard.json): iterative workspace improvements.
+- [IO](Examples/swag-io.json): extraction with output artifact checks.
+- [Tasks](Examples/swag-tasks.json): a Markdown task queue with reports.
+
+Copy the example to `swag.json` in your workspace and adapt its verification
+commands. For tasks mode, add Markdown assignments to `tasks/`.
+
+## Permissive harness permissions
 
 ```sh
 swag run --harness claude --yolo
@@ -127,11 +134,11 @@ swag run --harness claude --yolo
 
 External CLI mappings are checked against each installed CLI's help output before execution. Older versions missing these flags are rejected. Custom harnesses must configure their own arguments in `customCommand`; combining them with `--yolo` is rejected.
 
-This affects the agent process's execution permissions, not SwiftAgent's Git guards, verification commands, or publishing rules. Codex's sandbox is disabled in this delivery; a Git worktree does not restrict filesystem or network access. Normal arguments remain the default when the flag is absent. See [Pi's security model](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/security.md) for the distinction between project trust and tool permissions. Other mappings were verified with the installed `codex exec --help`, `claude --help`, and `opencode run --help`.
+This affects the agent process's execution permissions, not SwiftAgent's Git guards, verification commands, or publishing rules. Codex's sandbox is disabled with this flag; a Git worktree does not restrict filesystem or network access. Normal arguments remain the default when the flag is absent. See [Pi's security model](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/security.md) for the distinction between project trust and tool permissions. Other mappings were verified with the installed `codex exec --help`, `claude --help`, and `opencode run --help`.
 
-Gemini runs headlessly with `--prompt` from the SwiftAgent worktree. Normal delivery uses
-`auto_edit`; tools that require additional approval may be denied in headless delivery.
-Use `swag run --harness gemini --yolo` for Gemini's permissive delivery. These arguments
+Gemini runs headlessly with `--prompt` from the SwiftAgent worktree. Normal operation uses
+`auto_edit`; tools that require additional approval may be denied in headless mode.
+Use `swag run --harness gemini --yolo` for Gemini's permissive permissions. These arguments
 were checked against the installed `gemini --help` and the official
 [Gemini reference](https://geminicli.com/docs/cli/cli-reference/).
 
@@ -375,7 +382,7 @@ Successful publication precedes `completed`; commit and PR provenance remain in 
 Criteria are natural-language instructions, not a semantic proof: configure verification
 commands to mechanically check deliverables. `--skip-checks` retains its existing meaning.
 
-[Finite IO example](Examples/finite-io.json) shows a bounded extraction assignment
+[Finite IO example](Examples/swag-io.json) shows a bounded extraction assignment
 with rotation and basic artifact checks. Copy it to `swag.json`, put source
 material and any schema in `input/`, then run `swag run`. Checks should be
 adapted to the actual schema; baseline is empty because deliverables may not exist
@@ -394,7 +401,6 @@ product metadata remains concerned with identity and delivery defaults.
 ## Git setting names
 
 Runtime JSON uses `gitIdentity`, `gitBranch`, and `gitAction`, matching build-time
-product metadata. CLI equivalents are `--identity`, `--branch`, and `--git-action`.
-Rename older runtime `commitIdentity`/`branch` keys and the `--git-action` flag;
-these old spellings are rejected. Configuration Swift properties use these same names. History/event `branch`
+product metadata. CLI equivalents are `--identity`, `--branch`, and `--action`.
+Configuration Swift properties use these same names. History/event `branch`
 fields are unchanged.

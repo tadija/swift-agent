@@ -63,9 +63,10 @@ final class PublicAPITests: XCTestCase {
         config.verification = ["test -s README.md"]
         let runner = Runner(agent: agent)
         let state = root.appendingPathComponent("state")
-        let records = try runner.runSession(
-            at: checkout, configuration: config, harness: DocumentationHarness(mission: mission, path: "README.md"),
-            dataDirectory: state)
+        let records = try runner.execute(
+            RunRequest(directory: checkout, configuration: config, dataDirectory: state),
+            harnesses: [DocumentationHarness(mission: mission, path: "README.md")]
+        ).records
         XCTAssertEqual(records.map(\.outcome), ["committed"])
         XCTAssertEqual(records.first?.branch, "doc-agent/project")
         XCTAssertEqual(
@@ -88,10 +89,89 @@ final class PublicAPITests: XCTestCase {
         XCTAssertEqual(try git(["rev-list", "--all", "--count"]), "2")
         // The generic engine has no embedded fallback or implicit specialized mission.
         XCTAssertThrowsError(
-            try Runner().runSession(
-                at: checkout, configuration: Configuration(),
-                harness: DocumentationHarness(mission: mission, path: "README.md"),
-                dataDirectory: root.appendingPathComponent("missing")))
+            try Runner().execute(
+                RunRequest(
+                    directory: checkout, configuration: Configuration(), dataDirectory: root.appendingPathComponent("missing")),
+                harnesses: [DocumentationHarness(mission: mission, path: "README.md")]))
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("missing").path))
+    }
+}
+
+extension PublicAPITests {
+    func testConcurrentSessionCancellationAndEvents() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let agent = AgentDefinition(name: "Session Test", executableName: "session-test", mission: "Write a report")
+        func start(_ name: String, command: String) throws -> RunSession {
+            let workspace = root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+            var config = Configuration(agent: agent)
+            config.harness = "custom"
+            config.customCommand = ["/bin/sh", "-c", command, "{prompt}"]
+            return Runner(agent: agent).start(
+                RunRequest(directory: workspace, configuration: config, dataDirectory: root.appendingPathComponent("state")))
+        }
+        let slow = try start("slow", command: "sleep 15")
+        let other = try start("other", command: "echo done > report")
+        var events: [ExecutionEvent.Kind] = []
+        for await event in slow.events {
+            events.append(event.type)
+            if event.type == .harnessStarted { slow.cancel() }
+        }
+        let cancelled = try await slow.result.value
+        let completed = try await other.result.value
+        XCTAssertEqual(events.first, .runStarted)
+        XCTAssertEqual(events.last, .runFinished)
+        XCTAssertEqual(cancelled.stopReason, .cancelled)
+        XCTAssertEqual(cancelled.records.last?.outcome, "cancelled")
+        XCTAssertEqual(completed.records.last?.outcome, "changed")
+    }
+}
+
+private struct TaskHarness: HarnessAdapter, Sendable {
+    let name: String
+    func detect(in directory: URL) throws {}
+    func run(prompt: String, cwd: URL, timeout: TimeInterval) throws -> CommandResult {
+        let report = cwd.appendingPathComponent("report")
+        if name == "reviewer" {
+            let text = try String(contentsOf: report, encoding: .utf8)
+            XCTAssertTrue(["first", "second"].contains(text))
+            return CommandResult(status: 0, output: #"{"accepted":true,"reason":"Verified report"}"#, timedOut: false)
+        }
+        try Data(name.utf8).write(to: report)
+        return CommandResult(status: 0, output: "Write report\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
+    }
+}
+
+extension PublicAPITests {
+    func testNativeTaskSessionRotatesExecutorsAndReviewsBeforeCompletion() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = root.appendingPathComponent("workspace")
+        let queue = workspace.appendingPathComponent("tasks")
+        try FileManager.default.createDirectory(at: queue, withIntermediateDirectories: true)
+        for name in ["a.md", "b.md"] { try Data("Write a report".utf8).write(to: queue.appendingPathComponent(name)) }
+        var configuration = Configuration()
+        configuration.mode = .tasks
+        configuration.maxIterations = 3
+        configuration.verification = ["test -s report"]
+        configuration.baseline = []
+        let request = RunRequest(
+            directory: workspace, configuration: configuration, dataDirectory: root.appendingPathComponent("state"))
+        let session = Runner().start(
+            request, harnesses: [TaskHarness(name: "first"), TaskHarness(name: "second")],
+            reviewer: TaskHarness(name: "reviewer"))
+        let result = try await session.result.value
+        XCTAssertEqual(result.stopReason, .queueEmpty)
+        XCTAssertEqual(result.records.map(\.harness), ["first", "second"])
+        XCTAssertEqual(result.records.compactMap { $0.review?.outcome }, ["accepted", "accepted"])
+        let done = try FileManager.default.contentsOfDirectory(atPath: queue.appendingPathComponent("done").path)
+        XCTAssertEqual(done.sorted(), ["a.md", "b.md"])
+        var lifecycle: [ExecutionEvent.Kind] = []
+        for await event in session.events {
+            XCTAssertEqual(event.sessionID, result.sessionID)
+            if [.reviewFinished, .taskCompleted].contains(event.type) { lifecycle.append(event.type) }
+        }
+        XCTAssertEqual(lifecycle, [.reviewFinished, .taskCompleted, .reviewFinished, .taskCompleted])
     }
 }

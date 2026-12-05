@@ -6,7 +6,7 @@ public enum Delivery: String, Codable, Sendable, CaseIterable { case local, git 
 public enum GitAction: String, Codable, Sendable, CaseIterable { case commit, push, pr }
 public enum ExecutionMode: String, Codable, Sendable, CaseIterable { case standard, io, tasks }
 
-public struct Configuration: Codable {
+public struct Configuration: Codable, Sendable {
     public var delivery: Delivery = .local
     public var mode: ExecutionMode = .standard
     public var gitAction: GitAction = .commit
@@ -149,6 +149,17 @@ public struct Configuration: Codable {
         return base.appendingPathComponent(agent.stateNamespace)
     }
 
+    /// Write a new workspace configuration, preserving any existing file.
+    public func writeNew(at directory: URL, agent: AgentDefinition = .generic) throws -> URL {
+        let destination = directory.appendingPathComponent(agent.executableName + ".json")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        var data = try encoder.encode(self)
+        data.append(0x0A)
+        try data.write(to: destination, options: .withoutOverwriting)
+        return destination
+    }
+
     public static func load(workspace: Workspace, agent: AgentDefinition = .generic) throws -> Configuration {
         let urls = [
             directory(for: agent).appendingPathComponent("config.json"),
@@ -189,7 +200,7 @@ public struct Configuration: Codable {
         return configuration
     }
 
-    func verificationCommands(at directory: URL) -> [String] {
+    public func verificationCommands(at directory: URL) -> [String] {
         if let verification { return verification }
         if mode != .io, FileManager.default.fileExists(atPath: directory.appendingPathComponent("Package.swift").path) {
             return ["swift test"]
@@ -197,7 +208,7 @@ public struct Configuration: Codable {
         return []
     }
 
-    func missingVerificationMessage(at directory: URL, agent: AgentDefinition) -> String? {
+    public func missingVerificationMessage(at directory: URL, agent: AgentDefinition) -> String? {
         guard verification == nil, verificationCommands(at: directory).isEmpty else { return nil }
         return "No verification configured. Set verification commands in \(agent.executableName).json, or [] to skip them."
     }

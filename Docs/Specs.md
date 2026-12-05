@@ -66,7 +66,7 @@ file edits with a temporary index and checks for concurrent changes before apply
 the candidate patch; it leaves the user's index untouched. Other local branches
 use existing or retained worktrees. Git delivery excludes existing edits from the
 candidate and fast-forward checked-out targets only when Git can preserve them.
-Explicit push and PR modes use non-forced pushes to origin; PR delivery creates or
+Explicit push and PR actions use non-forced pushes to origin; PR delivery creates or
 reuses a GitHub PR through authenticated `gh`. `--force` never resets history or
 bypasses concurrent-ref/checkout guards.
 
@@ -102,9 +102,10 @@ not proof of semantic correctness or a filesystem sandbox.
 
 ## Public surface and implementation constraints
 
-[API](API.md) defines library integration and process-wide cooperative cancellation
-limitations. The public API is synchronous. Run one session per embedding
-process; run different agent processes sequentially against one repository.
+[API](API.md) defines typed run requests, independent session handles, asynchronous
+events, cooperative cancellation and synchronous adapter integration. RunResult carries the
+session identifier, records and a typed stop reason, including when no iteration started. Concurrent
+sessions use independent workspaces and retain repository and task queue locks.
 [Configuration](Configuration.md) owns the shared schema and harness mappings.
 [Operations](Operations.md) owns deadlines, scheduling, recovery, and retention.
 [Build tooling](BuildTooling.md) owns product declarations, generated APIs, build
@@ -157,7 +158,7 @@ Session resolution freezes both selected mission text and criteria.
 event schema, and tasks lifecycle semantics. Review follows deterministic checks,
 is independent of executor rotation, and requires an explicit verdict and reasoning.
 History stores reviewer identity/outcome/reason and the active task path with
-backward-compatible optional fields. Review failure/rejection consumes an attempt
+optional fields. Review failure/rejection consumes an attempt
 and counts toward failure limits; cancellation/timeout stops the session.
 
 `tasks` treats each direct Markdown file as a finite workspace assignment, claims

@@ -18,12 +18,12 @@ final class RunnerTests: RepositoryTestCase {
     }
     func testExpiredDeadlineDoesNotInvokeHarness() throws {
         let config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
-        let records = try Runner(agent: .testAgent).runSession(
-            at: checkout, configuration: config,
-            harness: FakeHarness { _ in
+        let records = try Runner(agent: .testAgent).execute(
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data, deadline: Date(timeIntervalSinceNow: -1)),
+            harnesses: [FakeHarness { _ in
                 XCTFail("Expired session invoked harness");
                 return self.success()
-            }, dataDirectory: data, deadline: Date(timeIntervalSinceNow: -1))
+            }]).records
         XCTAssertTrue(records.isEmpty)
         try assertNoCommit()
     }
@@ -34,8 +34,9 @@ final class RunnerTests: RepositoryTestCase {
     func testSessionStopsAtSaturation() throws {
         var config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
         config.maxIterations = 100
-        let records = try Runner(agent: .testAgent).runSession(
-            at: checkout, configuration: config, harness: FakeHarness(action: { _ in self.success() }), dataDirectory: data)
+        let records = try Runner(agent: .testAgent).execute(
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
+            harnesses: [FakeHarness(action: { _ in self.success() })]).records
         XCTAssertEqual(records.count, 2)
         XCTAssertTrue(records.allSatisfy { $0.outcome == "no_candidate" })
         try assertNoCommit()
@@ -45,13 +46,13 @@ final class RunnerTests: RepositoryTestCase {
         var config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
         config.maxIterations = 2
         var seen: Set<URL> = []
-        let records = try Runner(agent: .testAgent).runSession(
-            at: checkout, configuration: config,
-            harness: FakeHarness(action: { cwd in
+        let records = try Runner(agent: .testAgent).execute(
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
+            harnesses: [FakeHarness(action: { cwd in
                 seen.insert(cwd)
                 try self.write("value.txt", UUID().uuidString, at: cwd)
                 return self.success()
-            }), dataDirectory: data)
+            })]).records
         XCTAssertEqual(Set(records.map(\.sessionID)).count, 1)
         XCTAssertTrue(records.allSatisfy { $0.harness == "fake" })
         XCTAssertEqual(seen.count, 2)
@@ -266,12 +267,12 @@ final class RunnerTests: RepositoryTestCase {
     func testCancellationDoesNotCommit() throws {
         let record = try run { cwd in
             try self.write("value.txt", "after\n", at: cwd)
-            Cancellation.requested = 1
+            CLISignals.requested = 1
             return self.success()
         }
         XCTAssertEqual(record.outcome, "cancelled")
         XCTAssertEqual(try git(["rev-list", "--all", "--count"]), "1")
-        Cancellation.requested = 0
+        CLISignals.requested = 0
         let store = try StateStore(repository: Workspace(at: checkout), dataDirectory: data)
         let partial = store.directory.appendingPathComponent("worktree-" + record.id).appendingPathComponent("value.txt")
         XCTAssertEqual(try String(contentsOf: partial, encoding: .utf8), "after\n")

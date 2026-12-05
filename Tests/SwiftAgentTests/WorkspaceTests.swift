@@ -50,13 +50,13 @@ final class WorkspaceTests: RepositoryTestCase {
         try ordinary()
         var config = configuration()
         config.maxIterations = 2
-        let records = try Runner(agent: .testAgent).runSession(
-            at: checkout, configuration: config,
-            harness: FakeHarness { cwd in
+        let records = try Runner(agent: .testAgent).execute(
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
+            harnesses: [FakeHarness { cwd in
                 XCTAssertEqual(cwd.path, self.checkout.path)
                 try self.write("value.txt", "changed", at: cwd)
                 return self.success()
-            }, dataDirectory: data)
+            }]).records
         XCTAssertEqual(records.map(\.outcome), ["changed", "no_candidate"])
         XCTAssertEqual(try Runner(agent: .testAgent).history(at: checkout, dataDirectory: data).count, 2)
         XCTAssertFalse(FileManager.default.fileExists(atPath: checkout.appendingPathComponent(".git").path))
@@ -98,9 +98,9 @@ final class WorkspaceTests: RepositoryTestCase {
                 config.gitBranch = git ? "main" : nil
                 config.maxIterations = 2
                 var count = 0
-                let records = try Runner(agent: .testAgent).runSession(
-                    at: checkout, configuration: config,
-                    harness: FakeHarness { cwd in
+                let records = try Runner(agent: .testAgent).execute(
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
+            harnesses: [FakeHarness { cwd in
                         XCTAssertEqual(try Data(contentsOf: cwd.appendingPathComponent("input/nested/source.bin")), material)
                         let output = cwd.appendingPathComponent("output/result.bin")
                         var bytes = (try? Data(contentsOf: output)) ?? Data()
@@ -110,7 +110,7 @@ final class WorkspaceTests: RepositoryTestCase {
                         try self.write("scratch.txt", "discard", at: cwd)
                         count += 1
                         return self.success()
-                    }, dataDirectory: data)
+                    }]).records
                 XCTAssertEqual(records.count, 2)
                 XCTAssertTrue(records.allSatisfy(\.succeeded), records.compactMap(\.detail).joined())
                 XCTAssertTrue(

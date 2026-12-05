@@ -21,7 +21,7 @@ import PackageDescription
 
 let package = Package(
     name: "DocumentationAgent", platforms: [.macOS(.v13)], products: [.executable(name: "doc-agent", targets: ["doc-agent"])],
-    dependencies: [.package(url: "https://github.com/tadija/swift-agent.git", .upToNextMinor(from: "0.2.6"))],
+    dependencies: [.package(name: "swift-agent", path: "../swift-agent")],
     targets: [
         .executableTarget(
             name: "doc-agent", dependencies: [.product(name: "SwiftAgentKit", package: "swift-agent")],
@@ -30,9 +30,9 @@ let package = Package(
 ```
 
 `exclude` suppresses SwiftPM's unhandled-file warnings; the plugin reads the named
-paths directly. Do not declare these files as resources. During development use
-`.package(name: "swift-agent", path: "/path/to/swift-agent")` instead of the remote
-dependency.
+paths directly. Do not declare these files as resources. This example uses an adjacent SwiftAgent checkout. Generated manifests use a release version.
+While developing against an unreleased API, point that dependency at the local checkout.
+
 
 `Sources/doc-agent/agent.json`:
 
@@ -131,7 +131,7 @@ A product without an embedded mission uses the same plugin:
 
 Omit `prompt.md` and construct `AgentDefinition` without its `mission` argument.
 No `EmbeddedMission` declaration is generated. SwiftAgent's generic executable
-uses this delivery and requires a runtime mission. A present but empty, blank or
+uses this configuration and requires a runtime mission. A present but empty, blank or
 invalid UTF-8 `prompt.md` is an error. Mission-only plugin targets are unsupported:
 all plugin consumers must declare product metadata. Products that construct their
 own definitions and pass mission/version strings directly can omit the plugin.
@@ -201,7 +201,7 @@ swift run --package-path /path/to/swift-agent EmbedMissionGenerator mission.md /
 ```
 
 `ProductMetadataGenerator` also accepts `--automatic-build` after the output path.
-This delivery references `EmbeddedBuild.stamp`, which the plugin generates separately.
+This flag references `EmbeddedBuild.stamp`, which the plugin generates separately.
 Without that flag, missing/null `build` remains nil and no companion source is needed.
 
 These tool targets are implementation details rather than a separately versioned
