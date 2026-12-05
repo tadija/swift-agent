@@ -5,7 +5,7 @@ final class RunnerTests: RepositoryTestCase {
     func testScheduleLifecyclePreservesRepository() throws {
         let scheduler = try Scheduler(dataDirectory: data)
         let schedule = try scheduler.add(
-            repository: checkout, executable: "/usr/local/bin/swift-agent", at: "00:00", duration: "4h")
+            repository: checkout, executable: "/usr/local/bin/swag", at: "00:00", duration: "4h")
         XCTAssertEqual(try scheduler.list().map(\.id), [schedule.id])
         let script = try String(contentsOf: scheduler.directory.appendingPathComponent(schedule.id + ".sh"), encoding: .utf8)
         XCTAssertFalse(script.contains("--count"))
@@ -85,7 +85,7 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertEqual(try git(["diff", "--cached"]), index)
         XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent("value.txt"), encoding: .utf8), "user unstaged\n")
         XCTAssertEqual(try Runner(agent: .testAgent).status(at: checkout, dataDirectory: data)?.commit, record.commit)
-        XCTAssertTrue(try git(["log", "-1", "--format=%s", record.branch]).hasPrefix("swift-agent: "))
+        XCTAssertTrue(try git(["log", "-1", "--format=%s", record.branch]).hasPrefix("swag: "))
         let phases = ["Setup", "Baseline", "Harness", "Review", "Verification", "Publication", "Cleanup"]
         XCTAssertEqual(progress, phases.map { $0 + "…" })
         let timings = record.phaseSeconds
@@ -98,7 +98,7 @@ final class RunnerTests: RepositoryTestCase {
 
     func testCommitIdentitiesSetAuthorAndCommitterWithoutChangingGitConfig() throws {
         let inheritedAuthor = ProcessInfo.processInfo.environment["GIT_AUTHOR_NAME"]
-        for (index, identity) in ["Swift Agent <swift-agent@localhost>", "Custom Scout <custom@example.invalid>", "git"]
+        for (index, identity) in ["Swift Agent <swag@localhost>", "Custom Scout <custom@example.invalid>", "git"]
             .enumerated()
         {
             var config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
@@ -122,7 +122,7 @@ final class RunnerTests: RepositoryTestCase {
     }
 
     func testCommitIdentityConfigAndValidation() throws {
-        try write("swift-agent.json", #"{"gitIdentity":"Config Scout <config@example.invalid>"}"#)
+        try write("swag.json", #"{"gitIdentity":"Config Scout <config@example.invalid>"}"#)
         let loaded = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
         XCTAssertEqual(loaded.gitIdentity, "Config Scout <config@example.invalid>")
         XCTAssertEqual(try loaded.commitEnvironment()["GIT_AUTHOR_EMAIL"], "config@example.invalid")
@@ -164,7 +164,7 @@ final class RunnerTests: RepositoryTestCase {
 
     func testExplicitEmptyVerificationOverridesSwiftDetectionAndDefaultsBaselineToEmpty() throws {
         try write("Package.swift", "Not a Swift manifest; explicit [] must prevent swift test\n")
-        try write("swift-agent.json", #"{"verification":[]}"#)
+        try write("swag.json", #"{"verification":[]}"#)
         try git(["add", "."])
         try git(["commit", "-m", "Configure skipped tests"])
         let record = try run { cwd in
@@ -177,7 +177,7 @@ final class RunnerTests: RepositoryTestCase {
     }
 
     func testSkippingCommandsKeepsProtectedPathGuards() throws {
-        try write("swift-agent.json", #"{"baseline":[],"verification":[]}"#)
+        try write("swag.json", #"{"baseline":[],"verification":[]}"#)
         try git(["commit", "-am", "Skip commands"])
         let record = try run { cwd in
             try self.write(".env", "fixture-not-a-secret", at: cwd)
@@ -186,15 +186,15 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertEqual(record.outcome, "rejected")
 
         XCTAssertEqual(try git(["rev-list", "--all", "--count"]), "2")
-        XCTAssertEqual(try git(["branch", "--list", "swift-agent/project"]), "")
+        XCTAssertEqual(try git(["branch", "--list", "swag/project"]), "")
     }
 
     func testBaselineConfigRejectsEmptyCommandsButAcceptsEmptyArray() throws {
-        try write("swift-agent.json", #"{"baseline":[],"verification":[]}"#)
+        try write("swag.json", #"{"baseline":[],"verification":[]}"#)
         let config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
         XCTAssertEqual(config.baseline, [])
         XCTAssertEqual(config.verification, [])
-        try write("swift-agent.json", #"{"baseline":["  "],"verification":[]}"#)
+        try write("swag.json", #"{"baseline":["  "],"verification":[]}"#)
         XCTAssertThrowsError(try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent))
     }
 
@@ -232,7 +232,7 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertEqual(record.checks.first?.status, 0)
     }
     func testConfiguredProtectedGlobBlocksPublication() throws {
-        try write("swift-agent.json", #"{"verification":["true"],"protectedPaths":["*.txt"]}"#)
+        try write("swag.json", #"{"verification":["true"],"protectedPaths":["*.txt"]}"#)
         let record = try run { cwd in
             try self.write("value.txt", "changed", at: cwd)
             return self.success()
@@ -277,7 +277,7 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertEqual(try String(contentsOf: partial, encoding: .utf8), "after\n")
     }
     func testMissingVerificationDefaultsToNoChecksForNonSwiftProjects() throws {
-        try FileManager.default.removeItem(at: checkout.appendingPathComponent("swift-agent.json"))
+        try FileManager.default.removeItem(at: checkout.appendingPathComponent("swag.json"))
         try git(["commit", "-am", "Remove configuration"])
         let record = try run { cwd in
             try self.write("value.txt", "after\n", at: cwd)
@@ -318,7 +318,7 @@ final class RunnerTests: RepositoryTestCase {
     }
     func testRepositoryLockSpansDifferentStateRoots() throws {
         let repo = try Workspace(at: checkout)
-        let lock = try RepositoryLock(at: repo.commonDirectory.appendingPathComponent("swift-agent.lock"))
+        let lock = try RepositoryLock(at: repo.commonDirectory.appendingPathComponent("swag.lock"))
         defer { lock.release() }
         XCTAssertThrowsError(try run { _ in self.success() })
     }
@@ -328,7 +328,7 @@ final class RunnerTests: RepositoryTestCase {
         try store.save(
             Record(
                 id: "interrupted-test", sessionID: "interrupted-session", harness: "fixture", repository: checkout.path,
-                branch: "swift-agent/project", started: Date(), outcome: "running"))
+                branch: "swag/project", started: Date(), outcome: "running"))
         let record = try run { _ in self.success() }
         XCTAssertEqual(record.outcome, "no_candidate")
         let recovered = try JSONDecoder().decode(
@@ -344,18 +344,18 @@ final class RunnerTests: RepositoryTestCase {
         try assertNoCommit()
     }
     func testUnknownConfigurationKeyIsRejected() throws {
-        try write("swift-agent.json", "{\"verificaton\":[\"true\"]}")
+        try write("swag.json", "{\"verificaton\":[\"true\"]}")
         XCTAssertThrowsError(try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent))
     }
 
     func testExistingUnownedBranchIsNeverAdopted() throws {
-        try git(["branch", "swift-agent/project"])
+        try git(["branch", "swag/project"])
         XCTAssertThrowsError(
             try run { _ in
                 XCTFail("Must not invoke harness");
                 return self.success()
             })
-        XCTAssertEqual(try git(["rev-parse", "swift-agent/project"]), try git(["rev-parse", "HEAD"]))
+        XCTAssertEqual(try git(["rev-parse", "swag/project"]), try git(["rev-parse", "HEAD"]))
     }
     func testForceAdoptsDivergedBranchAndPreservesItsHistory() throws {
         try git(["checkout", "-b", "existing"])
@@ -453,7 +453,7 @@ final class RunnerTests: RepositoryTestCase {
         let main = try Workspace(at: checkout)
         let other = try Workspace(at: linked)
         XCTAssertEqual(main.commonDirectory, other.commonDirectory)
-        let lock = try RepositoryLock(at: main.commonDirectory.appendingPathComponent("swift-agent.lock"))
+        let lock = try RepositoryLock(at: main.commonDirectory.appendingPathComponent("swag.lock"))
         defer { lock.release() }
         XCTAssertThrowsError(
             try Runner(agent: .testAgent).run(at: linked, harness: FakeHarness { _ in self.success() }, dataDirectory: data))
@@ -475,7 +475,7 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertThrowsError(try Workspace(at: empty))
     }
     func testConfigurationRejectsBooleanLimits() throws {
-        try write("swift-agent.json", "{\"timeoutSeconds\":true}")
+        try write("swag.json", "{\"timeoutSeconds\":true}")
         XCTAssertThrowsError(try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent))
     }
     func testNewSymlinkIsRejected() throws {

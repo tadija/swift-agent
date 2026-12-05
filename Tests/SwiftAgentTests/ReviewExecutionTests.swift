@@ -83,7 +83,7 @@ final class ReviewExecutionTests: RepositoryTestCase {
         try write("input/source.txt", "Original source")
         try write(".gitignore", "input/\n")
         var config = Configuration(agent: .testAgent)
-        config.layout = .io
+        config.mode = .io
         config.missionName = "release-notes"
         config.baseline = []
         config.verification = ["test -s output/release-notes.md"]
@@ -107,7 +107,7 @@ final class ReviewExecutionTests: RepositoryTestCase {
     func testOrdinaryRejectionLeavesExecutorEditsButNotReviewerEdits() throws {
         try FileManager.default.removeItem(at: checkout.appendingPathComponent(".git"))
         var config = Configuration(agent: .testAgent)
-        config.mode = .local
+        config.delivery = .local
         config.verification = []
         let record = try Runner(agent: .testAgent).run(
             at: checkout, configuration: config,

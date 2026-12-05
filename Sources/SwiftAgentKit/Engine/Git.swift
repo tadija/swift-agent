@@ -27,7 +27,7 @@ public struct Workspace {
             let identity = root.path.utf8.map { String(format: "%02x", $0) }.joined()
             let components = stride(from: 0, to: identity.count, by: 100).map { String(identity.dropFirst($0).prefix(100)) }
             commonDirectory = components.reduce(
-                FileManager.default.temporaryDirectory.appendingPathComponent("swift-agent-workspace-locks")
+                FileManager.default.temporaryDirectory.appendingPathComponent("swag-workspace-locks")
             ) { $0.appendingPathComponent($1) }
             try FileManager.default.createDirectory(
                 at: commonDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])

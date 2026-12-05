@@ -41,8 +41,8 @@ dependency.
   "name": "Documentation Agent",
   "version": "1.0.0",
   "executableName": "doc-agent",
-  "mode": "local",
-  "layout": "standard",
+  "delivery": "local",
+  "mode": "standard",
   "gitAction": "commit",
   "gitBranch": "doc-agent/project",
   "gitIdentity": "Documentation Agent <documentation@localhost>",
@@ -72,9 +72,9 @@ import SwiftAgentKit
 let product = EmbeddedProduct.metadata
 let agent = AgentDefinition(
     name: product.name, executableName: product.executableName, mission: EmbeddedMission.prompt,
-    commitIdentity: product.gitIdentity, defaultMode: product.mode.flatMap(DeliveryMode.init(rawValue:)) ?? .local,
+    commitIdentity: product.gitIdentity, defaultDelivery: product.delivery.flatMap(Delivery.init(rawValue:)) ?? .local,
     defaultBranch: product.gitBranch, defaultGitAction: product.gitAction.flatMap(GitAction.init(rawValue:)) ?? .commit,
-    defaultLayout: product.layout.flatMap(WorkspaceLayout.init(rawValue:)) ?? .standard)
+    defaultMode: product.mode.flatMap(ExecutionMode.init(rawValue:)) ?? .standard)
 let update = try product.update.map { try SourceUpdateConfiguration(repository: $0.repository, reference: $0.reference) }
 exit(AgentCLI.run(agent: agent, version: product.displayVersion, sourceUpdate: update))
 ```
@@ -116,11 +116,11 @@ source files. It uses the consuming package's Git checkout, not the dependency's
 
 Generated declarations are internal to the consuming target and depend only on
 the Swift standard library. Metadata contains `name`, `version`, `executableName`
-(`String`), `build`, `mode`, `layout`, `gitAction`, `gitBranch`, and `gitIdentity` (`String?`), optional `update: EmbeddedProduct.Update?`, and
+(`String`), `build`, `delivery`, `mode`, `gitAction`, `gitBranch`, and `gitIdentity` (`String?`), optional `update: EmbeddedProduct.Update?`, and
 computed `displayVersion`: `"name version"` or `"name version (build)"`.
 Metadata has no mission, harness/session configuration, or machine path. The plugin
 fills an omitted build identifier automatically; the standalone generator remains
-deterministic unless its automatic-build mode is explicitly requested.
+deterministic unless its automatic-build delivery is explicitly requested.
 
 A product without an embedded mission uses the same plugin:
 
@@ -131,7 +131,7 @@ A product without an embedded mission uses the same plugin:
 
 Omit `prompt.md` and construct `AgentDefinition` without its `mission` argument.
 No `EmbeddedMission` declaration is generated. SwiftAgent's generic executable
-uses this mode and requires a runtime mission. A present but empty, blank or
+uses this delivery and requires a runtime mission. A present but empty, blank or
 invalid UTF-8 `prompt.md` is an error. Mission-only plugin targets are unsupported:
 all plugin consumers must declare product metadata. Products that construct their
 own definitions and pass mission/version strings directly can omit the plugin.
@@ -151,8 +151,8 @@ are rejected to catch misspellings and accidental runtime settings.
 | `version` | String, required | Semantic Version, including optional prerelease/build identifiers; no leading `v` or surrounding whitespace. |
 | `build` | String or null, optional | Explicit build/provenance identifier, such as a commit ID or CI build number. Nonblank, no control characters; omission/null uses the short Git hash, or a UTC timestamp when Git metadata is unavailable. |
 | `executableName` | String, required | CLI/config/namespace stem; ASCII letters, digits, hyphens and underscores, nonempty. |
-| `mode` | String or null, optional | Application delivery default: `local` or `git`. Omission/null uses the engine's `local` default. |
-| `layout` | String or null, optional | `standard` (default), `io`, or `tasks`. |
+| `delivery` | String or null, optional | Application delivery default: `local` or `git`. Omission/null uses the engine's `local` default. |
+| `mode` | String or null, optional | `standard` (default), `io`, or `tasks`. |
 | `gitAction` | String or null, optional | `commit` (default), `push`, or `pr`. |
 | `gitBranch` | String or null, optional | Application default branch for commit/push and naming prefix for generated PR branches. Nonempty without whitespace, controls, or a leading hyphen; Git validates the complete ref at runtime. |
 | `gitIdentity` | String or null, optional | Default author and committer: `Name <email>` or `git`. Omission/null preserves the identity derived by `AgentDefinition`; control characters and malformed identities fail generation. |
@@ -172,11 +172,11 @@ hash. An unchanged hash does not rewrite the generated file. Without Git metadat
 the timestamp changes with the build time; use an explicit `build` for reproducible
 archive builds. No environment-variable override or source-file mutation is needed.
 
-For example, a product can declare `"mode": "git", "gitAction": "commit", "gitBranch": "doc-agent"` and map
-`product.mode`, `product.gitAction`, and `product.gitBranch` to the corresponding
+For example, a product can declare `"delivery": "git", "gitAction": "commit", "gitBranch": "doc-agent"` and map
+`product.delivery`, `product.gitAction`, and `product.gitBranch` to the corresponding
 `AgentDefinition` defaults.
-The generated mode is a validated optional string; convert it with
-`product.mode.flatMap(DeliveryMode.init(rawValue:)) ?? .local`. Runtime
+The generated delivery is a validated optional string; convert it with
+`product.delivery.flatMap(Delivery.init(rawValue:)) ?? .local`. Runtime
 CLI/project/user settings override these application defaults.
 
 Release tooling should read the version from `agent.json` and tag the
@@ -201,7 +201,7 @@ swift run --package-path /path/to/swift-agent EmbedMissionGenerator mission.md /
 ```
 
 `ProductMetadataGenerator` also accepts `--automatic-build` after the output path.
-This mode references `EmbeddedBuild.stamp`, which the plugin generates separately.
+This delivery references `EmbeddedBuild.stamp`, which the plugin generates separately.
 Without that flag, missing/null `build` remains nil and no companion source is needed.
 
 These tool targets are implementation details rather than a separately versioned
@@ -242,9 +242,9 @@ belong in this build-time declaration.
 
 ## Agent project scaffolding
 
-`swift-agent init my-agent` is the recommended starting point for a specialized
+`swag init my-agent` is the recommended starting point for a specialized
 agent. Optional `--name`, `--directory`, and `--repository` configure its display
-name, destination, and source updater. `swift-agent init --help` describes the
+name, destination, and source updater. `swag init --help` describes the
 interface. No arguments retains runtime configuration creation for compatibility.
 Specialized products retain that runtime configuration command but do not expose scaffolding.
 
@@ -265,11 +265,11 @@ Generated products continue to own their embedded Markdown mission and defaults.
 They inherit mission selection, rotation, and completion through SwiftAgentKit;
 no new product metadata keys or generated strategies are required. Finite products
 can pass `completionCriteria:` to `AgentDefinition`, or configure runtime criteria.
-Keep specialized mission text in the product. For an IO product, set `"layout": "io"`
+Keep specialized mission text in the product. For an IO product, set `"mode": "io"`
 in its generated `agent.json` and describe completion in its prompt and runtime criteria.
 
 
-Tasks layout is supported by product metadata and the generated entry point's
-existing `WorkspaceLayout` conversion. Reviewer selection, personal mission paths,
+Tasks mode is supported by product metadata and the generated entry point's
+existing `ExecutionMode` conversion. Reviewer selection, personal mission paths,
 and `tasksPath` belong in runtime configuration. The shared CLI exposes review
 and JSONL events to existing products without new entry-point arguments.

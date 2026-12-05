@@ -4,7 +4,7 @@ import PackageDescription
 let package = Package(
     name: "SwiftAgent", platforms: [.macOS(.v13)],
     products: [
-        .library(name: "SwiftAgentKit", targets: ["SwiftAgentKit"]), .executable(name: "swift-agent", targets: ["swift-agent"]),
+        .library(name: "SwiftAgentKit", targets: ["SwiftAgentKit"]), .executable(name: "swag", targets: ["swag"]),
         .plugin(name: "AgentProductPlugin", targets: ["AgentProductPlugin"]),
     ],
     targets: [
@@ -14,7 +14,7 @@ let package = Package(
             name: "AgentProductPlugin", capability: .buildTool(),
             dependencies: ["ProductMetadataGenerator", "EmbedMissionGenerator"]),
         .executableTarget(
-            name: "swift-agent", dependencies: ["SwiftAgentKit"], exclude: ["agent.json"], plugins: ["AgentProductPlugin"]),
+            name: "swag", dependencies: ["SwiftAgentKit"], exclude: ["agent.json"], plugins: ["AgentProductPlugin"]),
         .testTarget(name: "BuildToolTests", dependencies: ["EmbedMissionGenerator", "ProductMetadataGenerator"]),
         .testTarget(name: "SwiftAgentPublicTests", dependencies: ["SwiftAgentKit"]),
         .testTarget(name: "SwiftAgentTests", dependencies: ["SwiftAgentKit"]),

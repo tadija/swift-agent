@@ -22,23 +22,23 @@ inspect a built-in mission, then give it up to three attempts:
 
 ```sh
 cd /path/to/your/project
-swift-agent mission documentation
-swift-agent run --mission documentation --count 3
+swag mission documentation
+swag run --mission documentation --count 3
 ```
 
 Changes stay local by default. Git workspaces use isolated worktrees; ordinary
 standard/tasks runs edit directly and can retain edits after failure or rejection.
-Set `verification` commands in `swift-agent.json` to validate changes for your project.
+Set `verification` commands in `swag.json` to validate changes for your project.
 
 Inspect the result and recorded outcomes:
 
 ```sh
-swift-agent status
-swift-agent history
+swag status
+swag history
 ```
 
 Finite missions stop after verified completion. Ongoing missions stop at execution
-limits or repeated empty attempts or failures. Use `swift-agent stop` to request
+limits or repeated empty attempts or failures. Use `swag stop` to request
 cancellation. See [operations](Docs/Operations.md) for monitoring and recovery.
 
 ## Write your own mission
@@ -47,49 +47,49 @@ A mission describes the objective, constraints, and expected result. Start with 
 built-in example and adapt its Markdown:
 
 ```sh
-swift-agent mission list
-swift-agent mission documentation > mission.md
+swag mission list
+swag mission documentation > mission.md
 # Edit mission.md for your project.
-swift-agent run --prompt mission.md --count 3
+swag run --prompt mission.md --count 3
 ```
 
 Store reusable missions in `missions/NAME.md` and select them with `--mission NAME`.
 Workspace missions take precedence over user missions in
-`~/.config/swift-agent/missions/`, then built-in missions. See
+`~/.config/swag/missions/`, then built-in missions. See
 [missions](Docs/Missions.md) for discovery, completion criteria, and examples.
 
-Configure checks, harnesses, and limits in `swift-agent.json`; CLI options override
-settings. Run `swift-agent init` to generate runtime defaults and
-`swift-agent config --prompt` to preview the execution contract and mission.
+Configure checks, harnesses, and limits in `swag.json`; CLI options override
+settings. Run `swag init` to generate runtime defaults and
+`swag config --prompt` to preview the execution contract and mission.
 See [configuration](Docs/Configuration.md) for available settings.
 
 ## Choose a workflow
 
-Layout controls the work being processed; delivery controls how accepted changes
+Mode controls the work being processed; delivery controls how accepted changes
 are saved. Both work with any mission.
 
 ```sh
 # Refine deliverables in output/ using source material in input/.
-swift-agent run --mission release-notes --layout io --count 5
+swag run --mission release-notes --mode io --count 5
 
 # Process Markdown assignments in tasks/, resuming unfinished work first.
-swift-agent run --layout tasks --count 10
+swag run --mode tasks --count 10
 
 # Commit accepted changes to a chosen branch using your Git identity.
-swift-agent run --mission documentation --mode git --branch improvements/docs --identity git
+swag run --mission documentation --delivery git --branch improvements/docs --identity git
 
 # Push a topic branch and open a pull request (requires gh).
-swift-agent run --mission documentation --mode git --action pr
+swag run --mission documentation --delivery git --git-action pr
 
 # Rotate executors and independently review their changes.
-swift-agent run --mission documentation --count 6 --harnesses codex,claude --reviewer claude
+swag run --mission documentation --count 6 --harnesses codex,claude --reviewer claude
 
 # Stream lifecycle events for scripts.
-swift-agent run --mission code-review --format jsonl
+swag run --mission code-review --format jsonl
 ```
 
 Tasks move through `tasks/wip/` to `tasks/done/` after completion and successful
-delivery; those moves stay unstaged. See [workflows](Docs/Workflows.md) for layouts,
+delivery; those moves stay unstaged. See [workflows](Docs/Workflows.md) for modes,
 review, events, and a [rotation and review configuration](Docs/Workflows.md#configure-rotation-and-review).
 
 ## Build a reusable agent
@@ -97,7 +97,7 @@ review, events, and a [rotation and review configuration](Docs/Workflows.md#conf
 Package a mission and product defaults into a specialized executable:
 
 ```sh
-swift-agent init my-agent
+swag init my-agent
 cd my-agent
 # Edit Sources/my-agent/prompt.md and Sources/my-agent/agent.json.
 swift build -c release

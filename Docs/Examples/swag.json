@@ -1,6 +1,6 @@
 {
-  "mode": "local",
-  "layout": "standard",
+  "delivery": "local",
+  "mode": "standard",
   "gitAction": "commit",
   "harness": "codex",
   "maxIterations": 100,

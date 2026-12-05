@@ -2,24 +2,24 @@
 
 ## Inspect a run
 
-Use `swift-agent status` for the latest outcome, branch, commit candidate and diagnostics. Per-iteration JSON records live under `$XDG_DATA_HOME/swift-agent` (default `~/.local/share/swift-agent`). After an interrupted publication, inspect the record and Git branch before attempting recovery.
+Use `swag status` for the latest outcome, branch, commit candidate and diagnostics. Per-iteration JSON records live under `$XDG_DATA_HOME/swag` (default `~/.local/share/swag`). After an interrupted publication, inspect the record and Git branch before attempting recovery.
 
 Worktrees isolate proposed edits. Harnesses and verification commands still run with your account's permissions. Use trusted projects and commands, or run SwiftAgent in an OS sandbox.
 
-Each iteration starts a fresh agent with recent tasks, failures and changed paths from the target branch. SwiftAgent stops after two consecutive empty attempts, three consecutive failures, cancellation, timeout, or an error that needs attention. Running again uses the selected delivery mode and branch; local mode defaults to the current branch. Specialized products may choose a default commit branch. To use a different target, pass `--branch`; see recovery below for branch ownership checks.
+Each iteration starts a fresh agent with recent tasks, failures and changed paths from the target branch. SwiftAgent stops after two consecutive empty attempts, three consecutive failures, cancellation, timeout, or an error that needs attention. Running again uses the selected delivery and branch; local delivery defaults to the current branch. Specialized products may choose a default commit branch. To use a different target, pass `--branch`; see recovery below for branch ownership checks.
 
-`swift-agent doctor` checks that the workspace, resolved mission, verification configuration,
+`swag doctor` checks that the workspace, resolved mission, verification configuration,
 and selected harness are usable. It does not execute project checks or verify harness
 authentication. Configure a persistent mission before using it with the generic CLI.
 
 ## Overnight operation
 
 ```sh
-swift-agent run --count 100 --until 04:00
-swift-agent run --count 100 --duration 4h
-swift-agent stop
-swift-agent history
-swift-agent doctor
+swag run --count 100 --until 04:00
+swag run --count 100 --duration 4h
+swag stop
+swag history
+swag doctor
 ```
 
 Time windows cap active work as well as iteration starts; the smaller of the
@@ -39,11 +39,11 @@ Cost budgets are unavailable because the adapters do not expose reliable normali
 ## Recurring schedules
 
 ```sh
-swift-agent schedule add --at 00:00 --duration 4h
-swift-agent schedule list
+swag schedule add --at 00:00 --duration 4h
+swag schedule list
 ```
 
-Definitions and executable wrappers live in `$XDG_DATA_HOME/swift-agent/schedules`.
+Definitions and executable wrappers live in `$XDG_DATA_HOME/swag/schedules`.
 Creation prepares files without enabling a service. The wrapper captures the
 repository and executable paths, honors the configured `maxIterations` (default 1) and uses the current
 repository configuration at execution time. Keep the installed SwiftAgent executable at
@@ -59,17 +59,17 @@ launchctl bootstrap "gui/$(id -u)" /absolute/path/to/ID.plist
 launchctl bootout "gui/$(id -u)" /absolute/path/to/ID.plist
 ```
 
-On Linux, copy the generated `swift-agent-ID.service` and `swift-agent-ID.timer` into
+On Linux, copy the generated `swag-ID.service` and `swag-ID.timer` into
 `~/.config/systemd/user`, then:
 
 ```sh
 systemctl --user daemon-reload
-systemctl --user enable --now swift-agent-ID.timer
+systemctl --user enable --now swag-ID.timer
 # Disable before removing:
-systemctl --user disable --now swift-agent-ID.timer
+systemctl --user disable --now swag-ID.timer
 ```
 
-After disabling, use `swift-agent schedule remove ID` to delete the definition and wrapper.
+After disabling, use `swag schedule remove ID` to delete the definition and wrapper.
 Where no user service manager is available, run the wrapper from your existing
 scheduler. Schedules use host local time; the creation timezone is recorded for
 reference. Native launchd/systemd DST and sleeping-host behavior applies; missed
@@ -90,7 +90,7 @@ needed. Never delete the data directory to bypass branch ownership checks.
 Explicit branch selection authorizes continuing an existing branch from its tip:
 
 ```sh
-swift-agent run --harness claude --branch develop --mode git
+swag run --harness claude --branch develop --delivery git
 ```
 
 `--force` remains available to adopt an application's implicit default branch
@@ -102,8 +102,8 @@ fast-forwarded only when unrelated edits can be preserved.
 Local changes remain in the selected checkout; use `Record.checkout` or CLI
 output to locate retained `checkout-ID` worktrees for other branches. Push and PR
 modes preserve a committed result on delivery failure. Retry using the recorded
-branch; PR mode reuses an open PR for that head/base. See
-[delivery modes](Configuration.md#delivery-modes-and-branches).
+branch; PR delivery reuses an open PR for that head/base. See
+[delivery options](Configuration.md#delivery-modes-and-branches).
 
 Normal rejected attempts discard their isolated
 changes after saving bounded diagnostics, as required by the verification contract.
@@ -128,12 +128,12 @@ same-agent lock. Different agents have separate history and cancellation files;
 run them sequentially against one repository because concurrent publication can
 fail ref-integrity guards.
 
-`swift-agent update` builds the configured trusted source and atomically replaces
+`swag update` builds the configured trusted source and atomically replaces
 the installed executable. It is available to specialized products through optional
 CLI source update configuration. See [source updates](SourceUpdates.md) for source
 selection, managed installation restrictions, cancellation and failure guarantees.
-You can also update a checkout, build with `swift build -c release --product swift-agent`,
-and copy `.build/release/swift-agent` to your installation directory.
+You can also update a checkout, build with `swift build -c release --product swag`,
+and copy `.build/release/swag` to your installation directory.
 
 ## Ordinary workspaces and IO
 
@@ -143,7 +143,7 @@ content; Git workspaces continue using Git's common directory across worktrees.
 Standard ordinary execution is direct: failed iterations can leave edits, and
 interrupted work is not automatically rolled back. IO stages proposals and keeps
 accepted output until verification succeeds. Process crashes during output
-replacement may require inspecting the adjacent `.swift-agent-previous-*` directory.
+replacement may require inspecting the adjacent `.swag-previous-*` directory.
 Avoid concurrent output writers. Use Git for history, stronger isolation, and recovery.
 
 Finite missions stop successfully with `completed` after verification and result

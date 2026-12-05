@@ -3,7 +3,7 @@ set -eu
 
 script_directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
-PRODUCT_NAME=${PRODUCT_NAME:-swift-agent}
+PRODUCT_NAME=${PRODUCT_NAME:-swag}
 PACKAGE_DIR=${PACKAGE_DIR:-"$script_directory"}
 INSTALL_DIR=${INSTALL_DIR:-"$HOME/.local/bin"}
 

@@ -6,9 +6,9 @@ The engine is independent of CLI parsing and particular applications.
 
 ## Execution model
 
-Mission defines the assignment. Workspace layout (`standard` by default, `io`, or `tasks`)
+Mission defines the assignment. Workspace mode (`standard` by default, `io`, or `tasks`)
 and delivery (`local` by default or `git`) are independent. Git actions are `commit`
-(default), `push`, and `pr`. Configuration encodes delivery mode and Git action
+(default), `push`, and `pr`. Configuration encodes delivery and Git action
 separately.
 
 A workspace automatically detects Git capabilities. Ordinary directories run
@@ -43,30 +43,30 @@ is unconfigured and no automatic checks apply; explicit `[]` suppresses the warn
 1. Validate configuration and resolve the session's Markdown mission.
 2. Acquire the agent's repository lock across linked worktrees and data roots.
 3. Reconcile interrupted history with the target ref; never publish abandoned candidates.
-4. Resolve delivery mode and branch. Explicit branch selection permits existing
+4. Resolve delivery and branch. Explicit branch selection permits existing
    user branches; implicit application branches retain ownership/ancestry guards.
 5. Create an isolated detached worktree and capture baseline check results.
 6. Invoke a fresh harness with the execution contract, mission, guidance, and
    bounded branch history. The harness must not commit, push, or change refs.
 7. Stage and inspect the candidate. Enforce configured protected paths, file limits,
-   symlink/submodule restrictions and ref integrity. Standard layout additionally
+   symlink/submodule restrictions and ref integrity. Standard mode additionally
    enforces binary/diff/secret heuristics; IO permits arbitrary output artifacts.
 8. Run final verification on the exact proposed tree in another fresh worktree.
    Checks must succeed and leave that tree unchanged. Harness build artifacts
    are not shared with final verification.
 9. If configured, independently evaluate a disposable copy of the verified candidate.
    Reviewer edits invalidate evaluation; rejection or failure prevents delivery.
-10. Apply verified changes without staging in local mode, or create at most one
+10. Apply verified changes without staging in local delivery, or create at most one
    commit and advance the target from its expected prior ref. Push/PR actions then
    publish the branch remotely. Never publish rejected or failed candidates.
 11. Persist outcomes, paths, checks, timings, diagnostics, and commit provenance.
 
-The default is local changes on the current branch. Local mode snapshots existing
+The default is local changes on the current branch. Local delivery snapshots existing
 file edits with a temporary index and checks for concurrent changes before applying
 the candidate patch; it leaves the user's index untouched. Other local branches
 use existing or retained worktrees. Git delivery excludes existing edits from the
 candidate and fast-forward checked-out targets only when Git can preserve them.
-Explicit push and PR modes use non-forced pushes to origin; PR mode creates or
+Explicit push and PR modes use non-forced pushes to origin; PR delivery creates or
 reuses a GitHub PR through authenticated `gh`. `--force` never resets history or
 bypasses concurrent-ref/checkout guards.
 
@@ -89,7 +89,7 @@ Outcomes: `changed`, `committed`, `pushed`, `pr_opened`, `no_candidate`, `reject
 ## Mission and security boundary
 
 Definitions provide name, executable, optional mission, commit identity, namespaces,
-and no-candidate limit, default delivery mode, and default branch. Mission text uses
+and no-candidate limit, default delivery, and default branch. Mission text uses
 configured prompt > named workspace/user/bundled mission > definition mission; configuration layers
 are CLI > repository > global > product defaults. A generic run requires an explicit
 mission; blank/invalid files fail.
@@ -129,7 +129,7 @@ missions and product-specific behavior belong to their downstream repositories.
 
 ## Agent project scaffolding
 
-The generic CLI can generate specialized agent packages with `swift-agent init`.
+The generic CLI can generate specialized agent packages with `swag init`.
 Scaffolding is opt-in for CLI consumers; specialized products retain runtime
 configuration creation without exposing project generation. Generation must be
 atomic, refuse existing destinations, and perform no builds or Git operations.

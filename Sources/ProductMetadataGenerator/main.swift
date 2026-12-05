@@ -23,8 +23,8 @@ struct ProductMetadata: Decodable {
     let version: String
     let build: String?
     let executableName: String
+    let delivery: String?
     let mode: String?
-    let layout: String?
     let gitAction: String?
     let gitBranch: String?
     let gitIdentity: String?
@@ -40,7 +40,7 @@ struct ProductMetadata: Decodable {
             throw GenerationError("Product metadata must be a JSON object")
         }
         let unknown = Set(object.keys).subtracting([
-            "name", "version", "build", "executableName", "mode", "layout", "gitAction", "gitBranch", "gitIdentity", "update",
+            "name", "version", "build", "executableName", "delivery", "mode", "gitAction", "gitBranch", "gitIdentity", "update",
         ])
         guard unknown.isEmpty else {
             throw GenerationError("Unknown product metadata keys: \(unknown.sorted().joined(separator: ", "))")
@@ -66,12 +66,12 @@ struct ProductMetadata: Decodable {
                 !build.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
             else { throw GenerationError("build must be nonempty and contain no control characters") }
         }
-        if let mode = metadata.mode, !["local", "git"].contains(mode) { throw GenerationError("mode must be local or git") }
+        if let delivery = metadata.delivery, !["local", "git"].contains(delivery) { throw GenerationError("delivery must be local or git") }
         if let action = metadata.gitAction, !["commit", "push", "pr"].contains(action) {
             throw GenerationError("gitAction must be commit, push, or pr")
         }
-        if let layout = metadata.layout, !["standard", "io", "tasks"].contains(layout) {
-            throw GenerationError("layout must be standard, io, or tasks")
+        if let mode = metadata.mode, !["standard", "io", "tasks"].contains(mode) {
+            throw GenerationError("mode must be standard, io, or tasks")
         }
         if let gitBranch = metadata.gitBranch {
             guard !gitBranch.isEmpty, !gitBranch.hasPrefix("-"),
@@ -125,8 +125,8 @@ struct ProductMetadata: Decodable {
                 let version: String
                 let build: String?
                 let executableName: String
+                let delivery: String?
                 let mode: String?
-                let layout: String?
                 let gitAction: String?
                 let gitBranch: String?
                 let gitIdentity: String?
@@ -141,8 +141,8 @@ struct ProductMetadata: Decodable {
                 version: \(swiftString(version)),
                 build: \(build.map(swiftString) ?? (automaticBuild ? "EmbeddedBuild.stamp" : "nil")),
                 executableName: \(swiftString(executableName)),
+                delivery: \(delivery.map(swiftString) ?? "nil"),
                 mode: \(mode.map(swiftString) ?? "nil"),
-                layout: \(layout.map(swiftString) ?? "nil"),
                 gitAction: \(gitAction.map(swiftString) ?? "nil"),
                 gitBranch: \(gitBranch.map(swiftString) ?? "nil"),
                 gitIdentity: \(gitIdentity.map(swiftString) ?? "nil"),

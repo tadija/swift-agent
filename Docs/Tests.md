@@ -9,15 +9,15 @@ sh Tests/Integration/build-stamp-smoke.sh
 sh Tests/Integration/scaffolding-smoke.sh
 sh Tests/Integration/package-consumer-smoke.sh
 sh Tests/Integration/source-update-smoke.sh
-swift build -c release --product swift-agent
-mkdir -p /tmp/swift-agent-bin
-cp .build/release/swift-agent /tmp/swift-agent-bin/
-sh Tests/Integration/generic-cli-smoke.sh /tmp/swift-agent-bin/swift-agent
-sh Tests/Integration/cli-commands-smoke.sh /tmp/swift-agent-bin/swift-agent
-sh Tests/Integration/delivery-smoke.sh /tmp/swift-agent-bin/swift-agent
-sh Tests/Integration/workspace-smoke.sh /tmp/swift-agent-bin/swift-agent
-sh Tests/Integration/missions-smoke.sh /tmp/swift-agent-bin/swift-agent
-swift Tests/Integration/workflows-smoke.swift /tmp/swift-agent-bin/swift-agent
+swift build -c release --product swag
+mkdir -p /tmp/swag-bin
+cp .build/release/swag /tmp/swag-bin/
+sh Tests/Integration/generic-cli-smoke.sh /tmp/swag-bin/swag
+sh Tests/Integration/cli-commands-smoke.sh /tmp/swag-bin/swag
+sh Tests/Integration/delivery-smoke.sh /tmp/swag-bin/swag
+sh Tests/Integration/workspace-smoke.sh /tmp/swag-bin/swag
+sh Tests/Integration/missions-smoke.sh /tmp/swag-bin/swag
+swift Tests/Integration/workflows-smoke.swift /tmp/swag-bin/swag
 ```
 
 `swift test` skips the two opt-in clean-build fixtures: automatic Swift-package
@@ -73,7 +73,7 @@ Local tag, branch, and commit fixtures exercise real Swift release builds.
 
 `source-update-smoke.sh` copies SwiftAgent into a disposable local Git repository,
 points that copy's metadata to itself, installs it, and invokes the actual
-`swift-agent update` command before the CLI smoke tests. It fetches no external
+`swag update` command before the CLI smoke tests. It fetches no external
 repository. Permission tests skip under privileged users; run them unprivileged
 to exercise directory permission errors.
 
@@ -102,7 +102,7 @@ a fake `gh`; it sends no real PRs and requires no GitHub credentials.
 Git actions, IO with local and Git delivery, repeated binary-output refinement,
 input preservation, output-only publication, ignored source/output, path overrides,
 empty input, nested/empty directories, and symlink rejection. Push uses local bare
-remotes; PR calls are mocked. Public API and metadata tests cover independent layout
+remotes; PR calls are mocked. Public API and metadata tests cover independent mode
 and action defaults and programmatic IO use. `workspace-smoke.sh` exercises actual
 CLI parsing, ordinary workspaces, repeated IO delivery, all Git actions, diagnostics,
 status, and history without contacting a remote service.
@@ -129,8 +129,8 @@ release CLI; the updated executable still runs the generic CLI smoke checks.
 To collect per-test durations locally:
 
 ```sh
-swift test --parallel --num-workers 4 --xunit-output /tmp/swift-agent-tests.xml
-SWIFT_AGENT_INTEGRATION_TESTS=1 swift test --parallel --num-workers 4 --xunit-output /tmp/swift-agent-full-tests.xml
+swift test --parallel --num-workers 4 --xunit-output /tmp/swag-tests.xml
+SWIFT_AGENT_INTEGRATION_TESTS=1 swift test --parallel --num-workers 4 --xunit-output /tmp/swag-full-tests.xml
 ```
 
 CI uploads these XML timings even when tests fail and cancels superseded runs on the

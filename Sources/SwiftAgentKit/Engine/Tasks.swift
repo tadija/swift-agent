@@ -15,7 +15,7 @@ struct TaskQueue {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         reportTemplate = try reports ? TaskReportTemplate(root: root) : nil
         // One lock across product namespaces and data roots sharing this queue.
-        lock = try RepositoryLock(at: root.appendingPathComponent(".swift-agent-tasks.lock"))
+        lock = try RepositoryLock(at: root.appendingPathComponent(".swag-tasks.lock"))
         do {
             for name in ["wip", "done"] {
                 let directory = root.appendingPathComponent(name)

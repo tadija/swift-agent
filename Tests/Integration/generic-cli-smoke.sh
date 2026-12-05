@@ -14,11 +14,11 @@ printf 'Initial\n' > README.md
 git add .
 git commit -qm Initial
 "$agent" --version | grep -q '^Swift Agent '
-"$agent" --help | grep -q 'Usage: swift-agent '
+"$agent" --help | grep -q 'Usage: swag '
 "$agent" init
 if "$agent" run > "$fixture/missing" 2>&1; then exit 1; fi
 grep -q 'A mission is required' "$fixture/missing"
-[ ! -e "$XDG_DATA_HOME/swift-agent" ]
+[ ! -e "$XDG_DATA_HOME/swag" ]
 cat > "$fixture/bin/documenter" <<'AGENT'
 #!/bin/sh
 case "$1" in *DOCUMENTATION_MISSION*) ;; *) exit 2;; esac
@@ -29,19 +29,19 @@ AGENT
 chmod +x "$fixture/bin/documenter"
 export PATH="$fixture/bin:$PATH"
 printf '%s\n' 'DOCUMENTATION_MISSION: improve one usage example.' > "$fixture/mission.md"
-printf '%s\n' '{"mode":"git","gitAction":"commit","gitBranch":"swift-agent/project","harness":"custom","customCommand":["documenter","{prompt}"],"verification":["test -s README.md"]}' > swift-agent.json
+printf '%s\n' '{"delivery":"git","gitAction":"commit","gitBranch":"swag/project","harness":"custom","customCommand":["documenter","{prompt}"],"verification":["test -s README.md"]}' > swag.json
 mkdir nested
 (cd nested && "$agent" run --prompt ../../mission.md --count 2 --duration 1m) > "$fixture/run"
-grep -q 'committed on swift-agent/project' "$fixture/run"
-grep -q 'no_candidate on swift-agent/project' "$fixture/run"
+grep -q 'committed on swag/project' "$fixture/run"
+grep -q 'no_candidate on swag/project' "$fixture/run"
 [ "$(git rev-list --all --count)" = 2 ]
 [ "$(cat README.md)" = Initial ]
-[ "$(git show -s --format=%s swift-agent/project)" = 'swift-agent: Document the usage example' ]
+[ "$(git show -s --format=%s swag/project)" = 'swag: Document the usage example' ]
 "$agent" history > "$fixture/history"
 grep -q committed "$fixture/history"
-[ -d "$XDG_DATA_HOME/swift-agent/repositories" ]
+[ -d "$XDG_DATA_HOME/swag/repositories" ]
 # Persistent mission uses the repository root even from a nested directory.
-printf '%s\n' '{"mode":"git","gitAction":"commit","gitBranch":"swift-agent/project","prompt":"../mission.md","harness":"custom","customCommand":["documenter","{prompt}"],"verification":["true"]}' > swift-agent.json
+printf '%s\n' '{"delivery":"git","gitAction":"commit","gitBranch":"swag/project","prompt":"../mission.md","harness":"custom","customCommand":["documenter","{prompt}"],"verification":["true"]}' > swag.json
 (cd nested && "$agent" config --prompt) > "$fixture/preview"
 grep -q DOCUMENTATION_MISSION "$fixture/preview"
 "$agent" run > "$fixture/configured-run"

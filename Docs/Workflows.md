@@ -6,7 +6,7 @@ mechanisms. They are optional; standard and IO runs retain their defaults.
 ## Independent review
 
 ```sh
-swift-agent run --mission documentation --harness codex --reviewer claude --count 3
+swag run --mission documentation --harness codex --reviewer claude --count 3
 ```
 
 `reviewerHarness` selects one reviewer independently of `harness` or `harnesses`.
@@ -22,7 +22,7 @@ initialize Git metadata in the evaluation copy.
 
 The reviewer receives the mission and completion criteria, executor report,
 changed paths/diff (Git diff capped at 100,000 characters), verification commands
-and their results (each output capped at 8,000 characters), and mode/layout/task
+and their results (each output capped at 8,000 characters), and delivery/mode/task
 context. It reads a disposable filesystem copy of the verified candidate, without
 Git metadata, build directories, or symlinks. It must return only:
 
@@ -49,7 +49,7 @@ For a custom reviewer, configure its command separately from the executor:
 
 Reviewers reuse the usual harness/Ollama settings without adapter-specific rewrites.
 Reviewer selection uses
-normal permission mode, independently of an executor's `--yolo` flag. Reusing a
+normal permission delivery, independently of an executor's `--yolo` flag. Reusing a
 harness name is allowed; review is a separate invocation, not a conversation.
 
 A disposable copy prevents reviewer edits from entering accepted deliverables;
@@ -61,7 +61,7 @@ Review is a model judgment, not a correctness guarantee.
 ## Configure rotation and review
 
 Review is optional and complements verification. Save shared run settings in
-`swift-agent.json` (or the specialized product's configuration file):
+`swag.json` (or the specialized product's configuration file):
 
 ```json
 {
@@ -82,7 +82,7 @@ of an executor or reviewer starts a fresh conversation.
 ## JSON Lines output
 
 ```sh
-swift-agent run --mission documentation --format jsonl > events.jsonl
+swag run --mission documentation --format jsonl > events.jsonl
 ```
 
 Human output is the default. `--format jsonl` writes only one JSON object per line
@@ -93,8 +93,8 @@ Workspace paths and task filenames are included, so treat the event stream as
 local operational data.
 
 Every event has `schemaVersion: 1`, `type`, ISO-8601 `timestamp`, `sessionID`, and
-`workspace`. Iteration events also have `iterationID`, `branch`, `harness`, `mode`,
-`layout`, `outcome`, `terminal`, `checkCount`, and `failedCheckCount`, `baselineCheckCount`, and `failedBaselineCheckCount`; `phase` and `taskPath`
+`workspace`. Iteration events also have `iterationID`, `branch`, `harness`, `delivery`,
+`mode`, `outcome`, `terminal`, `checkCount`, and `failedCheckCount`, `baselineCheckCount`, and `failedBaselineCheckCount`; `phase` and `taskPath`
 appear when applicable. Optional fields are omitted rather than encoded as null.
 Consumers should ignore unknown fields and event types.
 
@@ -119,7 +119,7 @@ Setup errors before a session starts emit a CLI `failure` with a generated sessi
 ID. Library callbacks begin once session setup and harness detection succeed.
 JSONL uses the same exit codes as human output; an empty task queue succeeds.
 
-## Tasks layout
+## Tasks mode
 
 ```text
 tasks/
@@ -130,18 +130,18 @@ tasks/
 ```
 
 ```sh
-swift-agent run --layout tasks --count 10
-swift-agent run --layout tasks --mode git --action push --count 10
+swag run --mode tasks --count 10
+swag run --mode tasks --delivery git --git-action push --count 10
 ```
 
-Reports are enabled by default. Set `"taskReports": false` in `swift-agent.json`
+Reports are enabled by default. Set `"taskReports": false` in `swag.json`
 to disable both per-task reports and `tasks-report.md`. Existing reports are left
 untouched, and report templates are not loaded when reporting is disabled.
 Task execution, lifecycle moves, and execution history still work normally.
 
 With reports enabled, each attempted task gets `<task-filename-without-extension>-report.md`
 in the queue root, with its latest outcome, executor explanation, verification, and Git
-message (a proposal in local mode), plus commit IDs when created. Reports refresh on
+message (a proposal in local delivery), plus commit IDs when created. Reports refresh on
 resumption and list attempts from the current session. `tasks-report.md` summarizes
 all pending, active, and completed assignments with links to available reports, including
 when a run ends at its iteration limit. Reports remain unstaged alongside queue moves.
@@ -189,7 +189,7 @@ concrete assignment. No separate mission is required for generic task runs. Task
 completion uses the existing exact completion marker, final verification, review
 when configured, and acceptance gates. Tasks inherit standard workspace change
 protections and automatic Swift checks. Other workspaces warn when
-verification is unset; configure commands or explicit `[]`, as with standard layout.
+verification is unset; configure commands or explicit `[]`, as with standard mode.
 
 One task can span several iterations and invocations. `--count` is the maximum
 attempts for the entire run, not per task. Duration, failure, and saturation limits
@@ -206,7 +206,7 @@ fails, history records terminal `task_transition_failed`; the active task remain
 for inspection and a later run can verify completion again. An interrupted run
 can likewise reevaluate already-delivered work without manufacturing changes.
 
-Task lifecycle files stay in the **invocation workspace** in every delivery mode.
+Task lifecycle files stay in the **invocation workspace** in every delivery.
 Their moves are filesystem control state, left unstaged for the user to track;
 they are not automatically committed or pushed with candidate changes. This keeps
 queue transitions separate from branch/worktree publication and avoids marking a
@@ -220,7 +220,7 @@ for lifecycle moves, events, history, reports, and protected paths. If no match 
 A nondefault `tasksPath` selects an exact relative queue path without discovery. The engine rejects
 traversal, symlink paths, multiple active files, and destination overwrites. An
 exclusive queue lock serializes cooperating products/data roots sharing that
-physical queue. The hidden `.swift-agent-tasks.lock` file is persistent and can be
+physical queue. The hidden `.swag-tasks.lock` file is persistent and can be
 ignored by Git. Locks are released by the OS after interruption. Task lifecycle
 operations do not replace OS isolation or protect against arbitrary shell commands
 and concurrent manual edits; avoid editing an active queue. Ordinary direct runs

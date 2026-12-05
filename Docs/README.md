@@ -30,23 +30,23 @@ an agent product, or integrate the engine.
 
 Build-time changes require rebuilding the product. Runtime CLI options override
 repository settings, user settings, and application defaults. Generic SwiftAgent
-uses `swift-agent.json`; select a mission or use tasks layout. See the
-[example mission](Examples/PROMPT.md) and [example configuration](Examples/swift-agent.json).
+uses `swag.json`; select a mission or use tasks mode. See the
+[example mission](Examples/PROMPT.md) and [example configuration](Examples/swag.json).
 
 ## Using an agent product
 
 Specialized products use the shared CLI described in these guides. Replace
-`swift-agent` in commands and configuration/state paths with the product's
+`swag` in commands and configuration/state paths with the product's
 executable name. For example, `doc-agent` uses `doc-agent.json`,
 `~/.config/doc-agent/config.json`, and `~/.local/share/doc-agent` (subject to XDG
 overrides and any explicit state namespace).
 
-A product can supply an embedded mission, commit identity, delivery mode, and
+A product can supply an embedded mission, commit identity, delivery, and
 default branch. Check its README and `PRODUCT config` for those defaults before
 following examples: the generic CLI needs a mission and defaults to local delivery,
 while a product may already select a mission and Git commits. Runtime overrides,
 harness rotation, review, JSONL output, task queues, and scheduling follow the
 same shared rules. `PRODUCT config --prompt` previews the effective assignment;
 `PRODUCT run --help` lists the full command reference. Developer scaffolding
-(`swift-agent init NAME`) belongs to the generic CLI; product `init` creates runtime
+(`swag init NAME`) belongs to the generic CLI; product `init` creates runtime
 configuration.

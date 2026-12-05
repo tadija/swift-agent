@@ -23,11 +23,11 @@ no source checkout.
 To rebuild an existing source installation from the configured repository's `main`:
 
 ```sh
-swift-agent update
+swag update
 ```
 
 This requires Git and Swift 6.4+; it builds from source rather than downloading a
-release binary. For Homebrew installations, use `brew update && brew upgrade swift-agent`.
+release binary. For Homebrew installations, use `brew update && brew upgrade swag`.
 For manual binary installations, replace the executable with a newer verified archive.
 
 ## Opt in

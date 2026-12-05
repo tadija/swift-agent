@@ -6,11 +6,11 @@ Install precompiled binaries with the [Homebrew tap](https://github.com/tadija/h
 
 ```sh
 brew tap tadija/tap
-brew install swift-agent
+brew install swag
 ```
 
-If Homebrew requires trust, run `brew trust --formula tadija/tap/swift-agent` and retry.
-No Swift compiler is needed. Update with `brew update && brew upgrade swift-agent`.
+If Homebrew requires trust, run `brew trust --formula tadija/tap/swag` and retry.
+No Swift compiler is needed. Update with `brew update && brew upgrade swag`.
 
 ## Download a binary
 
@@ -26,7 +26,7 @@ Requires Swift 6.4+ and macOS 13+ or Linux:
 git clone https://github.com/tadija/swift-agent.git
 ./swift-agent/install.sh
 
-"$HOME/.local/bin/swift-agent" --version
+"$HOME/.local/bin/swag" --version
 ```
 
 The script installs to `~/.local/bin`; keep that directory on your `PATH`.

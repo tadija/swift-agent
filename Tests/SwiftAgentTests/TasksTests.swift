@@ -16,7 +16,7 @@ final class TasksTests: RepositoryTestCase {
         try write("tasks/task-report-template.md", "{{invalid}}")
         try write("tasks/tasks-report.md", "Existing summary")
         var config = Configuration()
-        config.layout = .tasks
+        config.mode = .tasks
         config.taskReports = false
         config.verification = []
         config.maxIterations = 3
@@ -41,7 +41,7 @@ final class TasksTests: RepositoryTestCase {
         try write("tasks/task-report-template.md",
             "# {{task_id}}\n{{outcome}} / {{attempts}}\n{{summary}}\n{{git_message}}\n{{verification}}\n{{detail}}")
         var config = Configuration()
-        config.layout = .tasks
+        config.mode = .tasks
         config.verification = []
         config.maxIterations = 3
         let records = try Runner().runSession(at: checkout, configuration: config,
@@ -53,7 +53,7 @@ final class TasksTests: RepositoryTestCase {
         let report = try String(contentsOf: checkout.appendingPathComponent("tasks/001-first-report.md"), encoding: .utf8)
         XCTAssertTrue(report.hasPrefix("# 001-first\ncompleted / 1"))
         XCTAssertTrue(report.contains("Verify {{outcome}} literally"))
-        XCTAssertTrue(report.contains("swift-agent: Verify {{outcome}} literally"))
+        XCTAssertTrue(report.contains("swag: Verify {{outcome}} literally"))
         XCTAssertFalse(report.contains("SWIFT_AGENT_MISSION_COMPLETE"))
         XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/task-report-template.md").path))
     }
@@ -83,7 +83,7 @@ final class TasksTests: RepositoryTestCase {
             try FileManager.default.createDirectory(at: checkout.appendingPathComponent(name), withIntermediateDirectories: true)
             try write(name + "/001.md", "Verify existing workspace")
             var config = Configuration()
-            config.layout = .tasks
+            config.mode = .tasks
             config.verification = []
             let record = try Runner().run(at: checkout, configuration: config,
                 harness: FakeHarness { _ in
@@ -116,8 +116,8 @@ final class TasksTests: RepositoryTestCase {
             }
             try setupTasks(["002-second", "001-first", "003-third"], tracked: backend == "git")
             var config = Configuration()
-            config.layout = .tasks
-            config.mode = backend == "git" ? .git : .local
+            config.mode = .tasks
+            config.delivery = backend == "git" ? .git : .local
             config.verification = ["test -s value.txt"]
             config.maxIterations = 10
             var events: [ExecutionEvent] = []
@@ -156,7 +156,7 @@ final class TasksTests: RepositoryTestCase {
     func testMultiIterationTaskResumesAfterLimitAndFailure() throws {
         try setupTasks(["001-first", "002-second"])
         var config = Configuration()
-        config.layout = .tasks
+        config.mode = .tasks
         config.verification = []
         let partial = try Runner().runSession(
             at: checkout, configuration: config,
@@ -189,8 +189,8 @@ final class TasksTests: RepositoryTestCase {
     func testPushFailurePreservesActiveTask() throws {
         try setupTasks(["001-first"])
         var config = Configuration()
-        config.layout = .tasks
-        config.mode = .git
+        config.mode = .tasks
+        config.delivery = .git
         config.gitAction = .push
         config.verification = []
         let record = try Runner().run(
@@ -208,7 +208,7 @@ final class TasksTests: RepositoryTestCase {
     func testCancellationAndRejectionKeepActiveTask() throws {
         try setupTasks(["001-first"])
         var config = Configuration()
-        config.layout = .tasks
+        config.mode = .tasks
         config.verification = []
         let cancelled = try Runner().run(
             at: checkout, configuration: config,
@@ -235,7 +235,7 @@ final class TasksTests: RepositoryTestCase {
     func testUnchangedCompletedTasksDoNotTriggerSaturation() throws {
         try setupTasks(["001-first", "002-second", "003-third"])
         var config = Configuration()
-        config.layout = .tasks
+        config.mode = .tasks
         config.verification = []
         config.maxIterations = 5
         let records = try Runner().runSession(
@@ -254,8 +254,8 @@ final class TasksTests: RepositoryTestCase {
         try git(["init", "--bare", remote.path])
         try git(["remote", "add", "origin", remote.path])
         var config = Configuration()
-        config.layout = .tasks
-        config.mode = .git
+        config.mode = .tasks
+        config.delivery = .git
         config.gitAction = .push
         config.gitBranch = "task-results"
         config.verification = []
@@ -277,7 +277,7 @@ final class TasksTests: RepositoryTestCase {
             at: checkout.appendingPathComponent("tasks/done"), withIntermediateDirectories: true)
         try write("tasks/done/001-first.md", "Previously completed")
         var config = Configuration()
-        config.layout = .tasks
+        config.mode = .tasks
         config.verification = []
         let record = try Runner().run(
             at: checkout, configuration: config,
@@ -299,9 +299,9 @@ final class TasksTests: RepositoryTestCase {
         try FileManager.default.createDirectory(at: checkout.appendingPathComponent(path), withIntermediateDirectories: true)
         try write(path + "/001.md", "Fulfill assignment")
         var config = Configuration()
-        config.layout = .tasks
+        config.mode = .tasks
         config.tasksPath = path
-        config.mode = .git
+        config.delivery = .git
         config.verification = []
         let record = try Runner().run(
             at: checkout, configuration: config,

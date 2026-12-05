@@ -1,14 +1,14 @@
 import Foundation
 
-/// Delivery is independent of the Git action and workspace layout.
-public enum DeliveryMode: String, Codable, Sendable, CaseIterable { case local, git }
+/// Delivery is independent of the Git action and workspace mode.
+public enum Delivery: String, Codable, Sendable, CaseIterable { case local, git }
 
 public enum GitAction: String, Codable, Sendable, CaseIterable { case commit, push, pr }
-public enum WorkspaceLayout: String, Codable, Sendable, CaseIterable { case standard, io, tasks }
+public enum ExecutionMode: String, Codable, Sendable, CaseIterable { case standard, io, tasks }
 
 public struct Configuration: Codable {
-    public var mode: DeliveryMode = .local
-    public var layout: WorkspaceLayout = .standard
+    public var delivery: Delivery = .local
+    public var mode: ExecutionMode = .standard
     public var gitAction: GitAction = .commit
     public var gitBranch: String?
     public var gitIdentity: String = AgentDefinition.generic.commitIdentity
@@ -39,7 +39,7 @@ public struct Configuration: Codable {
     public var timeoutSeconds: Double = 1800
     public var maxChangedFiles: Int = 12
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case mode, layout, gitAction, gitBranch, gitIdentity
+        case delivery, mode, gitAction, gitBranch, gitIdentity
         case tasksPath, taskReports, reviewerHarness, reviewerCommand, inputPath, outputPath
         case missionName, completionCriteria, harnesses, harness, ollamaModel
         case ollamaHost, ollamaMaxTurns, ollamaContextLength, customCommand, protectedPaths
@@ -48,8 +48,8 @@ public struct Configuration: Codable {
     }
 
     public init(agent: AgentDefinition = .generic) {
+        delivery = agent.defaultDelivery
         mode = agent.defaultMode
-        layout = agent.defaultLayout
         gitAction = agent.defaultGitAction
         gitIdentity = agent.commitIdentity
         completionCriteria = agent.completionCriteria
@@ -72,8 +72,8 @@ public struct Configuration: Codable {
         }
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = Configuration()
-        mode = try values.decodeIfPresent(DeliveryMode.self, forKey: .mode) ?? defaults.mode
-        layout = try values.decodeIfPresent(WorkspaceLayout.self, forKey: .layout) ?? defaults.layout
+        delivery = try values.decodeIfPresent(Delivery.self, forKey: .delivery) ?? defaults.delivery
+        mode = try values.decodeIfPresent(ExecutionMode.self, forKey: .mode) ?? defaults.mode
         gitAction = try values.decodeIfPresent(GitAction.self, forKey: .gitAction) ?? defaults.gitAction
         gitBranch = try values.decodeIfPresent(String.self, forKey: .gitBranch)
         gitIdentity = try values.decodeIfPresent(String.self, forKey: .gitIdentity) ?? defaults.gitIdentity
@@ -107,8 +107,8 @@ public struct Configuration: Codable {
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(delivery, forKey: .delivery)
         try container.encode(mode, forKey: .mode)
-        try container.encode(layout, forKey: .layout)
         try container.encode(gitAction, forKey: .gitAction)
         try container.encode(gitBranch, forKey: .gitBranch)
         try container.encode(gitIdentity, forKey: .gitIdentity)
@@ -185,13 +185,13 @@ public struct Configuration: Codable {
     /// commit/push branch; nil remains the current branch or a generated PR topic branch.
     public func effective(agent: AgentDefinition) -> Configuration {
         var configuration = self
-        if gitBranch == nil, mode == .git, gitAction != .pr { configuration.gitBranch = agent.defaultBranch }
+        if gitBranch == nil, delivery == .git, gitAction != .pr { configuration.gitBranch = agent.defaultBranch }
         return configuration
     }
 
     func verificationCommands(at directory: URL) -> [String] {
         if let verification { return verification }
-        if layout != .io, FileManager.default.fileExists(atPath: directory.appendingPathComponent("Package.swift").path) {
+        if mode != .io, FileManager.default.fileExists(atPath: directory.appendingPathComponent("Package.swift").path) {
             return ["swift test"]
         }
         return []
@@ -218,9 +218,9 @@ public struct Configuration: Codable {
 
     public func validate(workspace: Workspace) throws {
         try validate()
-        guard workspace.isGit || mode == .local else {
+        guard workspace.isGit || delivery == .local else {
             throw AgentError.message(
-                "Git delivery requires a Git repository with an initial commit. Use --mode local for an ordinary directory.")
+                "Git delivery requires a Git repository with an initial commit. Use --delivery local for an ordinary directory.")
         }
         guard workspace.isGit || (gitBranch == nil && base == nil) else {
             throw AgentError.message(
@@ -237,9 +237,9 @@ public struct Configuration: Codable {
         if let completionCriteria, completionCriteria.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw AgentError.message("completionCriteria must not be empty")
         }
-        if layout == .tasks { try WorkspaceFiles.validateRelativeDirectory(tasksPath) }
+        if mode == .tasks { try WorkspaceFiles.validateRelativeDirectory(tasksPath) }
         if let reviewerHarness, reviewerHarness.isEmpty { throw AgentError.message("reviewerHarness must not be empty") }
-        if layout == .io {
+        if mode == .io {
             for path in [inputPath, outputPath] { try WorkspaceFiles.validateRelativeDirectory(path) }
             let input = URL(fileURLWithPath: "/").appendingPathComponent(inputPath).standardizedFileURL.path
             let output = URL(fileURLWithPath: "/").appendingPathComponent(outputPath).standardizedFileURL.path

@@ -11,7 +11,7 @@ final class ExternalIntegrationTests: RepositoryTestCase {
     }
 
     func testZeroConfigSwiftPackageDetectsAndRunsTests() throws {
-        try FileManager.default.removeItem(at: checkout.appendingPathComponent("swift-agent.json"))
+        try FileManager.default.removeItem(at: checkout.appendingPathComponent("swag.json"))
         try write(
             "Package.swift",
             """

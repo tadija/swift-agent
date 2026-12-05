@@ -5,7 +5,7 @@ final class HistoryCompatibilityTests: RepositoryTestCase {
     // Shape written before session/harness/timing metadata was required.
     private func legacyRecord() -> [String: Any] {
         [
-            "id": "legacy-record", "repository": checkout.path, "branch": "swift-agent/project", "started": 0,
+            "id": "legacy-record", "repository": checkout.path, "branch": "swag/project", "started": 0,
             "outcome": "no_candidate", "paths": [], "baselineChecks": [], "checks": [],
         ]
     }
@@ -35,7 +35,7 @@ final class HistoryCompatibilityTests: RepositoryTestCase {
     func testCurrentMetadataAndHistoryPayloadSurviveRoundTrip() throws {
         var object = legacyRecord()
         object.merge([
-            "mode": "git", "gitAction": "pr", "checkout": "/tmp/checkout",
+            "delivery": "git", "gitAction": "pr", "checkout": "/tmp/checkout",
             "pullRequest": "https://github.com/fixture/repo/pull/1", "sessionID": "session", "harness": "codex",
             "terminal": true, "phaseSeconds": ["Harness": 1.25], "finished": 2, "phase": "Cleanup", "baseline": "base",
             "commit": "tip", "task": "Improve fixture", "paths": ["value.txt"], "detail": "Recorded detail",
@@ -45,23 +45,23 @@ final class HistoryCompatibilityTests: RepositoryTestCase {
         let record = try decode(object)
         let roundTrip = try JSONDecoder().decode(Record.self, from: JSONEncoder().encode(record))
         let encoded = try JSONEncoder().encode(roundTrip)
-        object["mode"] = "git"
+        object["delivery"] = "git"
         object["gitAction"] = "pr"
-        object["layout"] = "standard"
+        object["mode"] = "standard"
         let actual = try JSONSerialization.jsonObject(with: encoded) as! NSDictionary
         XCTAssertEqual(actual, object as NSDictionary)
     }
 
-    func testRemovedDeliveryModesAreRejected() throws {
-        for mode in ["commit", "push", "pr"] {
+    func testRemovedDeliverysAreRejected() throws {
+        for delivery in ["commit", "push", "pr"] {
             var object = legacyRecord()
-            object["mode"] = mode
+            object["delivery"] = delivery
             XCTAssertThrowsError(try decode(object))
         }
     }
 
     func testMalformedMetadataAndMissingRequiredFieldsStillFail() throws {
-        for key in ["mode", "checkout", "pullRequest", "sessionID", "harness", "terminal", "phaseSeconds"] {
+        for key in ["delivery", "checkout", "pullRequest", "sessionID", "harness", "terminal", "phaseSeconds"] {
             var object = legacyRecord()
             object[key] = ["invalid"]
             XCTAssertThrowsError(try decode(object), key)

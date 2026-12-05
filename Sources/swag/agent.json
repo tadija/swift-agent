@@ -1,7 +1,7 @@
 {
   "name": "Swift Agent",
   "version": "0.3.0",
-  "executableName": "swift-agent",
+  "executableName": "swag",
   "update": {
     "repository": "https://github.com/tadija/swift-agent.git"
   }

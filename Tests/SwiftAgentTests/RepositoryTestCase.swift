@@ -16,7 +16,7 @@ class RepositoryTestCase: XCTestCase {
 
     override func setUpWithError() throws {
         Cancellation.requested = 0
-        temporary = FileManager.default.temporaryDirectory.appendingPathComponent("swift-agent-tests-" + UUID().uuidString)
+        temporary = FileManager.default.temporaryDirectory.appendingPathComponent("swag-tests-" + UUID().uuidString)
         checkout = temporary.appendingPathComponent("project")
         data = temporary.appendingPathComponent("state")
         try FileManager.default.createDirectory(at: checkout, withIntermediateDirectories: true)
@@ -24,7 +24,7 @@ class RepositoryTestCase: XCTestCase {
         try git(["config", "user.name", "SwiftAgent Test"])
         try git(["config", "user.email", "test@example.invalid"])
         try write("value.txt", "before\n")
-        try write("swift-agent.json", "{\"verification\":[\"test -s value.txt\"]}")
+        try write("swag.json", "{\"verification\":[\"test -s value.txt\"]}")
         try git(["add", "."])
         try git(["commit", "-m", "Initial"])
     }
@@ -46,7 +46,7 @@ class RepositoryTestCase: XCTestCase {
     func success() -> CommandResult { CommandResult(status: 0, output: "Correct the value fixture", timedOut: false) }
     func assertNoCommit() throws {
         XCTAssertEqual(try git(["rev-list", "--all", "--count"]), "1")
-        XCTAssertFalse(try git(["branch", "--list"]).contains("swift-agent/"))
+        XCTAssertFalse(try git(["branch", "--list"]).contains("swag/"))
         XCTAssertEqual(try git(["worktree", "list", "--porcelain"]).components(separatedBy: "worktree ").count, 2)
     }
 
@@ -54,6 +54,6 @@ class RepositoryTestCase: XCTestCase {
 
 extension AgentDefinition {
     static let testAgent = AgentDefinition(
-        name: "Swift Agent", executableName: "swift-agent", mission: "Improve one fixture with a verified change.",
-        defaultMode: .git, defaultBranch: "swift-agent/project")
+        name: "Swift Agent", executableName: "swag", mission: "Improve one fixture with a verified change.",
+        defaultDelivery: .git, defaultBranch: "swag/project")
 }

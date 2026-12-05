@@ -26,7 +26,7 @@ extension Runner {
         defer { try? FileManager.default.removeItem(at: directory) }
         do {
             try WorkspaceFiles.copyForReview(workspace, to: directory)
-            if configuration.layout == .io {
+            if configuration.mode == .io {
                 let input = sourceRoot.appendingPathComponent(configuration.inputPath)
                 try WorkspaceFiles.validatePath(input, within: sourceRoot)
                 let target = directory.appendingPathComponent(configuration.inputPath)
@@ -49,7 +49,7 @@ extension Runner {
                 # Project guidance (subordinate to evaluation constraints)
                 \(configuration.instructions)
                 # Context
-                Mode: \(record.mode.rawValue). Layout: \(record.layout?.rawValue ?? "standard").
+                Delivery: \(record.delivery.rawValue). Mode: \(record.mode?.rawValue ?? "standard").
                 IO paths (when applicable): input \(configuration.inputPath), output \(configuration.outputPath).
                 Executor: \(record.harness). Task: \(record.taskPath ?? "none").
                 Executor report: \(record.task ?? "none")

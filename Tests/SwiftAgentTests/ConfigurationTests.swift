@@ -26,19 +26,19 @@ final class ConfigurationTests: XCTestCase {
         }
     }
 
-    func testLayoutDirectoriesRejectAmbiguousAndEscapingPaths() throws {
+    func testModeDirectoriesRejectAmbiguousAndEscapingPaths() throws {
         for path in ["", ".", "./", "a/..", "/tmp", "a//b", "a/./b", "a/", ".GiT/objects", "a\0b"] {
-            for layout in [WorkspaceLayout.io, .tasks] {
+            for mode in [ExecutionMode.io, .tasks] {
                 var configuration = Configuration()
-                configuration.layout = layout
+                configuration.mode = mode
                 configuration.inputPath = path
                 configuration.tasksPath = path
-                XCTAssertThrowsError(try configuration.validate(), "Accepted \(layout): \(path)")
+                XCTAssertThrowsError(try configuration.validate(), "Accepted \(mode): \(path)")
             }
         }
         for path in ["input", "assets/source", "source files"] {
             var configuration = Configuration()
-            configuration.layout = .io
+            configuration.mode = .io
             configuration.inputPath = path
             XCTAssertNoThrow(try configuration.validate())
         }
@@ -56,52 +56,52 @@ final class ConfigurationTests: XCTestCase {
                 "Initial",
             ],
         ] { XCTAssertEqual(try commands.run("/usr/bin/env", ["git"] + args, cwd: fixture).status, 0) }
-        let agent = AgentDefinition(name: "Scout", executableName: "scout", defaultMode: .git, defaultBranch: "example-agent")
+        let agent = AgentDefinition(name: "Scout", executableName: "scout", defaultDelivery: .git, defaultBranch: "example-agent")
         let repository = try Workspace(at: fixture)
         let defaults = try Configuration.load(workspace: repository, agent: agent)
-        XCTAssertEqual(defaults.mode, .git)
+        XCTAssertEqual(defaults.delivery, .git)
         XCTAssertEqual(defaults.gitAction, .commit)
         XCTAssertNil(defaults.gitBranch)
         XCTAssertEqual(defaults.effective(agent: agent).gitBranch, "example-agent")
         let path = fixture.appendingPathComponent("scout.json")
-        for (json, mode, action) in [
-            ("{\"mode\":\"local\",\"gitBranch\":\"develop\"}", DeliveryMode.local, GitAction.commit),
-            ("{\"mode\":\"git\",\"gitAction\":\"pr\",\"gitBranch\":\"develop\"}", .git, .pr),
+        for (json, delivery, action) in [
+            ("{\"delivery\":\"local\",\"gitBranch\":\"develop\"}", Delivery.local, GitAction.commit),
+            ("{\"delivery\":\"git\",\"gitAction\":\"pr\",\"gitBranch\":\"develop\"}", .git, .pr),
             ("{\"gitAction\":\"push\",\"gitBranch\":\"develop\"}", .git, .push),
         ] {
             try Data(json.utf8).write(to: path)
             let configuration = try Configuration.load(workspace: repository, agent: agent)
-            XCTAssertEqual(configuration.mode, mode)
+            XCTAssertEqual(configuration.delivery, delivery)
             XCTAssertEqual(configuration.gitAction, action)
             XCTAssertEqual(configuration.gitBranch, "develop")
             XCTAssertEqual(configuration.effective(agent: agent).gitBranch, "develop")
         }
-        for json in ["{\"mode\":\"local\"}", "{\"mode\":\"git\",\"gitAction\":\"pr\"}"] {
+        for json in ["{\"delivery\":\"local\"}", "{\"delivery\":\"git\",\"gitAction\":\"pr\"}"] {
             try Data(json.utf8).write(to: path)
             XCTAssertNil(try Configuration.load(workspace: repository, agent: agent).effective(agent: agent).gitBranch)
         }
-        for json in ["{\"mode\":\"branch\"}", "{\"mode\":42}", "{\"gitBranch\":\"\"}"] {
+        for json in ["{\"delivery\":\"branch\"}", "{\"delivery\":42}", "{\"gitBranch\":\"\"}"] {
             try Data(json.utf8).write(to: path)
             XCTAssertThrowsError(try Configuration.load(workspace: repository, agent: agent))
         }
     }
 
     func testDeliveryDecodingAndRemovedSettings() throws {
-        for mode in DeliveryMode.allCases {
+        for delivery in Delivery.allCases {
             for action in GitAction.allCases {
-                let json = "{\"mode\":\"\(mode.rawValue)\",\"gitAction\":\"\(action.rawValue)\"}"
+                let json = "{\"delivery\":\"\(delivery.rawValue)\",\"gitAction\":\"\(action.rawValue)\"}"
                 let config = try JSONDecoder().decode(Configuration.self, from: Data(json.utf8))
-                XCTAssertEqual(config.mode, mode)
+                XCTAssertEqual(config.delivery, delivery)
                 XCTAssertEqual(config.gitAction, action)
                 let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(config)) as? [String: Any])
-                XCTAssertEqual(encoded["mode"] as? String, mode.rawValue)
+                XCTAssertEqual(encoded["delivery"] as? String, delivery.rawValue)
                 XCTAssertEqual(encoded["gitAction"] as? String, action.rawValue)
                 XCTAssertNil(encoded["push"])
             }
         }
         for json in [
-            "{\"mode\":\"commit\"}", "{\"mode\":\"push\"}", "{\"mode\":\"pr\"}", "{\"push\":true}", "{\"push\":false}",
-            "{\"mode\":\"git\",\"push\":false}",
+            "{\"delivery\":\"commit\"}", "{\"delivery\":\"push\"}", "{\"delivery\":\"pr\"}", "{\"push\":true}", "{\"push\":false}",
+            "{\"delivery\":\"git\",\"push\":false}",
         ] { XCTAssertThrowsError(try JSONDecoder().decode(Configuration.self, from: Data(json.utf8)), json) }
     }
 
@@ -124,7 +124,7 @@ final class ConfigurationTests: XCTestCase {
         let path = fixture.appendingPathComponent(agent.executableName + ".json")
         let repository = try Workspace(at: fixture)
         for json in [
-            "{\"mode\":\"commit\"}", "{\"mode\":\"push\"}", "{\"mode\":\"pr\"}", "{\"push\":true}", "{\"push\":false}", "[]",
+            "{\"delivery\":\"commit\"}", "{\"delivery\":\"push\"}", "{\"delivery\":\"pr\"}", "{\"push\":true}", "{\"push\":false}", "[]",
             "{", "{\"maxIterations\":\"three\"}", "{\"maxIterations\":0}", "{\"verificaton\":[],\"maxIteration\":3}",
         ] {
             try Data(json.utf8).write(to: path)

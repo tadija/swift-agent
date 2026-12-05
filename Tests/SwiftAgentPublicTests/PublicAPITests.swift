@@ -23,7 +23,7 @@ final class PublicAPITests: XCTestCase {
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let agent = AgentDefinition(
-            name: "Artifact Agent", executableName: "artifact-agent", mission: "Produce a report", defaultLayout: .io)
+            name: "Artifact Agent", executableName: "artifact-agent", mission: "Produce a report", defaultMode: .io)
         let directory = try Workspace(at: workspace)
         XCTAssertFalse(directory.isGit)
         let config = try Configuration.load(workspace: directory, agent: agent)
@@ -33,8 +33,8 @@ final class PublicAPITests: XCTestCase {
             harness: DocumentationHarness(mission: "Produce a report", path: "output/report.md"),
             dataDirectory: root.appendingPathComponent("state"))
         XCTAssertEqual(record.outcome, "changed", record.detail ?? "")
-        XCTAssertEqual(record.layout, .io)
-        XCTAssertEqual(record.mode, .local)
+        XCTAssertEqual(record.mode, .io)
+        XCTAssertEqual(record.delivery, .local)
         XCTAssertTrue(FileManager.default.fileExists(atPath: workspace.appendingPathComponent("output/report.md").path))
     }
 
@@ -57,7 +57,7 @@ final class PublicAPITests: XCTestCase {
         _ = try git(["commit", "-m", "Initial"])
         let mission = "Improve one documentation example."
         let agent = AgentDefinition(
-            name: "Documentation Agent", executableName: "doc-agent", mission: mission, defaultMode: .git,
+            name: "Documentation Agent", executableName: "doc-agent", mission: mission, defaultDelivery: .git,
             defaultBranch: "doc-agent/project")
         var config = Configuration(agent: agent)
         config.verification = ["test -s README.md"]

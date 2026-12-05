@@ -81,7 +81,7 @@ public struct SourceUpdater {
             throw AgentError.message("Another update is targeting \(path); retry after it finishes")
         }
         defer { _ = flock(lock, LOCK_UN) }
-        let temporary = files.temporaryDirectory.appendingPathComponent("swift-agent-update-" + UUID().uuidString)
+        let temporary = files.temporaryDirectory.appendingPathComponent("swag-update-" + UUID().uuidString)
         try files.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? files.removeItem(at: temporary) }
         let source = temporary.appendingPathComponent("source")

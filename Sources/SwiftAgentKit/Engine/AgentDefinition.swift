@@ -1,8 +1,8 @@
 /// Identity and defaults for an iterative workspace agent. No mission is assumed.
 public struct AgentDefinition: Sendable {
     public let defaultGitAction: GitAction
-    public let defaultLayout: WorkspaceLayout
-    public let defaultMode: DeliveryMode
+    public let defaultMode: ExecutionMode
+    public let defaultDelivery: Delivery
     public let defaultBranch: String?
     public let name: String
     public let executableName: String
@@ -14,8 +14,8 @@ public struct AgentDefinition: Sendable {
 
     public init(
         name: String, executableName: String, mission: String? = nil, commitIdentity: String? = nil,
-        stateNamespace: String? = nil, consecutiveNoCandidateLimit: Int = 2, defaultMode: DeliveryMode = .local,
-        defaultBranch: String? = nil, defaultGitAction: GitAction = .commit, defaultLayout: WorkspaceLayout = .standard,
+        stateNamespace: String? = nil, consecutiveNoCandidateLimit: Int = 2, defaultDelivery: Delivery = .local,
+        defaultBranch: String? = nil, defaultGitAction: GitAction = .commit, defaultMode: ExecutionMode = .standard,
         completionCriteria: String? = nil
     ) {
         precondition(!name.isEmpty)
@@ -25,9 +25,9 @@ public struct AgentDefinition: Sendable {
                     && component.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") })
         }
         precondition(consecutiveNoCandidateLimit > 0)
-        self.defaultMode = defaultMode
+        self.defaultDelivery = defaultDelivery
         self.defaultGitAction = defaultGitAction
-        self.defaultLayout = defaultLayout
+        self.defaultMode = defaultMode
         self.defaultBranch = defaultBranch
         self.name = name
         self.executableName = executableName
@@ -38,5 +38,5 @@ public struct AgentDefinition: Sendable {
         self.consecutiveNoCandidateLimit = consecutiveNoCandidateLimit
     }
 
-    public static let generic = AgentDefinition(name: "Swift Agent", executableName: "swift-agent")
+    public static let generic = AgentDefinition(name: "Swift Agent", executableName: "swag")
 }

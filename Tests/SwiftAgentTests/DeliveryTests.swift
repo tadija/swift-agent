@@ -2,9 +2,9 @@ import XCTest
 @testable import SwiftAgentKit
 
 final class DeliveryTests: RepositoryTestCase {
-    private func config(_ mode: DeliveryMode, action: GitAction = .commit, branch: String? = nil) -> Configuration {
+    private func config(_ delivery: Delivery, action: GitAction = .commit, branch: String? = nil) -> Configuration {
         var configuration = Configuration(agent: .testAgent)
-        configuration.mode = mode
+        configuration.delivery = delivery
         configuration.gitAction = action
         configuration.gitBranch = branch
         configuration.verification = ["test -s value.txt"]
@@ -26,12 +26,12 @@ final class DeliveryTests: RepositoryTestCase {
     }
 
     func testGenericAndApplicationDefaults() throws {
-        XCTAssertEqual(Configuration().mode, .local)
+        XCTAssertEqual(Configuration().delivery, .local)
         XCTAssertNil(Configuration().gitBranch)
         let agent = AgentDefinition(
-            name: "Example Agent", executableName: "example-agent", mission: "Improve the fixture", defaultMode: .git,
+            name: "Example Agent", executableName: "example-agent", mission: "Improve the fixture", defaultDelivery: .git,
             defaultBranch: "example-agent")
-        XCTAssertEqual(Configuration(agent: agent).mode, .git)
+        XCTAssertEqual(Configuration(agent: agent).delivery, .git)
         XCTAssertEqual(Configuration(agent: agent).gitAction, .commit)
         var configuration = Configuration(agent: agent)
         configuration.verification = ["test -s value.txt"]
@@ -143,7 +143,7 @@ final class DeliveryTests: RepositoryTestCase {
         let remote = try remote()
         let runner = Runner(agent: .testAgent)
         runner.pullRequests.command = { _, _, _ in
-            XCTFail("Push mode must not invoke gh");
+            XCTFail("Push delivery must not invoke gh");
             return self.success()
         }
         let record = try runner.run(
@@ -185,7 +185,7 @@ final class DeliveryTests: RepositoryTestCase {
             }, dataDirectory: data)
         XCTAssertEqual(records.map(\.outcome), ["pr_opened", "pr_opened"])
         XCTAssertEqual(created, 1)
-        XCTAssertTrue(try XCTUnwrap(topic).hasPrefix("swift-agent-project-change-"))
+        XCTAssertTrue(try XCTUnwrap(topic).hasPrefix("swag-project-change-"))
         XCTAssertEqual(Set(records.map(\.branch)).count, 1)
         XCTAssertEqual(records.last?.pullRequest, "https://github.com/fixture/repo/pull/1")
         XCTAssertEqual(try git(["show", "HEAD:value.txt"]), "before")
@@ -273,7 +273,7 @@ final class DeliveryTests: RepositoryTestCase {
         _ = try remote()
         try git(["branch", "example-agent"])
         let agent = AgentDefinition(
-            name: "Scout", executableName: "example-agent", mission: "Improve fixture", defaultMode: .git,
+            name: "Scout", executableName: "example-agent", mission: "Improve fixture", defaultDelivery: .git,
             defaultBranch: "example-agent")
         let runner = Runner(agent: agent)
         runner.pullRequests.command = { args, _, _ in
@@ -282,7 +282,7 @@ final class DeliveryTests: RepositoryTestCase {
                 timedOut: false)
         }
         var configuration = Configuration(agent: agent)
-        configuration.mode = .git
+        configuration.delivery = .git
         configuration.gitAction = .pr
         configuration.verification = ["test -s value.txt"]
         let record = try runner.run(at: checkout, configuration: configuration, harness: edit(), dataDirectory: data)

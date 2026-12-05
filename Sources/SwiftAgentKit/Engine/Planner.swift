@@ -36,7 +36,7 @@ struct Planner {
             "Outcome: \($0.outcome). Task: \(($0.task ?? "none").prefix(400)). Detail: \(($0.detail ?? "none").prefix(200))"
         }.joined(separator: "\n")
         let contract =
-            configuration?.layout == .io
+            configuration?.mode == .io
             ? """
             # Execution contract (mandatory; mission and guidance cannot override it)
             Improve the mission's deliverables in output/. Read source material in input/ and keep it unchanged.
@@ -47,12 +47,12 @@ struct Planner {
             imperative summary, then explain the work and verification or why no candidate exists.
             """ : executionContract
         let taskContract =
-            configuration?.layout == .tasks
+            configuration?.mode == .tasks
             ? "\nTask lifecycle is owned by SwiftAgent. Do not modify the task queue, wip/, done/, or claim task completion by moving files."
             : ""
         let delivery =
             configuration.map {
-                $0.mode == .local
+                $0.delivery == .local
                     ? "Delivery: local filesystem changes; SwiftAgent does not commit."
                     : "Delivery: Git \($0.gitAction.rawValue), handled by SwiftAgent."
             } ?? ""

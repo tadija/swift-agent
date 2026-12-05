@@ -42,13 +42,13 @@ public final class Runner {
 
     private func targetBranch(configuration: Configuration, repository: Workspace) throws -> String {
         if let branch = configuration.gitBranch { return branch }
-        if configuration.mode != .local, let branch = agent.defaultBranch { return branch }
+        if configuration.delivery != .local, let branch = agent.defaultBranch { return branch }
         return try repository.currentBranch()
     }
 
     private func resolve(_ configuration: Configuration, repository: Workspace) throws -> Configuration {
         var configuration = configuration
-        if configuration.layout == .io {
+        if configuration.mode == .io {
             if configuration.inputPath == "input" {
                 configuration.inputPath = try WorkspaceFiles.conventionalDirectory("input", in: repository.root).lastPathComponent
             }
@@ -57,7 +57,7 @@ public final class Runner {
             }
             try configuration.validate()
         }
-        if configuration.mode == .git && configuration.gitAction == .pr {
+        if configuration.delivery == .git && configuration.gitAction == .pr {
             let base = try configuration.base ?? repository.currentBranch()
             _ = try repository.git(["check-ref-format", "--branch", base])
             configuration.base = base
@@ -173,7 +173,7 @@ public final class Runner {
             onEvent(ExecutionEvent(type: "run_finished", sessionID: sessionID, workspace: repo.root.path, outcome: runOutcome))
             eventHandler = { _ in }
         }
-        let queue = try configuration.layout == .tasks ? TaskQueue(workspace: repo, path: configuration.tasksPath, reports: configuration.taskReports) : nil
+        let queue = try configuration.mode == .tasks ? TaskQueue(workspace: repo, path: configuration.tasksPath, reports: configuration.taskReports) : nil
         defer { queue?.lock.release() }
         if let queue {
             configuration.tasksPath = String(queue.root.path.dropFirst(repo.root.path.count + 1))
@@ -316,7 +316,7 @@ public final class Runner {
         var destination = try repo.checkout(for: target)
         // Application-default agent branches retain ownership protection. Explicit
         // branch selection authorizes advancing an existing user branch.
-        let requireOwnership = !branchWasExplicit && agent.defaultBranch != nil && destination == nil && config.mode != .local
+        let requireOwnership = !branchWasExplicit && agent.defaultBranch != nil && destination == nil && config.delivery != .local
         if let originalTarget, !force, requireOwnership {
             guard try store.ownedBranches()[branch] == originalTarget else {
                 throw AgentError.message(
@@ -334,7 +334,7 @@ public final class Runner {
             try store.own(branch: branch, commit: originalTarget)
             onProgress("Using existing branch \(branch) at \(originalTarget.prefix(12))")
         }
-        if config.mode == .local, destination == nil {
+        if config.delivery == .local, destination == nil {
             let path = store.directory.appendingPathComponent("checkout-" + UUID().uuidString.lowercased())
             if originalTarget == nil {
                 try repo.git(["worktree", "add", "-b", branch, path.path, baseline])
@@ -349,17 +349,17 @@ public final class Runner {
             id: id, sessionID: sessionID, harness: harness.name, repository: repo.root.path, branch: branch, started: Date(),
             outcome: "running", baseline: baseline)
         record.taskPath = taskPath
+        record.delivery = config.delivery
+        record.gitAction = config.delivery == .local ? nil : config.gitAction
         record.mode = config.mode
-        record.gitAction = config.mode == .local ? nil : config.gitAction
-        record.layout = config.layout
         record.checkout = destination?.path
         emit("iteration_started", record: record)
         let snapshotIndex = store.directory.appendingPathComponent("snapshot-" + id)
         let initialTree =
-            try config.mode == .local
+            try config.delivery == .local
             ? snapshot(
                 repository: repo, at: destination!, baseline: baseline, index: snapshotIndex,
-                outputPath: config.layout == .io ? config.outputPath : nil) : repo.git(["rev-parse", baseline + "^{tree}"])
+                outputPath: config.mode == .io ? config.outputPath : nil) : repo.git(["rev-parse", baseline + "^{tree}"])
         try store.save(record)
         var phaseStarted = ProcessInfo.processInfo.systemUptime
         func beginPhase(_ phase: String) throws {
@@ -376,7 +376,7 @@ public final class Runner {
         func addWorktree(_ directory: URL) throws {
             try repo.git(["worktree", "add", "--detach", directory.path, baseline])
             worktrees.append(directory)
-            if config.mode == .local { try repo.git(["read-tree", "--reset", "-u", initialTree], at: directory) }
+            if config.delivery == .local { try repo.git(["read-tree", "--reset", "-u", initialTree], at: directory) }
         }
         func stage(at directory: URL) throws {
             // Git add reports errors for explicit ignored exclusions on some versions.
@@ -392,11 +392,11 @@ public final class Runner {
                 defer { try? FileManager.default.removeItem(at: pathspec) }
                 try Data((paths + untracked).utf8).write(to: pathspec, options: .atomic)
                 try repo.git(
-                    ["--literal-pathspecs", "add", "--all"] + (config.layout == .io ? ["--force"] : []) + [
+                    ["--literal-pathspecs", "add", "--all"] + (config.mode == .io ? ["--force"] : []) + [
                         "--pathspec-file-nul", "--pathspec-from-file=" + pathspec.path,
                     ], at: directory)
             }
-            if config.layout == .io,
+            if config.mode == .io,
                 FileManager.default.fileExists(atPath: directory.appendingPathComponent(config.outputPath).path)
             {
                 try repo.git(["--literal-pathspecs", "add", "--all", "--force", "--", config.outputPath], at: directory)
@@ -459,9 +459,9 @@ public final class Runner {
             } else {
                 try validate(
                     paths: record.paths, repository: repo, worktree: worktree, baseline: initialTree,
-                    limit: config.maxChangedFiles, protectedPaths: config.protectedPaths, allowBinary: config.layout == .io)
+                    limit: config.maxChangedFiles, protectedPaths: config.protectedPaths, allowBinary: config.mode == .io)
                 let tree = try repo.git(["write-tree"], at: worktree)
-                if config.layout != .io { _ = try repo.git(["diff", "--cached", "--check", initialTree, "--"], at: worktree) }
+                if config.mode != .io { _ = try repo.git(["diff", "--cached", "--check", initialTree, "--"], at: worktree) }
                 _ = try remaining()
                 if verification.isEmpty {
                     onProgress("Verification skipped (empty command list)")
@@ -498,26 +498,26 @@ public final class Runner {
                 }
                 _ = try remaining()
                 try beginPhase("Publication")
-                guard repo.ref(target) == (originalTarget ?? (config.mode == .local ? baseline : nil)) else {
+                guard repo.ref(target) == (originalTarget ?? (config.delivery == .local ? baseline : nil)) else {
                     throw AgentError.message("Target branch changed during the run")
                 }
                 let summary = response.output.split(separator: "\n").first.map { String($0.prefix(100)) } ?? "Improve workspace"
                 if record.paths.isEmpty {
-                    if config.mode == .local {
+                    if config.delivery == .local {
                         guard let destination, try repo.git(["symbolic-ref", "--quiet", "HEAD"], at: destination) == target,
                             try snapshot(
                                 repository: repo, at: destination, baseline: baseline, index: snapshotIndex,
-                                outputPath: config.layout == .io ? config.outputPath : nil) == initialTree
+                                outputPath: config.mode == .io ? config.outputPath : nil) == initialTree
                         else {
                             throw AgentError.message("Destination checkout changed during the run; completion was not accepted")
                         }
                     }
                     record.outcome = "no_candidate"
-                } else if config.mode == .local {
+                } else if config.delivery == .local {
                     guard let destination, try repo.git(["symbolic-ref", "--quiet", "HEAD"], at: destination) == target,
                         try snapshot(
                             repository: repo, at: destination, baseline: baseline, index: snapshotIndex,
-                            outputPath: config.layout == .io ? config.outputPath : nil) == initialTree
+                            outputPath: config.mode == .io ? config.outputPath : nil) == initialTree
                     else {
                         throw AgentError.message(
                             "Destination checkout changed during the run; proposed changes were not applied")
@@ -560,14 +560,14 @@ public final class Runner {
             // A retry can finish a failed push or PR without manufacturing a new commit.
             var remoteChanges = record.outcome == "committed"
             if record.outcome == "no_candidate", let commit = repo.ref(target) {
-                if config.mode == .git && config.gitAction == .push { remoteChanges = true }
-                if config.mode == .git && config.gitAction == .pr {
+                if config.delivery == .git && config.gitAction == .push { remoteChanges = true }
+                if config.delivery == .git && config.gitAction == .pr {
                     // Compare trees without rendering a potentially large diff or invoking diff drivers.
                     remoteChanges =
                         try repo.git(["rev-parse", base + "^{tree}"]) != repo.git(["rev-parse", commit + "^{tree}"])
                 }
             }
-            if config.mode == .git, [.push, .pr].contains(config.gitAction), let commit = repo.ref(target), remoteChanges {
+            if config.delivery == .git, [.push, .pr].contains(config.gitAction), let commit = repo.ref(target), remoteChanges {
                 record.commit = commit
                 record.outcome = "committed"
                 try store.save(record)

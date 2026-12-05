@@ -3,7 +3,7 @@ import Foundation
 // Installed CLI workflows, using only Foundation and deterministic local harnesses.
 let fm = FileManager.default
 let cli = URL(fileURLWithPath: CommandLine.arguments[1]).standardizedFileURL.path
-let root = fm.temporaryDirectory.appendingPathComponent("swift-agent-workflows-" + UUID().uuidString)
+let root = fm.temporaryDirectory.appendingPathComponent("swag-workflows-" + UUID().uuidString)
 try fm.createDirectory(at: root, withIntermediateDirectories: true)
 defer { try? fm.removeItem(at: root) }
 let workspace = root.appendingPathComponent("workspace")
@@ -77,7 +77,7 @@ let acceptedReview =
     "#!/bin/sh\ntest -s result.txt || exit 1\nprintf '{\"accepted\":true,\"reason\":\"Reviewed deliverable\"}\\n'\n"
 let reviewer = try script("reviewer", acceptedReview)
 let local = workspace.appendingPathComponent("missions")
-let user = root.appendingPathComponent("config/swift-agent/missions")
+let user = root.appendingPathComponent("config/swag/missions")
 for url in [local, user] { try fm.createDirectory(at: url, withIntermediateDirectories: true) }
 try write("User mission\n", to: user.appendingPathComponent("personal.md"))
 try write("Workspace mission\n", to: local.appendingPathComponent("personal.md"))
@@ -87,12 +87,12 @@ try require(
     inspected.output == "Workspace mission\n\n" && inspected.error.contains("[workspace]"),
     "Inspection mixed metadata with Markdown")
 var configuration: [String: Any] = [
-    "layout": "tasks", "missionName": "personal", "maxIterations": 4, "instructions": "PRIVATE_PROJECT_GUIDANCE",
+    "mode": "tasks", "missionName": "personal", "maxIterations": 4, "instructions": "PRIVATE_PROJECT_GUIDANCE",
     "harness": "custom", "customCommand": [executor.path, "{prompt}"], "reviewerHarness": "custom",
     "reviewerCommand": [reviewer.path, "{prompt}"], "baseline": [String](), "verification": ["test -s result.txt"],
 ]
 func saveConfiguration() throws {
-    try JSONSerialization.data(withJSONObject: configuration).write(to: workspace.appendingPathComponent("swift-agent.json"))
+    try JSONSerialization.data(withJSONObject: configuration).write(to: workspace.appendingPathComponent("swag.json"))
 }
 try saveConfiguration()
 let tasks = workspace.appendingPathComponent("tasks")

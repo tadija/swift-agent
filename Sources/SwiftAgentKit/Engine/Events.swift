@@ -8,8 +8,8 @@ public struct ExecutionEvent: Codable, Sendable {
     public let sessionID: String
     public let iterationID: String?
     public let workspace: String
-    public let mode: DeliveryMode?
-    public let layout: WorkspaceLayout?
+    public let delivery: Delivery?
+    public let mode: ExecutionMode?
     public let branch: String?
     public let harness: String?
     public let phase: String?
@@ -31,8 +31,8 @@ public struct ExecutionEvent: Codable, Sendable {
         self.sessionID = sessionID
         self.workspace = workspace
         iterationID = record?.id
+        delivery = record?.delivery
         mode = record?.mode
-        layout = record?.layout
         branch = record?.branch
         harness = record?.harness
         phase = record?.phase

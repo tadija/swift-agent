@@ -14,4 +14,4 @@ jobs:
       contents: write
     uses: ./.github/workflows/binary-release.yml
     with:
-      product: swift-agent
+      product: swag

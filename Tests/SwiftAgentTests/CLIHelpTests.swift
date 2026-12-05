@@ -4,14 +4,14 @@ import XCTest
 final class CLIHelpTests: XCTestCase {
     func testGenericHelpIncludesMissionsAndScaffolding() {
         let text = AgentCLI.helpText(agent: .generic, sourceUpdateEnabled: true, scaffoldingEnabled: true, help: CLIHelp())
-        XCTAssertTrue(text.contains("swift-agent run --mission documentation --count 3"))
+        XCTAssertTrue(text.contains("swag run --mission documentation --count 3"))
         XCTAssertTrue(text.contains("agent package with init NAME"))
         XCTAssertTrue(text.contains("mission list|NAME"))
         XCTAssertTrue(text.contains("harness          List built-in harness availability"))
         XCTAssertFalse(text.contains("harnesses        List"))
-        XCTAssertTrue(text.contains("swift-agent mission documentation"))
+        XCTAssertTrue(text.contains("swag mission documentation"))
         XCTAssertFalse(text.contains("missions [NAME]"))
-        XCTAssertFalse(text.contains("swift-agent missions"))
+        XCTAssertFalse(text.contains("swag missions"))
         XCTAssertTrue(text.contains("update           Update"))
     }
 
@@ -34,7 +34,7 @@ final class CLIHelpTests: XCTestCase {
 
     func testProductCopyKeepsSharedOptionsAndProductDefaults() {
         let agent = AgentDefinition(
-            name: "Example Agent", executableName: "example-agent", defaultMode: .git, defaultBranch: "example-agent")
+            name: "Example Agent", executableName: "example-agent", defaultDelivery: .git, defaultBranch: "example-agent")
         let text = AgentCLI.helpText(
             agent: agent, sourceUpdateEnabled: false, scaffoldingEnabled: false,
             help: CLIHelp(

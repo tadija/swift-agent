@@ -31,9 +31,9 @@ public struct Check: Codable {
 
 public struct Record: Codable {
     public let id: String
-    public var mode: DeliveryMode = .git
+    public var delivery: Delivery = .git
     public var gitAction: GitAction?
-    public var layout: WorkspaceLayout?
+    public var mode: ExecutionMode?
     public var checkout: String?
     public var pullRequest: String?
     public let sessionID: String
@@ -67,17 +67,17 @@ extension Record {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case gitAction, layout, review, taskPath
-        case id, mode, checkout, pullRequest, sessionID, harness, terminal, repository, branch, started, finished, phase
+        case gitAction, mode, review, taskPath
+        case id, delivery, checkout, pullRequest, sessionID, harness, terminal, repository, branch, started, finished, phase
         case phaseSeconds, outcome, baseline, commit, task, paths, baselineChecks, checks, detail
     }
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(String.self, forKey: .id)
-        mode = try values.decodeIfPresent(DeliveryMode.self, forKey: .mode) ?? .git
+        delivery = try values.decodeIfPresent(Delivery.self, forKey: .delivery) ?? .git
         gitAction = try values.decodeIfPresent(GitAction.self, forKey: .gitAction)
-        layout = try values.decodeIfPresent(WorkspaceLayout.self, forKey: .layout) ?? .standard
+        mode = try values.decodeIfPresent(ExecutionMode.self, forKey: .mode) ?? .standard
         checkout = try values.decodeIfPresent(String.self, forKey: .checkout)
         pullRequest = try values.decodeIfPresent(String.self, forKey: .pullRequest)
         // Older history omitted these fields (or encoded null). Normalize on read

@@ -3,7 +3,7 @@ import Foundation
 /// Embedded project templates; enabled only by the generic executable.
 struct Scaffolding {
     static let help = """
-        Usage: swift-agent init IDENTIFIER [--name NAME] [--directory PATH] [--repository URL]
+        Usage: swag init IDENTIFIER [--name NAME] [--directory PATH] [--repository URL]
         Generate a specialized agent package without network access.
         IDENTIFIER: lowercase ASCII letter followed by letters, digits, or hyphens.
         Defaults: title-cased identifier, ./IDENTIFIER, source updates disabled.
@@ -15,8 +15,8 @@ struct Scaffolding {
         write: (Data, URL) throws -> Void = { try $0.write(to: $1, options: .withoutOverwriting) }
     ) throws -> URL {
         guard let identifier = arguments.first, identifier.range(of: "^[a-z][a-z0-9-]*$", options: .regularExpression) != nil,
-            identifier != "swift-agent"
-        else { throw AgentError.message("Use an agent identifier such as my-agent (not swift-agent)") }
+            identifier != "swag"
+        else { throw AgentError.message("Use an agent identifier such as my-agent (not swag)") }
         var options: [String: String] = [:]
         var index = 1
         while index < arguments.count {
@@ -35,7 +35,7 @@ struct Scaffolding {
             throw AgentError.message("Scaffolding requires a release version")
         }
         var metadata: [String: Any] = [
-            "name": name, "executableName": identifier, "version": "0.1.0", "mode": "local", "layout": "standard",
+            "name": name, "executableName": identifier, "version": "0.1.0", "delivery": "local", "mode": "standard",
             "gitAction": "commit",
         ]
         if let repository = options["--repository"] {
@@ -55,7 +55,7 @@ struct Scaffolding {
         guard !(try fm.contentsOfDirectory(atPath: parent.path)).contains(destination.lastPathComponent) else {
             throw AgentError.message("Destination already exists: \(destination.path)")
         }
-        let staging = parent.appendingPathComponent(".swift-agent-init-" + UUID().uuidString)
+        let staging = parent.appendingPathComponent(".swag-init-" + UUID().uuidString)
         try fm.createDirectory(at: staging, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: staging) }
         let source = "Sources/\(identifier)"
@@ -88,9 +88,9 @@ struct Scaffolding {
             let product = EmbeddedProduct.metadata
             let agent = AgentDefinition(
                 name: product.name, executableName: product.executableName, mission: EmbeddedMission.prompt,
-                commitIdentity: product.gitIdentity, defaultMode: product.mode.flatMap(DeliveryMode.init(rawValue:)) ?? .local,
+                commitIdentity: product.gitIdentity, defaultDelivery: product.delivery.flatMap(Delivery.init(rawValue:)) ?? .local,
                 defaultBranch: product.gitBranch, defaultGitAction: product.gitAction.flatMap(GitAction.init(rawValue:)) ?? .commit,
-                defaultLayout: product.layout.flatMap(WorkspaceLayout.init(rawValue:)) ?? .standard)
+                defaultMode: product.mode.flatMap(ExecutionMode.init(rawValue:)) ?? .standard)
             do {
                 let update = try product.update.map { try SourceUpdateConfiguration(repository: $0.repository, reference: $0.reference) }
                 exit(AgentCLI.run(agent: agent, version: product.displayVersion, sourceUpdate: update))
@@ -141,19 +141,19 @@ struct Scaffolding {
             Runtime settings override product defaults; they are separate from build-time `agent.json`.
             Changes stay local by default. Ordinary directories need no Git; standard local runs
             execute directly and unsuccessful iterations can leave edits. Use Git for stronger isolation
-            and recovery. Use `--layout io` for source material in `input/` and deliverables in `output/`;
-            existing output is refined and input is preserved. Layout and delivery are independent:
-            `--layout tasks` processes finite Markdown assignments in `tasks/`, resuming `tasks/wip/`
+            and recovery. Use `--mode io` for source material in `input/` and deliverables in `output/`;
+            existing output is refined and input is preserved. Mode and delivery are independent:
+            `--mode tasks` processes finite Markdown assignments in `tasks/`, resuming `tasks/wip/`
             before claiming another task. `--reviewer NAME` adds independent evaluation;
             `--format jsonl` emits lifecycle events for scripts.
-            `--mode git --action commit|push|pr` works with every layout.
+            `--delivery git --git-action commit|push|pr` works with every mode.
             The installed executable embeds its mission and metadata and needs no source checkout.
             Rebuild after editing the mission or metadata.
 
             \(updates)
 
             See [SwiftAgent documentation](https://github.com/tadija/swift-agent#readme)
-            for harnesses, verification, delivery modes, and source updates.
+            for harnesses, verification, delivery options, and source updates.
             """
         for (path, text) in [
             "Package.swift": manifest, "\(source)/main.swift": main, "\(source)/prompt.md": mission, "README.md": readme,

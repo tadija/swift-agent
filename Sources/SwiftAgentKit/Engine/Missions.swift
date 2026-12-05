@@ -28,7 +28,7 @@ public enum Missions {
             name: "tasks", summary: "Fulfill queued Markdown assignments (tasks)",
             markdown: """
                 # Tackle tasks
-                Use --layout tasks to process the configured task directory. Fulfill the active assignment,
+                Use --mode tasks to process the configured task directory. Fulfill the active assignment,
                 inspect relevant workspace context, and verify its acceptance criteria. Work across attempts
                 as needed. Explain changes, verification, and any blockers concisely in the final response.
                 SwiftAgent owns queue transitions and task reports; do not edit them yourself.
@@ -46,8 +46,8 @@ public enum Missions {
                 scope, dependencies by task filename, acceptance criteria, and appropriate verification.
                 Order prerequisites first. Make tasks independently understandable and small enough to execute.
                 Preserve existing assignments and avoid duplicates. Reserve task-report-template.md, tasks-report.md, and *-report.md for
-                engine reports. Plan only; do not implement the tasks. Use standard layout for this mission;
-                the resulting queue can then be executed with --mission tasks --layout tasks.
+                engine reports. Plan only; do not implement the tasks. Use standard mode for this mission;
+                the resulting queue can then be executed with --mission tasks --mode tasks.
                 """,
             completionCriteria: "The supplied idea is covered by actionable, ordered Markdown assignments in the workspace tasks directory, with explicit scope, dependencies, acceptance criteria, and verification."),
         Mission(

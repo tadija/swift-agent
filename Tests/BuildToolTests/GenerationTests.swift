@@ -5,32 +5,32 @@ import XCTest
 
 final class GenerationTests: XCTestCase {
     func testApplicationDeliveryDefaults() throws {
-        let product = try metadata(["mode": "git", "gitAction": "commit", "gitBranch": "example-agent"])
-        XCTAssertEqual(product.mode, "git")
+        let product = try metadata(["delivery": "git", "gitAction": "commit", "gitBranch": "example-agent"])
+        XCTAssertEqual(product.delivery, "git")
         XCTAssertEqual(product.gitBranch, "example-agent")
-        XCTAssertTrue(product.source.contains("let mode: String?"))
+        XCTAssertTrue(product.source.contains("let delivery: String?"))
         XCTAssertTrue(product.source.contains("gitBranch: " + ProductMetadataGenerator.swiftString("example-agent")))
-        XCTAssertNil(try metadata().mode)
-        for mode in ["branch", "", "unknown"] { XCTAssertThrowsError(try metadata(["mode": mode])) }
+        XCTAssertNil(try metadata().delivery)
+        for delivery in ["branch", "", "unknown"] { XCTAssertThrowsError(try metadata(["delivery": delivery])) }
         for branch in ["", "-main", "has space", "line\nbreak"] { XCTAssertThrowsError(try metadata(["gitBranch": branch])) }
     }
 
-    func testIndependentLayoutAndGitActionMetadata() throws {
-        for mode in ["local", "git"] {
-            for layout in ["standard", "io", "tasks"] {
+    func testIndependentModeAndGitActionMetadata() throws {
+        for delivery in ["local", "git"] {
+            for mode in ["standard", "io", "tasks"] {
                 for action in ["commit", "push", "pr"] {
-                    let product = try metadata(["mode": mode, "layout": layout, "gitAction": action])
+                    let product = try metadata(["delivery": delivery, "mode": mode, "gitAction": action])
                     XCTAssertEqual(product.gitAction, action)
-                    XCTAssertEqual(product.layout, layout)
-                    XCTAssertTrue(product.source.contains("let layout: String?"))
+                    XCTAssertEqual(product.mode, mode)
+                    XCTAssertTrue(product.source.contains("let mode: String?"))
                 }
             }
         }
-        for mode in ["commit", "push", "pr"] { XCTAssertThrowsError(try metadata(["mode": mode])) }
+        for delivery in ["commit", "push", "pr"] { XCTAssertThrowsError(try metadata(["delivery": delivery])) }
         XCTAssertThrowsError(try metadata(["push": true]))
         XCTAssertThrowsError(try metadata(["branch": "main"]))
         XCTAssertThrowsError(try metadata(["commitIdentity": "git"]))
-        XCTAssertThrowsError(try metadata(["layout": "other"]))
+        XCTAssertThrowsError(try metadata(["mode": "other"]))
         XCTAssertThrowsError(try metadata(["gitAction": "other"]))
     }
 

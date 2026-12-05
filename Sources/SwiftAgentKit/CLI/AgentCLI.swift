@@ -6,9 +6,9 @@ public enum AgentCLI {
         let examples =
             help.examples ?? [
                 "\(agent.executableName) run --mission documentation --count 3",
-                "\(agent.executableName) run --mission release-notes --layout io --count 5",
+                "\(agent.executableName) run --mission release-notes --mode io --count 5",
                 "\(agent.executableName) run --prompt mission.md --harness codex",
-                "\(agent.executableName) run --prompt mission.md --mode git --action pr",
+                "\(agent.executableName) run --prompt mission.md --delivery git --git-action pr",
                 "\(agent.executableName) mission documentation > mission.md",
             ]
         return """
@@ -41,16 +41,16 @@ public enum AgentCLI {
               --harness NAME                    codex, claude, pi, opencode, gemini, ollama, or custom
               --ollama-model NAME               Installed Ollama model with tool support
               --ollama-host URL                 Ollama server URL
-              --layout LAYOUT                   standard, io, or tasks (default: \(agent.defaultLayout.rawValue))
-              --action ACTION                   commit, push, or pr (default: \(Configuration(agent: agent).gitAction.rawValue))
-              --mode MODE                       local or git (default: \(Configuration(agent: agent).mode.rawValue))
+              --mode LAYOUT                   standard, io, or tasks (default: \(agent.defaultMode.rawValue))
+              --git-action ACTION                   commit, push, or pr (default: \(Configuration(agent: agent).gitAction.rawValue))
+              --delivery MODE                       local or git (default: \(Configuration(agent: agent).delivery.rawValue))
               --branch NAME --base REV           Working branch and starting revision / PR base
               --force                           Adopt an existing target branch from its tip
               --identity VALUE                  \"Name <email>\" or git for configured Git identity
               --prompt PATH                     Use custom mission Markdown (instead of --mission)
               --instructions TEXT               Override configured project guidance
               --skip-checks                     Skip both baseline and verification commands
-              --yolo                            Enable permissive mode (Ollama already allows shell commands)
+              --yolo                            Enable permissive delivery (Ollama already allows shell commands)
 
             Config options:
               --prompt                          Print the full prompt with instructions and recent history
@@ -253,21 +253,21 @@ public enum AgentCLI {
                             deadline =
                                 try option == "--duration"
                                 ? Date().addingTimeInterval(ExecutionWindow.duration(value)) : ExecutionWindow.until(value)
-                        case "--layout":
-                            guard let layout = WorkspaceLayout(rawValue: value) else {
-                                throw AgentError.message("--layout must be standard, io, or tasks")
-                            }
-                            configuration.layout = layout
-                        case "--action":
-                            guard let action = GitAction(rawValue: value) else {
-                                throw AgentError.message("--action must be commit, push, or pr")
-                            }
-                            configuration.gitAction = action
                         case "--mode":
-                            guard let mode = DeliveryMode(rawValue: value) else {
-                                throw AgentError.message("--mode must be local or git")
+                            guard let mode = ExecutionMode(rawValue: value) else {
+                                throw AgentError.message("--mode must be standard, io, or tasks")
                             }
                             configuration.mode = mode
+                        case "--git-action":
+                            guard let action = GitAction(rawValue: value) else {
+                                throw AgentError.message("--git-action must be commit, push, or pr")
+                            }
+                            configuration.gitAction = action
+                        case "--delivery":
+                            guard let delivery = Delivery(rawValue: value) else {
+                                throw AgentError.message("--delivery must be local or git")
+                            }
+                            configuration.delivery = delivery
                         case "--branch": configuration.gitBranch = value
                         case "--base": configuration.base = value
                         case "--prompt":
@@ -317,7 +317,7 @@ public enum AgentCLI {
                         report(
                             "\(record.outcome) on \(record.branch)\(record.commit.map { " (\($0))" } ?? "") [\(record.harness)]"
                         )
-                        if let checkout = record.checkout, record.mode == .local && !record.paths.isEmpty && record.succeeded {
+                        if let checkout = record.checkout, record.delivery == .local && !record.paths.isEmpty && record.succeeded {
                             report("Changes left in \(checkout)")
                         }
                         if let url = record.pullRequest { report("Pull request: \(url)") }
@@ -340,7 +340,7 @@ public enum AgentCLI {
                     }
                     guard Cancellation.requested == 0 else { return 130 }
                     guard let record = records.last else {
-                        if configuration.layout == .tasks, Cancellation.requested == 0 {
+                        if configuration.mode == .tasks, Cancellation.requested == 0 {
                             report("No tasks remain or the execution window ended.")
                             return 0
                         }
@@ -354,7 +354,7 @@ public enum AgentCLI {
                     let failures = records.filter { !$0.succeeded || $0.terminal }.count
                     report("Completed \(records.count) iteration(s): \(changes) change(s), \(failures) failure(s).")
                     if record.outcome == "completed", !record.terminal {
-                        report(configuration.layout == .tasks ? "Task completed." : "Mission completed.")
+                        report(configuration.mode == .tasks ? "Task completed." : "Mission completed.")
                     }
                     if records.count < configuration.maxIterations && !record.terminal && record.outcome != "completed" {
                         let emptyStreak = records.reversed().prefix { $0.succeeded && $0.paths.isEmpty }.count
@@ -461,7 +461,7 @@ public enum AgentCLI {
                             "Session: \(record.sessionID)\nBranch: \(record.branch)\nOutcome: \(record.outcome)\nHarness: \(record.harness)"
                         )
                         print(
-                            "Mode: \(record.mode.rawValue). Layout: \(record.layout?.rawValue ?? "standard"). Git action: \(record.gitAction?.rawValue ?? "none")"
+                            "Delivery: \(record.delivery.rawValue). Mode: \(record.mode?.rawValue ?? "standard"). Git action: \(record.gitAction?.rawValue ?? "none")"
                         )
                         if let checkout = record.checkout { print("Checkout: \(checkout)") }
                         if let url = record.pullRequest { print("Pull request: \(url)") }

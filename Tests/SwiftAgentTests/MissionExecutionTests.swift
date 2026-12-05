@@ -34,7 +34,7 @@ final class MissionExecutionTests: RepositoryTestCase {
         try FileManager.default.removeItem(at: checkout.appendingPathComponent(".git"))
         var config = Configuration()
         config.missionName = "data-extraction"
-        config.layout = .io
+        config.mode = .io
         config.maxIterations = 5
         config.baseline = []
         config.verification = ["test -s output/records.json"]
@@ -86,7 +86,7 @@ final class MissionExecutionTests: RepositoryTestCase {
 
     func testUnchangedCompletionRejectsConcurrentLocalEdits() throws {
         var config = Configuration(agent: .testAgent)
-        config.mode = .local
+        config.delivery = .local
         config.completionCriteria = "Value is present"
         config.verification = []
         let record = try Runner(agent: .testAgent).run(
@@ -102,24 +102,24 @@ final class MissionExecutionTests: RepositoryTestCase {
     }
 
     func testAcceptedCompletionAcrossGitDeliveryAndInputRejection() throws {
-        for mode in [DeliveryMode.local, .git] {
+        for delivery in [Delivery.local, .git] {
             var config = Configuration(agent: .testAgent)
-            config.mode = mode
+            config.delivery = delivery
             config.gitBranch = "main"
-            config.layout = .io
+            config.mode = .io
             config.missionName = "release-notes"
             config.verification = ["test -s output/release-notes.md"]
             config.baseline = []
             let record = try Runner(agent: .testAgent).run(
                 at: checkout, configuration: config,
                 harness: FakeHarness { cwd in
-                    try self.write("output/release-notes.md", mode.rawValue, at: cwd)
+                    try self.write("output/release-notes.md", delivery.rawValue, at: cwd)
                     return CommandResult(
                         status: 0, output: "Write release notes\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
                 }, dataDirectory: data)
             XCTAssertEqual(record.outcome, "completed", record.detail ?? "")
             XCTAssertFalse(record.paths.isEmpty)
-            XCTAssertEqual(record.commit != nil, mode == .git)
+            XCTAssertEqual(record.commit != nil, delivery == .git)
             let rejected = try Runner(agent: .testAgent).run(
                 at: checkout, configuration: config,
                 harness: FakeHarness { cwd in
@@ -130,7 +130,7 @@ final class MissionExecutionTests: RepositoryTestCase {
             XCTAssertNotEqual(rejected.outcome, "completed")
             // Accept local output into the fixture before switching delivery to Git;
             // Git publication correctly refuses to overwrite untracked local artifacts.
-            if mode == .local {
+            if delivery == .local {
                 try git(["add", "output"])
                 try git(["commit", "-m", "Accept local fixture output"])
             }
@@ -140,7 +140,7 @@ final class MissionExecutionTests: RepositoryTestCase {
     func testContinuousIgnoresCompletionAndRotatesAfterFailure() throws {
         try FileManager.default.removeItem(at: checkout.appendingPathComponent(".git"))
         var config = Configuration(agent: .testAgent)
-        config.mode = .local
+        config.delivery = .local
         config.maxIterations = 5
         config.saturationLimit = 2
         config.verification = []

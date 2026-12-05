@@ -3,9 +3,9 @@ set -eu
 source_directory=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT HUP INT TERM
-swift build --package-path "$source_directory" --product swift-agent
+swift build --package-path "$source_directory" --product swag
 bin=$(swift build --package-path "$source_directory" --show-bin-path)
-"$bin/swift-agent" init my-agent --directory "$fixture/my-agent"
+"$bin/swag" init my-agent --directory "$fixture/my-agent"
 # Replace only the dependency for pre-release verification; normal output stays remote.
 swift - "$fixture/my-agent/Package.swift" "$source_directory" <<'SWIFT'
 import Foundation

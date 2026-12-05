@@ -48,7 +48,7 @@ final class OllamaTests: RepositoryTestCase {
 
     func testToolsRejectTraversalSymlinksSecretsAndProtectedWrites() throws {
         let tools = OllamaTools(
-            root: checkout, protectedPaths: ["value.txt", "swift-agent.json"],
+            root: checkout, protectedPaths: ["value.txt", "swag.json"],
             deadline: ProcessInfo.processInfo.systemUptime + 10)
         let outside = temporary.appendingPathComponent("outside.txt")
         try Data("outside".utf8).write(to: outside)
@@ -57,7 +57,7 @@ final class OllamaTests: RepositoryTestCase {
             XCTAssertThrowsError(try tools.execute("read_file", arguments: ["path": path]), path)
             XCTAssertThrowsError(try tools.execute("write_file", arguments: ["path": path, "content": "bad"]), path)
         }
-        for path in ["value.txt", "swift-agent.json", "Package.swift", ".github/workflows/ci.yml", "AGENTS.md"] {
+        for path in ["value.txt", "swag.json", "Package.swift", ".github/workflows/ci.yml", "AGENTS.md"] {
             XCTAssertThrowsError(try tools.execute("write_file", arguments: ["path": path, "content": "bad"]), path)
         }
         XCTAssertEqual(try String(contentsOf: outside, encoding: .utf8), "outside")
@@ -86,9 +86,9 @@ final class OllamaTests: RepositoryTestCase {
         try write(".build/cache.txt", "cache")
         try write("node_modules/library/index.js", "dependency")
         try write("tasks/assignment.md", "Assignment")
-        for layout in [WorkspaceLayout.standard, .tasks] {
+        for mode in [ExecutionMode.standard, .tasks] {
             let tools = OllamaTools(
-                root: checkout, protectedPaths: [], deadline: ProcessInfo.processInfo.systemUptime + 10, layout: layout)
+                root: checkout, protectedPaths: [], deadline: ProcessInfo.processInfo.systemUptime + 10, mode: mode)
             let listing = try tools.execute("list_files", arguments: [:])
             XCTAssertTrue(listing.contains("tasks/assignment.md"))
             XCTAssertFalse(listing.contains("cache.txt"))

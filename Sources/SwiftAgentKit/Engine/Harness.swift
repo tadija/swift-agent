@@ -48,7 +48,7 @@ struct CommandAdapter: HarnessAdapter {
     func run(prompt: String, cwd: URL, timeout: TimeInterval) throws -> CommandResult {
         let message =
             capturesFinalMessage
-            ? FileManager.default.temporaryDirectory.appendingPathComponent("swift-agent-" + name + "-" + UUID().uuidString)
+            ? FileManager.default.temporaryDirectory.appendingPathComponent("swag-" + name + "-" + UUID().uuidString)
             : nil
         defer { if let message { try? FileManager.default.removeItem(at: message) } }
         let expanded = arguments.map { argument in

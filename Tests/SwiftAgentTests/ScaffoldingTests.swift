@@ -49,7 +49,7 @@ final class ScaffoldingTests: XCTestCase {
         XCTAssertEqual(json["version"] as? String, "0.1.0")
         XCTAssertNotNil(json["update"])
         for args in [
-            ["bad", "--name", "Bad <identity>"], ["my-agent"], ["../bad"], ["-bad"], ["swift-agent"], ["bad", "--name", "\n"],
+            ["bad", "--name", "Bad <identity>"], ["my-agent"], ["../bad"], ["-bad"], ["swag"], ["bad", "--name", "\n"],
             ["bad", "--repository", "invalid"], ["bad", "--directory", "missing/child"], ["bad", "--unknown", "x"],
             ["bad", "--name", "one", "--name", "two"],
         ] { XCTAssertThrowsError(try generate(args), "\(args)") }

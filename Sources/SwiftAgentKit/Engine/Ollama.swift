@@ -33,7 +33,7 @@ struct OllamaAdapter: HarnessAdapter {
         guard let model = configuration.ollamaModel else { throw AgentError.message("Set ollamaModel or --ollama-model NAME") }
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         let tools = OllamaTools(
-            root: cwd, protectedPaths: configuration.protectedPaths, deadline: deadline, layout: configuration.layout)
+            root: cwd, protectedPaths: configuration.protectedPaths, deadline: deadline, mode: configuration.mode)
         var messages: [[String: Any]] = [
             [
                 "role": "system",

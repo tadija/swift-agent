@@ -120,8 +120,8 @@ enum WorkspaceFiles {
         try validatePath(target)
         let parent = target.deletingLastPathComponent()
         try fm.createDirectory(at: parent, withIntermediateDirectories: true)
-        let candidate = parent.appendingPathComponent(".swift-agent-output-" + UUID().uuidString)
-        let previous = parent.appendingPathComponent(".swift-agent-previous-" + UUID().uuidString)
+        let candidate = parent.appendingPathComponent(".swag-output-" + UUID().uuidString)
+        let previous = parent.appendingPathComponent(".swag-previous-" + UUID().uuidString)
         defer { try? fm.removeItem(at: candidate) }
         try copy(source, to: candidate)
         let existed = fm.fileExists(atPath: target.path)
@@ -156,7 +156,7 @@ extension Runner {
         guard !values.isEmpty else { return }
         let fm = FileManager.default
         let stage = store.directory.resolvingSymlinksInPath().appendingPathComponent("checks-" + UUID().uuidString)
-        let isIO = configuration?.layout == .io
+        let isIO = configuration?.mode == .io
         let checkDirectory = isIO ? stage : directory
         defer { if isIO { try? fm.removeItem(at: stage) } }
         if isIO, let config = configuration {
@@ -191,7 +191,7 @@ extension Runner {
         sourceRoot: URL? = nil, timeout: TimeInterval
     ) throws -> CommandResult {
         let prompt = Planner.prompt(mission: mission, instructions: config.instructions, recent: recent, configuration: config)
-        guard config.layout == .io else { return try harness.run(prompt: prompt, cwd: workspace, timeout: timeout) }
+        guard config.mode == .io else { return try harness.run(prompt: prompt, cwd: workspace, timeout: timeout) }
         let fm = FileManager.default
         let stage = staging.resolvingSymlinksInPath().appendingPathComponent("io-" + UUID().uuidString)
         try fm.createDirectory(at: stage, withIntermediateDirectories: true)
@@ -228,16 +228,16 @@ extension Runner {
             id: UUID().uuidString.lowercased(), sessionID: sessionID, harness: harness.name, repository: repo.root.path,
             branch: "workspace", started: Date(), outcome: "running")
         record.taskPath = taskPath
-        record.mode = .local
-        record.layout = config.layout
+        record.delivery = .local
+        record.mode = config.mode
         record.checkout = repo.root.path
         emit("iteration_started", record: record)
         let proposal = store.directory.resolvingSymlinksInPath().appendingPathComponent("proposal-" + record.id)
-        let workspace = config.layout == .io ? proposal : repo.root
+        let workspace = config.mode == .io ? proposal : repo.root
         func inventory() throws -> [String: Int] {
-            try WorkspaceFiles.inventory(workspace, excludingMetadata: config.layout != .io)
+            try WorkspaceFiles.inventory(workspace, excludingMetadata: config.mode != .io)
         }
-        defer { if config.layout == .io { try? fm.removeItem(at: proposal) } }
+        defer { if config.mode == .io { try? fm.removeItem(at: proposal) } }
         func remaining() throws -> TimeInterval { try Cancellation.remaining(until: deadline) }
         var phaseStarted = ProcessInfo.processInfo.systemUptime
         func phase(_ value: String) throws {
@@ -251,7 +251,7 @@ extension Runner {
 
         do {
             try phase("Setup")
-            if config.layout == .io {
+            if config.mode == .io {
                 try fm.createDirectory(at: proposal, withIntermediateDirectories: true)
                 for path in [config.inputPath, config.outputPath] {
                     let destination = proposal.appendingPathComponent(path)
@@ -272,7 +272,7 @@ extension Runner {
                     harness, mission: mission, config: config, recent: recent, workspace: workspace, staging: store.directory,
                     timeout: remaining())
             } catch {
-                record.outcome = Cancellation.shouldStop ? "cancelled" : (config.layout == .io ? "rejected" : "harness_failed")
+                record.outcome = Cancellation.shouldStop ? "cancelled" : (config.mode == .io ? "rejected" : "harness_failed")
                 throw error
             }
             emit("harness_finished", record: record)
@@ -290,7 +290,7 @@ extension Runner {
             }
             for path in record.paths {
                 try ChangePolicy.validate(
-                    path: path, protectedPaths: config.protectedPaths, allowArtifacts: config.layout == .io)
+                    path: path, protectedPaths: config.protectedPaths, allowArtifacts: config.mode == .io)
             }
             try phase("Verification")
             try checks(verification, baseline: false)
@@ -309,7 +309,7 @@ extension Runner {
                 guard try inventory() == after else { throw AgentError.message("Candidate changed during review") }
             }
             _ = try remaining()
-            if config.layout == .io, !record.paths.isEmpty {
+            if config.mode == .io, !record.paths.isEmpty {
                 let output = repo.root.appendingPathComponent(config.outputPath)
                 try WorkspaceFiles.validatePath(output, within: repo.root)
                 try WorkspaceFiles.deliver(proposal.appendingPathComponent(config.outputPath), to: output)

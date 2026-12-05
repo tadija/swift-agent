@@ -1,20 +1,20 @@
 # Workspace configuration
 
-For runtime configuration (distinct from `swift-agent init my-agent` project scaffolding), run `swift-agent init` in the root of your checkout to generate an optional `swift-agent.json` with every property set to its built-in default. It refuses to overwrite an existing file and works before Git initialization. Edit the file for your project, or keep only the settings you need. Run `swift-agent config` to inspect the effective settings.
+For runtime configuration (distinct from `swag init my-agent` project scaffolding), run `swag init` in the root of your checkout to generate an optional `swag.json` with every property set to its built-in default. It refuses to overwrite an existing file and works before Git initialization. Edit the file for your project, or keep only the settings you need. Run `swag config` to inspect the effective settings.
 
 ```sh
-swift-agent init
-swift-agent config
-swift-agent config --prompt
+swag init
+swag config
+swag config --prompt
 ```
 
-`swift-agent config` includes the configured `instructions` string and shows an
+`swag config` includes the configured `instructions` string and shows an
 application default branch where commit/push delivery applies it. A null `gitBranch`
-means the current branch, or a generated PR topic branch. `swift-agent config --prompt`
+means the current branch, or a generated PR topic branch. `swag config --prompt`
 prints the full prompt that the next iteration would send, including the mandatory execution
 contract, resolved mission, configured project guidance, and recent outcomes for the configured
 target branch. It does not invoke a harness. History changes after each iteration.
-Overrides passed to a previous `swift-agent run --instructions` are not saved; this preview
+Overrides passed to a previous `swag run --instructions` are not saved; this preview
 uses the current global and repository configuration.
 
 Automatic settings (`prompt`, `base`, `gitBranch`, `harness`, `customCommand`, `ollamaModel`, `baseline`, and `verification`) are written as `null`. For baseline and verification, `null` has the same automatic behavior as omitting the property; `[]` explicitly skips commands. The generated file uses built-in defaults, independent of global settings, and its explicit values override global settings.
@@ -32,7 +32,7 @@ A minimal hand-written configuration also works:
 | --- | --- |
 | `baseline` | Ordered shell commands before the harness. Defaults to the resolved `verification` commands. Set `[]` to skip baseline commands. |
 | `verification` | Ordered shell commands to validate the proposed change, including any setup they need. Standard Swift workspaces default to `swift test`. Set `[]` to skip explicitly. |
-| `protectedPaths` | Additional case-sensitive POSIX glob patterns against repository-relative paths. `*` can match slashes, e.g. `vendor/*`. Standard layout also applies built-in protections; IO honors explicit globs while allowing arbitrary artifacts. |
+| `protectedPaths` | Additional case-sensitive POSIX glob patterns against repository-relative paths. `*` can match slashes, e.g. `vendor/*`. Standard mode also applies built-in protections; IO honors explicit globs while allowing arbitrary artifacts. |
 | `prompt` | `null` falls back to `missionName` or an embedded mission; the generic executable requires a selected mission. A UTF-8 Markdown path replaces the mission. Override for one run with `--prompt PATH`. Configured relative paths use the original repository root (including global config); CLI relative paths use the invocation directory. Explicit missing, unreadable, invalid UTF-8, or whitespace-only files fail. |
 | `instructions` | Additional project preferences for the agent. Override for one run with `--instructions "..."`. |
 | `harness` | Automatic discovery, or choose `codex`, `claude`, `pi`, `opencode`, `gemini`, `ollama`, or `custom`. |
@@ -41,23 +41,23 @@ A minimal hand-written configuration also works:
 | `ollamaMaxTurns` | 40 model responses per iteration (1–200). Exhaustion fails the iteration without committing. |
 | `ollamaContextLength` | 32768 context tokens per request (4096–1048576). Set according to model support and server memory. |
 | `customCommand` | For a custom harness, give the executable and arguments as an array, e.g. `["my-agent", "{prompt}"]`. Use `{cwd}` for the worktree path. Arguments are passed directly. |
-| `gitIdentity` | Author and committer for SwiftAgent commits. Default: `Swift Agent <swift-agent@localhost>`. Set `git` to use the configured Git identity, or supply `Name <email>`. Override with `--identity`. |
-| `mode` | `local` by default, or an application default. `local` or `git`; override with `--mode`. |
-| `gitAction` | `commit` (default), `push`, or `pr`; override with `--action`. Used by Git delivery. |
-| `layout` | `standard` (default), `io`, or `tasks`; override with `--layout`, independently of delivery. |
-| `tasksPath` | `tasks`; auto-discovers a case-insensitive, optionally dot-prefixed workspace variant. Other values select an exact relative queue directory for tasks layout, with engine-managed `wip/` and `done/`. |
+| `gitIdentity` | Author and committer for SwiftAgent commits. Default: `Swift Agent <swag@localhost>`. Set `git` to use the configured Git identity, or supply `Name <email>`. Override with `--identity`. |
+| `delivery` | `local` by default, or an application default. `local` or `git`; override with `--delivery`. |
+| `gitAction` | `commit` (default), `push`, or `pr`; override with `--git-action`. Used by Git delivery. |
+| `mode` | `standard` (default), `io`, or `tasks`; override with `--mode`, independently of delivery. |
+| `tasksPath` | `tasks`; auto-discovers a case-insensitive, optionally dot-prefixed workspace variant. Other values select an exact relative queue directory for tasks mode, with engine-managed `wip/` and `done/`. |
 | `taskReports` | `true` by default. Set `false` to disable per-task and directory report generation and skip report template loading. Existing reports are preserved. |
 | `reviewerHarness` | Optional independent reviewer name, selected separately from executor rotation; CLI `--reviewer NAME`. |
 | `reviewerCommand` | Executable/argument array with `{prompt}` for `reviewerHarness: "custom"`, independent of `customCommand`. |
 | `inputPath`, `outputPath` | `input` and `output`; defaults auto-discover case-insensitive, optionally dot-prefixed variants. Other values select exact paths. Nonoverlapping relative directories without traversal or symlinks. IO and task directory paths reject empty, `.`, `..`, and `.git` components, including repeated or trailing slashes. The IO harness sees conventional `input/` and `output/` regardless of overrides. |
 | `gitBranch` | Working branch for local/commit/push, topic branch for PRs. Defaults to the current branch (application defaults may override commit/push); PRs generate a topic branch. Override with `--branch`. |
-| `base` | Starting revision for a new branch. In PR mode, the target/base branch, defaulting to the branch from which the session starts. Override with `--base`. |
+| `base` | Starting revision for a new branch. In PR delivery, the target/base branch, defaulting to the branch from which the session starts. Override with `--base`. |
 | `maxIterations` | 1 attempt per invocation. Override with `--count`. |
 | `failureLimit`, `saturationLimit` | 3 consecutive failures or 2 consecutive empty attempts. |
 | `timeoutSeconds`, `maxChangedFiles` | 1800 seconds per iteration and 12 changed files. |
 
-Global defaults may be set in `$XDG_CONFIG_HOME/swift-agent/config.json` (normally
-`~/.config/swift-agent/config.json`). Empty or relative `XDG_CONFIG_HOME` values are ignored,
+Global defaults may be set in `$XDG_CONFIG_HOME/swag/config.json` (normally
+`~/.config/swag/config.json`). Empty or relative `XDG_CONFIG_HOME` values are ignored,
 as with `XDG_DATA_HOME`. Invalid configuration diagnostics identify the source path;
 unknown settings are rejected by name. Precedence is CLI > repository config > user
 config > application defaults > SwiftAgent defaults.
@@ -65,7 +65,7 @@ config > application defaults > SwiftAgent defaults.
 ## Delivery modes and branches
 
 ```json
-{"mode": "git", "gitAction": "commit", "gitBranch": "develop"}
+{"delivery": "git", "gitAction": "commit", "gitBranch": "develop"}
 ```
 
 - `local`: leave verified file changes without staging or committing. Existing
@@ -77,41 +77,41 @@ config > application defaults > SwiftAgent defaults.
   Requires `gh` authenticated as the desired PR author; Git commit identity is separate.
 
 ```sh
-swift-agent run --mode local
-swift-agent run --branch develop --mode git
-swift-agent run --branch develop --mode git --action push
-swift-agent run --mode git --action pr
-swift-agent run --branch docs/fix --base develop --mode git --action pr
+swag run --delivery local
+swag run --branch develop --delivery git
+swag run --branch develop --delivery git --git-action push
+swag run --delivery git --git-action pr
+swag run --branch docs/fix --base develop --delivery git --git-action pr
 ```
 
-Without a branch override, PR mode generates `<prefix>-change-<id>` once per
+Without a branch override, PR delivery generates `<prefix>-change-<id>` once per
 session. The prefix is the application's default branch, or its executable name, with
 slashes replaced by hyphens. This avoids ref-name collisions with an existing
 default branch. The starting branch is the PR base; `--base` overrides it. Explicit `gitBranch` config or
 `--branch` supplies the exact topic branch. A PR's head and base must differ.
 
 Other modes select the current branch unless configured otherwise. Application
-branch defaults apply to commit/push; local mode uses the current branch unless
+branch defaults apply to commit/push; local delivery uses the current branch unless
 user/project config or CLI explicitly selects another. Detached HEAD needs an
 explicit branch. A local target without a checkout gets a retained worktree;
 its path appears in output and history. Subsequent runs on that branch reuse it.
 
 Commit/push can advance a checked-out branch through a fast-forward, preserving
 unrelated staged/unstaged edits and refusing overlapping changes. They never
-include existing edits in the generated commit. Local mode detects concurrent
+include existing edits in the generated commit. Local delivery detects concurrent
 working-file changes before applying its verified patch. Rejected candidates do
 not overwrite the destination checkout.
 
 Push/PR failures keep the local commit and stop the session. Retry with the same
-branch and mode; publication can finish even when the harness finds no new change.
+branch and delivery; publication can finish even when the harness finds no new change.
 For an automatically generated PR branch, copy its name from output/history.
 
-[Example configuration](Examples/swift-agent.json)
+[Example configuration](Examples/swag.json)
 
-## Permissive harness mode
+## Permissive harness delivery
 
 ```sh
-swift-agent run --harness claude --yolo
+swag run --harness claude --yolo
 ```
 
 `--yolo` is a per-run CLI flag. It selects the built-in agent's supported permissive arguments:
@@ -127,11 +127,11 @@ swift-agent run --harness claude --yolo
 
 External CLI mappings are checked against each installed CLI's help output before execution. Older versions missing these flags are rejected. Custom harnesses must configure their own arguments in `customCommand`; combining them with `--yolo` is rejected.
 
-This affects the agent process's execution permissions, not SwiftAgent's Git guards, verification commands, or publishing rules. Codex's sandbox is disabled in this mode; a Git worktree does not restrict filesystem or network access. Normal arguments remain the default when the flag is absent. See [Pi's security model](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/security.md) for the distinction between project trust and tool permissions. Other mappings were verified with the installed `codex exec --help`, `claude --help`, and `opencode run --help`.
+This affects the agent process's execution permissions, not SwiftAgent's Git guards, verification commands, or publishing rules. Codex's sandbox is disabled in this delivery; a Git worktree does not restrict filesystem or network access. Normal arguments remain the default when the flag is absent. See [Pi's security model](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/security.md) for the distinction between project trust and tool permissions. Other mappings were verified with the installed `codex exec --help`, `claude --help`, and `opencode run --help`.
 
-Gemini runs headlessly with `--prompt` from the SwiftAgent worktree. Normal mode uses
-`auto_edit`; tools that require additional approval may be denied in headless mode.
-Use `swift-agent run --harness gemini --yolo` for Gemini's permissive mode. These arguments
+Gemini runs headlessly with `--prompt` from the SwiftAgent worktree. Normal delivery uses
+`auto_edit`; tools that require additional approval may be denied in headless delivery.
+Use `swag run --harness gemini --yolo` for Gemini's permissive delivery. These arguments
 were checked against the installed `gemini --help` and the official
 [Gemini reference](https://geminicli.com/docs/cli/cli-reference/).
 
@@ -142,7 +142,7 @@ not required. Use the base URL of your server, the same address whose root page
 says “Ollama is running,” and an installed model that supports tools:
 
 ```sh
-swift-agent run --harness ollama --ollama-host http://192.168.1.50:11434 --ollama-model my-coding-model
+swag run --harness ollama --ollama-host http://192.168.1.50:11434 --ollama-model my-coding-model
 ```
 
 Replace `my-coding-model` with a model installed on your server. To keep the settings:
@@ -158,7 +158,7 @@ Replace `my-coding-model` with a model installed on your server. To keep the set
 }
 ```
 
-Use your project's verification commands. `swift-agent doctor` checks connectivity and
+Use your project's verification commands. `swag doctor` checks connectivity and
 model tool support via `/api/show`; SwiftAgent never pulls a model or starts an Ollama
 server. An Ollama CLI installation is not needed on the SwiftAgent machine. The server
 must be listening on an address reachable from that machine. See Ollama's
@@ -191,17 +191,17 @@ inference to stay on your own infrastructure; SwiftAgent does not control Ollama
 ## Instructions from the CLI
 
 ```sh
-swift-agent run --instructions "Focus on error handling; preserve public APIs."
+swag run --instructions "Focus on error handling; preserve public APIs."
 ```
 
-The quoted text replaces configured `instructions` for this invocation and applies to every iteration. Use `--instructions ""` to clear configured guidance for a run. No `swift-agent.json` file is required; SwiftAgent's built-in constraints remain in effect.
+The quoted text replaces configured `instructions` for this invocation and applies to every iteration. Use `--instructions ""` to clear configured guidance for a run. No `swag.json` file is required; SwiftAgent's built-in constraints remain in effect.
 
 ## Baseline and verification
 
 Skip both phases for one invocation without changing configuration:
 
 ```sh
-swift-agent run --skip-checks
+swag run --skip-checks
 ```
 
 `--skip-checks` takes no value and skips baseline and verification commands for
@@ -258,8 +258,8 @@ Git isolation, protected-path checks, diff validation, and clean-tree integrity 
 ## Commit identity
 
 ```sh
-swift-agent run --identity "Documentation Agent <docs@example.com>"
-swift-agent run --identity git
+swag run --identity "Documentation Agent <docs@example.com>"
+swag run --identity git
 ```
 
 Specialized products can declare their built-in default with `gitIdentity` in
@@ -284,7 +284,7 @@ The resolved mission stays fixed for the session.
 
 The engine composes its mandatory execution contract, the mission, additional
 project instructions, and recent branch history. Overrides cannot remove Git,
-protected-path, verification, or commit gates. `swift-agent config --prompt`
+protected-path, verification, or commit gates. `swag config --prompt`
 previews that composition without invoking a harness.
 
 For persistent documentation work:
@@ -301,7 +301,7 @@ Configure a persistent mission before scheduling; wrappers reload configuration.
 Specialized executables derive their config filename, state, branches, identities,
 and schedules from their definition. See [creating an agent](API.md).
 
-## IO layout and ordinary directories
+## IO mode and ordinary directories
 
 Default workspace directories accept any letter case and an optional leading dot,
 for example `Input/` and `.OUTPUT/`. An existing variant is reused; absent directories
@@ -311,12 +311,12 @@ sees canonical `input/` and `output/`; verification commands use the resolved wo
 paths (for example `test -s .OUTPUT/report.md`).
 
 
-Set `"layout": "io"` with either delivery mode. Input is optional; arbitrary regular
+Set `"mode": "io"` with either delivery. Input is optional; arbitrary regular
 files, binary content, and nested directories are supported. Output is preserved
 and refined across iterations. Harness work occurs in a disposable stage; only
 output is copied into the candidate workspace. Input modification rejects the
 candidate. Symlinks and special files are unsupported in IO trees. IO explicitly stages output artifacts, including files matched by Git ignores. Input need not be
-tracked. Standard layout keeps existing conservative code-oriented path/diff rules;
+tracked. Standard mode keeps existing conservative code-oriented path/diff rules;
 IO permits binary artifacts and arbitrary output names.
 
 In an ordinary directory, `local` with `standard` runs directly. No repository is
@@ -338,11 +338,11 @@ move conflicting files, or choose another branch, before retrying.
 
 ## Reusable missions, rotation, and completion
 
-`missionName` selects a discovered workspace/user mission or a compiled-in Markdown mission. `swift-agent mission list` lists
-effective names and origins; `swift-agent mission NAME` prints the Markdown.
-Discovery is filesystem-only; see [personal missions](Missions.md#personal-mission-discovery). Set `layout` explicitly: documentation and
+`missionName` selects a discovered workspace/user mission or a compiled-in Markdown mission. `swag mission list` lists
+effective names and origins; `swag mission NAME` prints the Markdown.
+Discovery is filesystem-only; see [personal missions](Missions.md#personal-mission-discovery). Set `mode` explicitly: documentation and
 code-review use standard; release-notes, translation, and data-extraction use io.
-Library missions do not silently change execution limits, layout, or delivery.
+Library missions do not silently change execution limits, mode, or delivery.
 
 Mission text precedence is configured `prompt` > `missionName` > embedded definition
 mission. Configuration layers remain product defaults < global < workspace < CLI.
@@ -376,25 +376,25 @@ Criteria are natural-language instructions, not a semantic proof: configure veri
 commands to mechanically check deliverables. `--skip-checks` retains its existing meaning.
 
 [Finite IO example](Examples/finite-io.json) shows a bounded extraction assignment
-with rotation and basic artifact checks. Copy it to `swift-agent.json`, put source
-material and any schema in `input/`, then run `swift-agent run`. Checks should be
+with rotation and basic artifact checks. Copy it to `swag.json`, put source
+material and any schema in `input/`, then run `swag run`. Checks should be
 adapted to the actual schema; baseline is empty because deliverables may not exist
 yet. Existing failure, saturation, count, timeout, and scheduling bounds still apply
 before an objective is fulfilled. To run a custom finite assignment, use
-`swift-agent run --prompt assignment.md --layout io --completion-criteria "Every input document has a reviewed output counterpart" --count 10`.
+`swag run --prompt assignment.md --mode io --completion-criteria "Every input document has a reviewed output counterpart" --count 10`.
 
 
 ## Review, events, and tasks
 
 See [workflows](Workflows.md) for `reviewerHarness` / `reviewerCommand`,
 `--format jsonl` (a CLI output option, not runtime configuration), and
-`layout: "tasks"` / `tasksPath`. Reviewer settings are runtime configuration;
+`mode: "tasks"` / `tasksPath`. Reviewer settings are runtime configuration;
 product metadata remains concerned with identity and delivery defaults.
 
 ## Git setting names
 
 Runtime JSON uses `gitIdentity`, `gitBranch`, and `gitAction`, matching build-time
-product metadata. CLI equivalents are `--identity`, `--branch`, and `--action`.
+product metadata. CLI equivalents are `--identity`, `--branch`, and `--git-action`.
 Rename older runtime `commitIdentity`/`branch` keys and the `--git-action` flag;
 these old spellings are rejected. Configuration Swift properties use these same names. History/event `branch`
 fields are unchanged.

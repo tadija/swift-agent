@@ -2,10 +2,10 @@ import XCTest
 @testable import SwiftAgentKit
 
 final class WorkspaceTests: RepositoryTestCase {
-    func configuration(_ mode: DeliveryMode = .local, io: Bool = false) -> Configuration {
+    func configuration(_ delivery: Delivery = .local, io: Bool = false) -> Configuration {
         var config = Configuration(agent: .testAgent)
-        config.mode = mode
-        config.layout = io ? .io : .standard
+        config.delivery = delivery
+        config.mode = io ? .io : .standard
         config.verification = []
         return config
     }
@@ -84,7 +84,7 @@ final class WorkspaceTests: RepositoryTestCase {
     func testIOCombinationsAndRefinement() throws {
         for git in [true, false] {
             if !git { try ordinary() }
-            for mode in git ? [DeliveryMode.local, .git] : [.local] {
+            for delivery in git ? [Delivery.local, .git] : [.local] {
                 let fm = FileManager.default
                 try? fm.removeItem(at: checkout.appendingPathComponent("output"))
                 try fm.createDirectory(at: checkout.appendingPathComponent("input/nested"), withIntermediateDirectories: true)
@@ -94,7 +94,7 @@ final class WorkspaceTests: RepositoryTestCase {
                     try self.git(["add", "."]);
                     try self.git(["commit", "--allow-empty", "-m", "Material"])
                 }
-                var config = configuration(mode, io: true)
+                var config = configuration(delivery, io: true)
                 config.gitBranch = git ? "main" : nil
                 config.maxIterations = 2
                 var count = 0
@@ -114,7 +114,7 @@ final class WorkspaceTests: RepositoryTestCase {
                 XCTAssertEqual(records.count, 2)
                 XCTAssertTrue(records.allSatisfy(\.succeeded), records.compactMap(\.detail).joined())
                 XCTAssertTrue(
-                    records.allSatisfy { $0.paths == ["output/result.bin"] }, "\(git) \(mode): \(records.map(\.paths))")
+                    records.allSatisfy { $0.paths == ["output/result.bin"] }, "\(git) \(delivery): \(records.map(\.paths))")
                 XCTAssertEqual(try Data(contentsOf: checkout.appendingPathComponent("output/result.bin")), Data([255, 255]))
                 XCTAssertEqual(try Data(contentsOf: checkout.appendingPathComponent("input/nested/source.bin")), material)
                 XCTAssertFalse(fm.fileExists(atPath: checkout.appendingPathComponent("scratch.txt").path))
@@ -178,9 +178,9 @@ final class WorkspaceTests: RepositoryTestCase {
                     return self.success()
                 }, dataDirectory: data)
             XCTAssertEqual(record.outcome, action == .push ? "pushed" : "pr_opened", record.detail ?? "")
-            XCTAssertEqual(record.mode, .git)
+            XCTAssertEqual(record.delivery, .git)
             XCTAssertEqual(record.gitAction, action)
-            XCTAssertEqual(record.layout, .io)
+            XCTAssertEqual(record.mode, .io)
             XCTAssertEqual(record.paths, ["output/result.bin"])
             XCTAssertEqual(try git(["--git-dir=" + remote.path, "rev-parse", record.branch]), record.commit)
         }
@@ -253,8 +253,8 @@ final class WorkspaceTests: RepositoryTestCase {
         try FileManager.default.createDirectory(
             at: checkout.appendingPathComponent("output"), withIntermediateDirectories: true)
         try write("output/report.txt", "existing")
-        for mode in [DeliveryMode.local, .git] {
-            var config = configuration(mode, io: true)
+        for delivery in [Delivery.local, .git] {
+            var config = configuration(delivery, io: true)
             config.gitBranch = "main"
             let record = try Runner(agent: .testAgent).run(
                 at: checkout, configuration: config,

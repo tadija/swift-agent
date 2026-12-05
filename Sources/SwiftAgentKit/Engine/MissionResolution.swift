@@ -18,12 +18,12 @@ extension Configuration {
             selected = Mission(
                 name: agent.executableName, summary: agent.name, markdown: markdown, completionCriteria: nil, origin: "embedded"
             )
-        } else if layout == .tasks, agent.mission == nil {
+        } else if mode == .tasks, agent.mission == nil {
             selected = Mission(
                 name: "tasks", summary: "Active task", markdown: "Fulfill the active task against this workspace.",
                 completionCriteria: nil, origin: "tasks")
         } else {
-            throw AgentError.message("A mission is required; use --mission NAME, --prompt PATH, or tasks layout")
+            throw AgentError.message("A mission is required; use --mission NAME, --prompt PATH, or tasks mode")
         }
         return Mission(
             name: selected.name, summary: selected.summary, markdown: selected.markdown,

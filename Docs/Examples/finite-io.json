@@ -1,7 +1,7 @@
 {
   "missionName": "data-extraction",
-  "layout": "io",
-  "mode": "local",
+  "mode": "io",
+  "delivery": "local",
   "harnesses": ["codex", "claude"],
   "maxIterations": 10,
   "baseline": [],

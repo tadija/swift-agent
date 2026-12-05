@@ -1,7 +1,7 @@
 # SwiftAgent API and specialized agents
 
 ```text
-your-agent / swift-agent ─── SwiftAgentKit ─── ProcessSupport (C)
+your-agent / swag ─── SwiftAgentKit ─── ProcessSupport (C)
 ```
 
 `SwiftAgentKit` provides the engine and CLI APIs through one library product and
@@ -20,7 +20,7 @@ There is no dependency on a specialized application.
 
 Use the [complete declarative product guide](BuildTooling.md) for a three-file
 agent, plugin manifests, schema, and generated APIs. Public package products
-are `SwiftAgentKit`, `swift-agent`, and `AgentProductPlugin`.
+are `SwiftAgentKit`, `swag`, and `AgentProductPlugin`.
 
 The plugin is optional. A programmatic executable may construct
 `AgentDefinition(name:executableName:mission:)` and pass it to `AgentCLI.run`.
@@ -49,7 +49,7 @@ Use `Configuration(agent: agent)` for defaults without loading files. Create or
 load configuration with the same agent to apply its identity and stop defaults.
 `Runner.run` executes one iteration; `runSession` executes a bounded sequence.
 `Runner.prompt`, `status`, `history`, and `stop` provide repository operations.
-`Record` and `Check` report results, including session identity, harness, mode,
+`Record` and `Check` report results, including session identity, harness, delivery,
 outcome, phase timings, destination checkout, and pull-request URL.
 `Record.succeeded` recognizes local changes, commits, pushes, PRs, and no-op results.
 
@@ -72,11 +72,11 @@ Pass generated `EmbeddedProduct.metadata.gitIdentity` to `AgentDefinition`;
 omission/null preserves the derived identity. Runtime configuration and `--identity`
 retain their precedence. See [build tooling](BuildTooling.md) for validation.
 
-Applications can set `AgentDefinition(defaultMode: .git, defaultBranch: "doc-agent", defaultGitAction: .commit)`
+Applications can set `AgentDefinition(defaultDelivery: .git, defaultBranch: "doc-agent", defaultGitAction: .commit)`
 to override the engine's local-on-current-branch defaults. CLI options, repository
-config, and user config take precedence. Build metadata may declare `mode` and
+config, and user config take precedence. Build metadata may declare `delivery` and
 `gitBranch`; pass their generated values to those initializer arguments. See
-[delivery modes](Configuration.md#delivery-modes-and-branches).
+[delivery options](Configuration.md#delivery-modes-and-branches).
 
 Definitions contain a display name, executable name, optional Markdown mission,
 and optional commit identity, branch/state namespaces, and consecutive
@@ -119,15 +119,15 @@ mission text, completion criteria, and provenance together with
 `configuration.resolvedMission(workspace:agent:)`. The text-only `mission` method
 uses this same resolver.
 
-Set `configuration.mode = .local` or `.git`, `configuration.gitAction = .commit`,
-and `configuration.layout = .standard` or `.io` independently. IO path overrides
+Set `configuration.delivery = .local` or `.git`, `configuration.gitAction = .commit`,
+and `configuration.mode = .standard` or `.io` independently. IO path overrides
 are `inputPath` and `outputPath`. `AgentDefinition` accepts `defaultGitAction` and
-`defaultLayout`.
-Records include the selected mode and optional `gitAction`/`layout` metadata.
+`defaultMode`.
+Records include the selected delivery and optional `gitAction`/`mode` metadata.
 Ordinary standard execution has no rollback.
 
-Specialized Git agents can declare `"mode": "git", "gitAction": "commit"` and a
-`gitBranch` in `agent.json`. Map generated `gitAction` and `layout` into the
+Specialized Git agents can declare `"delivery": "git", "gitAction": "commit"` and a
+`gitBranch` in `agent.json`. Map generated `gitAction` and `mode` into the
 definition defaults when adopting those product fields.
 
 Mission library and finite sessions use the shared Runner. `Missions.all` and
@@ -170,7 +170,7 @@ callbacks remain supported. `run` uses the same session machinery for one attemp
 
 ```swift
 var configuration = Configuration()
-configuration.layout = .tasks
+configuration.mode = .tasks
 configuration.maxIterations = 10
 configuration.reviewerHarness = "claude"
 let records = try Runner().runSession(
@@ -186,10 +186,10 @@ runtime overrides; there is no separate bundled-only criteria property.
 `ExecutionEvent` is Codable; CLI encoding uses ISO-8601 dates. See
 [workflows](Workflows.md) for the event schema and lifecycle guarantees.
 
-Products can select `.tasks` through `AgentDefinition.defaultLayout` or generated
-`agent.json` layout metadata. Queue path and reviewer are runtime settings, as
+Products can select `.tasks` through `AgentDefinition.defaultMode` or generated
+`agent.json` mode metadata. Queue path and reviewer are runtime settings, as
 with executor harness selection. Downstream callers need no source changes to
-keep existing behavior. Exhaustive layout switches must add `.tasks`; consumers
+keep existing behavior. Exhaustive mode switches must add `.tasks`; consumers
 interpreting outcomes should handle review and task-transition failures.
 
 Products can opt into concise top-level help by passing `overview:` to `CLIHelp`.

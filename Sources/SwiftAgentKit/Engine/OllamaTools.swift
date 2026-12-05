@@ -9,7 +9,7 @@ struct OllamaTools {
     let root: URL
     let protectedPaths: [String]
     let deadline: TimeInterval
-    var layout: WorkspaceLayout = .standard
+    var mode: ExecutionMode = .standard
     private let commands = CommandRunner()
 
     var schemas: [[String: Any]] {
@@ -130,7 +130,7 @@ struct OllamaTools {
         for part in parts where !part.isEmpty && part != "." {
             let lower = part.lowercased()
             guard
-                layout == .io
+                mode == .io
                     || (![".git", "secrets", "credentials"].contains(lower) && lower != ".env" && !lower.hasPrefix(".env.")
                         && !lower.hasSuffix(".pem") && !lower.hasSuffix(".key"))
             else { throw AgentError.message("Restricted path: \(path)") }
@@ -147,7 +147,7 @@ struct OllamaTools {
         if writing {
             guard url != base else { throw AgentError.message("Cannot write the worktree root") }
             let relative = String(url.path.dropFirst(base.path.count + 1))
-            if layout == .io {
+            if mode == .io {
                 guard relative.hasPrefix("output/") else { throw AgentError.message("IO edits must be inside output/") }
             } else {
                 try ChangePolicy.validate(path: relative, protectedPaths: protectedPaths)
@@ -165,7 +165,7 @@ struct OllamaTools {
         var paths: [String] = []
         for case let url as URL in entries {
             try checkBudget()
-            if layout != .io && [".git", ".build", "node_modules", "dist", "build"].contains(url.lastPathComponent) {
+            if mode != .io && [".git", ".build", "node_modules", "dist", "build"].contains(url.lastPathComponent) {
                 entries.skipDescendants();
                 continue
             }
