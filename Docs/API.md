@@ -203,3 +203,16 @@ The overview uses the product summary, examples, and documentation URL; `run --h
 continues to display the full shared reference. Without an overview, top-level help
 continues to display that full reference. The update command is shown only when
 source updates are configured.
+
+
+## Product template catalogs
+
+`AgentDefinition.templates` supplies the product's embedded Markdown catalog.
+Construct it with `try TemplateCatalog(overrides: EmbeddedTemplates.overrides)`
+when using `AgentProductPlugin`, or pass an explicit dictionary of replacements.
+Omitting it uses `TemplateCatalog.bundled`. The catalog exposes throwing
+`template(_:)` and `render(_:values:)` methods; `TemplateCatalog.identifiers`
+lists known IDs. See [Templates](Templates.md) for schemas and precedence.
+
+`AgentProject.generate` also accepts a `templates` catalog for its generated
+mission and README. Execution and review use the catalog carried by their agent.

@@ -37,7 +37,9 @@ public final class Runner {
         config.completionCriteria = resolvedMission.completionCriteria
         let store = try StateStore(repository: repo, dataDirectory: dataDirectory, agent: agent)
         let recent = try store.recent(branch: try targetBranch(configuration: config, repository: repo))
-        return Planner.prompt(mission: mission, instructions: config.instructions, recent: recent, configuration: config)
+        return Planner.prompt(
+            mission: mission, instructions: config.instructions, recent: recent, configuration: config,
+            templates: agent.templates)
     }
 
     private func targetBranch(configuration: Configuration, repository: Workspace) throws -> String {
@@ -155,7 +157,9 @@ public final class Runner {
             }
             let queue =
                 try configuration.mode == .tasks
-                ? TaskQueue(workspace: repo, path: configuration.tasksPath, reports: configuration.taskReports) : nil
+                ? TaskQueue(
+                    workspace: repo, path: configuration.tasksPath, reports: configuration.taskReports,
+                    templates: agent.templates) : nil
             defer { queue?.lock.release() }
             if let queue {
                 configuration.tasksPath = String(queue.root.path.dropFirst(repo.root.path.count + 1))
@@ -198,7 +202,8 @@ public final class Runner {
                     iterationConfig.completionCriteria =
                         "The active task is fully fulfilled, with its requested results verified. "
                         + (configuration.completionCriteria ?? "")
-                    iterationMission += "\n\n# Active task (finite assignment)\n" + activeTask.text
+                    iterationMission = agent.templates.renderKnown(
+                        "tasks.assignment", values: ["mission": mission, "assignment": activeTask.text])
                 }
                 onProgress("Iteration \(index + 1) of \(configuration.maxIterations)")
                 let budget = min(configuration.timeoutSeconds, deadline?.timeIntervalSinceNow ?? .infinity)
@@ -318,8 +323,7 @@ public final class Runner {
         var destination = try repo.checkout(for: target)
         // Application-default agent branches retain ownership protection. Explicit
         // branch selection authorizes advancing an existing user branch.
-        let requireOwnership =
-            !branchWasExplicit && agent.gitBranch != nil && destination == nil && config.delivery != .local
+        let requireOwnership = !branchWasExplicit && agent.gitBranch != nil && destination == nil && config.delivery != .local
         if let originalTarget, !force, requireOwnership {
             guard try store.ownedBranches()[branch] == originalTarget else {
                 throw AgentError.message(
@@ -489,7 +493,8 @@ public final class Runner {
                     try beginPhase("Independent review")
                     let diff = try repo.git(["diff", "--no-ext-diff", "--no-textconv", initialTree, tree, "--"], at: worktree)
                     try review(
-                        reviewer, record: &record, mission: mission + "\n" + Planner.completionContext(config),
+                        reviewer, record: &record,
+                        mission: mission + "\n" + Planner.completionContext(config, templates: agent.templates),
                         workspace: verificationTree, staging: store.directory, configuration: config, sourceRoot: repo.root,
                         changes: String(diff.prefix(100_000)), deadline: deadline)
                     try assertGit(at: worktree)

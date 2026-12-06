@@ -529,19 +529,32 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertEqual(try git(["worktree", "list", "--porcelain"]).components(separatedBy: "worktree ").count, 2)
     }
 
-    func testTrackedBuildChangesAreRejected() throws {
+    func testTrackedBuildChangesRespectConfiguredProtection() throws {
+        // A developer's global .build ignore must not decide the expected policy.
+        try git(["config", "core.excludesFile", "/dev/null"])
         try FileManager.default.createDirectory(
             at: checkout.appendingPathComponent(".build"), withIntermediateDirectories: true)
         try write(".build/tracked.txt", "original\n")
         try git(["add", "-f", ".build/tracked.txt"])
         try git(["commit", "-m", "Track a build fixture"])
-        let record = try run { cwd in
-            try self.write(".build/tracked.txt", "changed\n", at: cwd)
-            try self.write("value.txt", "after\n", at: cwd)
-            return self.success()
+        for protected in [true, false] {
+            var config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
+            config.protectedPaths = protected ? [".build/*"] : []
+            let record = try Runner(agent: .testAgent).run(
+                at: checkout, configuration: config,
+                harness: FakeHarness { cwd in
+                    try self.write(".build/tracked.txt", "changed\n", at: cwd)
+                    try self.write("value.txt", "after\n", at: cwd)
+                    return self.success()
+                }, dataDirectory: data)
+            XCTAssertEqual(record.outcome, protected ? "rejected" : "committed", record.detail ?? "")
+            if protected {
+                XCTAssertTrue(record.detail?.contains("Configured protected path: .build/tracked.txt") == true)
+                XCTAssertTrue(try git(["branch", "--list", record.branch]).isEmpty)
+            } else {
+                XCTAssertEqual(try git(["show", "\(record.branch):.build/tracked.txt"]), "changed")
+            }
         }
-        XCTAssertEqual(record.outcome, "rejected")
-        XCTAssertTrue(try git(["branch", "--list", record.branch]).isEmpty)
     }
 
     func testRefusesDataDirectoryInsideCheckoutBeforeWritingState() throws {

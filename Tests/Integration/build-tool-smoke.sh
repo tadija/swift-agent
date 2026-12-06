@@ -13,7 +13,7 @@ import PackageDescription
 let package = Package(name: "PluginConsumer", platforms: [.macOS(.v13)], dependencies: [
     .package(name: "swift-agent", path: "../Tooling")
 ], targets: [
-    .executableTarget(name: "WithMission", exclude: ["prompt.md", "agent.json"], plugins: [
+    .executableTarget(name: "WithMission", exclude: ["prompt.md", "agent.json", "Templates"], plugins: [
         .plugin(name: "AgentProductPlugin", package: "swift-agent")
     ]),
     .executableTarget(name: "MetadataOnly", exclude: ["agent.json"], plugins: [
@@ -23,7 +23,10 @@ let package = Package(name: "PluginConsumer", platforms: [.macOS(.v13)], depende
 PACKAGE
 cat > "$fixture/Consumer/Sources/WithMission/main.swift" <<'SWIFT'
 import Foundation
-FileHandle.standardOutput.write(Data(EmbeddedMission.prompt.utf8))
+let text = CommandLine.arguments.contains("--template")
+    ? EmbeddedTemplates.overrides["missions.documentation"] ?? "missing"
+    : EmbeddedMission.prompt
+FileHandle.standardOutput.write(Data(text.utf8))
 SWIFT
 cat > "$fixture/Consumer/Sources/WithMission/prompt.md" <<'MARKDOWN'
 # Mission: café 🏕️
@@ -42,6 +45,8 @@ printf '%s\n' '{"name":"Mission Fixture","version":"1.0.0","executableName":"mis
 cat > "$fixture/Consumer/Sources/MetadataOnly/agent.json" <<'JSON'
 {"name":"Café 🏕️ \"quotes\" \\slash","version":"1.2.3-rc.1+build.2","executableName":"fixture-tool","update":{"repository":"https://example.invalid/trusted"}}
 JSON
+mkdir -p "$fixture/Consumer/Sources/WithMission/Templates/Missions"
+printf '%s\n' '# Product documentation — café' > "$fixture/Consumer/Sources/WithMission/Templates/Missions/documentation.md"
 cd "$fixture/Consumer"
 before=$(date -u +%Y%m%d%H%M%S)
 swift build --product WithMission
@@ -49,6 +54,23 @@ swift build --product MetadataOnly
 binary_directory=$(swift build --show-bin-path)
 "$binary_directory/WithMission" > "$fixture/mission"
 cmp Sources/WithMission/prompt.md "$fixture/mission"
+"$binary_directory/WithMission" --template > "$fixture/template"
+cmp Sources/WithMission/Templates/Missions/documentation.md "$fixture/template"
+printf '%s\n' '# Changed product template' > Sources/WithMission/Templates/Missions/documentation.md
+swift build --product WithMission
+"$binary_directory/WithMission" --template > "$fixture/template"
+cmp Sources/WithMission/Templates/Missions/documentation.md "$fixture/template"
+# Fail at build time rather than embedding invalid catalog entries.
+printf '%s\n' 'Unknown' > Sources/WithMission/Templates/Missions/unknown.md
+if swift build --product WithMission > "$fixture/invalid-template" 2>&1; then exit 1; fi
+grep -q 'Unknown template identifier: missions.unknown' "$fixture/invalid-template"
+rm Sources/WithMission/Templates/Missions/unknown.md
+printf '%s\n' '{{unknown}}' > Sources/WithMission/Templates/Missions/documentation.md
+if swift build --product WithMission > "$fixture/invalid-template" 2>&1; then exit 1; fi
+grep -q 'Unknown placeholders in missions.documentation: unknown' "$fixture/invalid-template"
+printf '%s\n' '# Product documentation' > Sources/WithMission/Templates/Missions/documentation.md
+swift build --product WithMission
+
 "$binary_directory/MetadataOnly" > "$fixture/product"
 after=$(date -u +%Y%m%d%H%M%S)
 stamp=$(sed -n '3p' "$fixture/product")
@@ -97,8 +119,8 @@ swift build
 cmp "$mission_source" "$fixture/previous-mission.swift"
 cmp "$product_source" "$fixture/previous-product.swift"
 # SwiftPM must rebuild the executable tool and rerun generation after source edits.
-sed 's/Generated mission/Regenerated mission/' "$fixture/Tooling/Sources/EmbedMissionGenerator/main.swift" > "$fixture/generator"
-mv "$fixture/generator" "$fixture/Tooling/Sources/EmbedMissionGenerator/main.swift"
+sed 's/Generated mission/Regenerated mission/' "$fixture/Tooling/Sources/TemplateGenerator/main.swift" > "$fixture/generator"
+mv "$fixture/generator" "$fixture/Tooling/Sources/TemplateGenerator/main.swift"
 sed 's/Generated product metadata/Regenerated product metadata/' "$fixture/Tooling/Sources/ProductMetadataGenerator/main.swift" > "$fixture/generator"
 mv "$fixture/generator" "$fixture/Tooling/Sources/ProductMetadataGenerator/main.swift"
 swift build

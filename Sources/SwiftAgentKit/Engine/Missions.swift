@@ -23,84 +23,17 @@ public struct Mission: Sendable {
 }
 
 public enum Missions {
-    public static let all: [Mission] = [
-        Mission(
-            name: "tasks", summary: "Fulfill queued Markdown assignments (tasks)",
-            markdown: """
-                # Tackle tasks
-                Use --mode tasks to process the configured task directory. Fulfill the active assignment,
-                inspect relevant workspace context, and verify its acceptance criteria. Work across attempts
-                as needed. Explain changes, verification, and any blockers concisely in the final response.
-                SwiftAgent owns queue transitions and task reports; do not edit them yourself.
-                """, completionCriteria: nil),
-        Mission(
-            name: "planning", summary: "Turn an idea into actionable Markdown tasks (standard)",
-            markdown: """
-                # Plan tasks from an idea
-                Read the idea supplied through project guidance (--instructions) and inspect relevant workspace
-                context. If no idea is supplied, explain the missing input and do not claim completion.
-                Reuse an existing workspace tasks directory (case-insensitive, optionally dot-prefixed, such as
-                Tasks/ or .tasks/); if none exists, create tasks/. If multiple variants exist, report the
-                ambiguity rather than choosing one. Write one concise Markdown assignment per task, using ordered descriptive filenames
-                such as 001-add-feature.md. Each assignment must include its objective, relevant context,
-                scope, dependencies by task filename, acceptance criteria, and appropriate verification.
-                Order prerequisites first. Make tasks independently understandable and small enough to execute.
-                Preserve existing assignments and avoid duplicates. Reserve task-report-template.md, tasks-report.md, and *-report.md for
-                engine reports. Plan only; do not implement the tasks. Use standard mode for this mission;
-                the resulting queue can then be executed with --mission tasks --mode tasks.
-                """,
-            completionCriteria: "The supplied idea is covered by actionable, ordered Markdown assignments in the workspace tasks directory, with explicit scope, dependencies, acceptance criteria, and verification."),
-        Mission(
-            name: "documentation", summary: "Continuously improve project documentation (standard)",
-            markdown: """
-                # Documentation improvement
-                Inspect the project and improve one useful piece of documentation per iteration.
-                Check claims against the implementation. Prefer clear examples, accurate setup instructions,
-                and repairs to misleading or missing documentation. Preserve the project's style.
-                """, completionCriteria: nil),
-        Mission(
-            name: "code-review", summary: "Continuously review and fix concrete defects (standard)",
-            markdown: """
-                # Code review
-                Review the implementation for concrete correctness defects. Select one well-supported issue,
-                fix it, and verify the behavior with an appropriate regression check. Avoid speculative rewrites.
-                """, completionCriteria: nil),
-        Mission(
-            name: "release-notes", summary: "Produce release notes from supplied material (io)",
-            markdown: """
-                # Release notes
-                Read all supplied input material and produce output/release-notes.md. Group user-visible
-                changes, explain compatibility and migration requirements, and cite source material.
-                Do not invent changes or versions. Record ambiguities explicitly.
-                """,
-            completionCriteria:
-                "All input material is accounted for in output/release-notes.md, with user-visible changes, compatibility notes, source references, and explicit unresolved ambiguities."
-        ),
-        Mission(
-            name: "translation", summary: "Translate supplied documents using input instructions (io)",
-            markdown: """
-                # Translation
-                Read input instructions to determine the target language. Translate every supplied document
-                into output/, preserving filenames, structure, meaning, and technical identifiers. Preserve
-                existing correct translations. If the target language is unspecified, report the blocker
-                and do not claim completion.
-                """,
-            completionCriteria:
-                "Every supplied document has a complete, reviewed translation in the explicitly requested target language, preserving structure and technical identifiers."
-        ),
-        Mission(
-            name: "data-extraction", summary: "Extract structured records from supplied material (io)",
-            markdown: """
-                # Structured data extraction
-                Read input material and any supplied schema. Produce output/records.json and output/report.md.
-                Use the supplied schema, or a simple documented array of records when none is supplied.
-                Include source references, preserve missing values as null, and report ambiguous data rather
-                than inventing it. Review all inputs and validate the JSON before claiming completion.
-                """,
-            completionCriteria:
-                "All input sources have been processed, output/records.json is valid JSON conforming to the supplied or documented schema, and output/report.md documents sources, missing values, and ambiguities."
-        ),
-    ]
+    public static var all: [Mission] { bundled(templates: .bundled) }
+
+    static func bundled(templates: TemplateCatalog) -> [Mission] {
+        TemplateCatalog.missionMetadata.keys.sorted().map { name in
+            let metadata = TemplateCatalog.missionMetadata[name]!
+            return Mission(
+                name: name, summary: metadata.summary ?? name, markdown: templates.text("missions." + name),
+                completionCriteria: metadata.completionCriteria,
+                origin: templates.isOverridden("missions." + name) ? "product" : "bundled")
+        }
+    }
 
     /// Effective library, with workspace > user > bundled precedence. Only direct .md files are discovered.
     public static func discover(
@@ -108,7 +41,7 @@ public enum Missions {
     ) throws -> [Mission] {
         let user = userDirectory ?? Configuration.directory(for: agent).appendingPathComponent("missions")
         let local = try WorkspaceFiles.conventionalDirectory("missions", in: workspace.root)
-        var library = Dictionary(uniqueKeysWithValues: all.map { ($0.name, $0) })
+        var library = Dictionary(uniqueKeysWithValues: bundled(templates: agent.templates).map { ($0.name, $0) })
         for (directory, origin) in [(user, "user"), (local, "workspace")] {
             guard FileManager.default.fileExists(atPath: directory.path) else { continue }
             for url in try FileManager.default.contentsOfDirectory(
@@ -161,5 +94,42 @@ public enum Missions {
             throw AgentError.message("Unknown mission: \(name). Use mission list to list available missions.")
         }
         return mission
+    }
+}
+
+extension Configuration {
+    /// Resolve text, criteria, and provenance together. Paths use the original workspace.
+    public func resolvedMission(workspace: Workspace, agent: AgentDefinition = .generic) throws -> Mission {
+        let selected: Mission
+        if let prompt {
+            guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw AgentError.message("Prompt path must not be empty")
+            }
+            let url = URL(fileURLWithPath: prompt, relativeTo: workspace.root).standardizedFileURL
+            selected = Mission(
+                name: url.deletingPathExtension().lastPathComponent, summary: "Custom prompt", markdown: try Missions.read(url),
+                completionCriteria: nil, origin: "prompt", sourcePath: url.path)
+        } else if let missionName {
+            selected = try Missions.named(missionName, workspace: workspace, agent: agent)
+        } else if let markdown = agent.mission, !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            selected = Mission(
+                name: agent.executableName, summary: agent.name, markdown: markdown, completionCriteria: nil, origin: "embedded"
+            )
+        } else if mode == .tasks, agent.mission == nil {
+            selected = Mission(
+                name: "tasks", summary: "Active task", markdown: "Fulfill the active task against this workspace.",
+                completionCriteria: nil, origin: "tasks")
+        } else {
+            throw AgentError.message("A mission is required; use --mission NAME, --prompt PATH, or tasks mode")
+        }
+        return Mission(
+            name: selected.name, summary: selected.summary, markdown: selected.markdown,
+            completionCriteria: completionCriteria ?? selected.completionCriteria, origin: selected.origin,
+            sourcePath: selected.sourcePath)
+    }
+
+    /// Mission text for consumers that do not need criteria or provenance.
+    public func mission(workspace: Workspace, agent: AgentDefinition = .generic) throws -> String {
+        try resolvedMission(workspace: workspace, agent: agent).markdown
     }
 }

@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import EmbedMissionGenerator
+@testable import TemplateGenerator
 @testable import ProductMetadataGenerator
 
 final class GenerationTests: XCTestCase {
@@ -120,7 +120,7 @@ final class GenerationTests: XCTestCase {
             "# Mission: café 🏕️\r\nPreserve \"quotes\", \\slashes, \\(interpolation), {prompt}, `literal` and \u{0000}.\n"
         let source = try missionSource(Data(prompt.utf8))
         XCTAssertEqual(source, try missionSource(Data(prompt.utf8)))
-        XCTAssertTrue(source.contains(EmbedMissionGenerator.swiftString(prompt)))
+        XCTAssertTrue(source.contains(TemplateGenerator.literal(prompt)))
         XCTAssertFalse(source.contains(prompt))
         let product = try metadata(["name": "Café 🏕️ \"quoted\" \\ name"])
         XCTAssertEqual(product.source, try metadata(["name": product.name]).source)
@@ -133,7 +133,7 @@ final class GenerationTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let writers: [(String, (String, URL) throws -> Void)] = [
-            ("mission", EmbedMissionGenerator.writeGenerated), ("metadata", ProductMetadataGenerator.writeGenerated),
+            ("mission", TemplateGenerator.writeGenerated), ("metadata", ProductMetadataGenerator.writeGenerated),
         ]
         for (name, write) in writers {
             let output = root.appendingPathComponent("\(name)/Embedded.swift")

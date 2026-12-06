@@ -117,7 +117,7 @@ public enum AgentCLI {
             do {
                 let destination = try Scaffolding.generate(
                     arguments: Array(arguments.dropFirst()), version: scaffoldingVersion,
-                    directory: URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
+                    directory: URL(fileURLWithPath: FileManager.default.currentDirectoryPath), templates: agent.templates)
                 print(
                     "Created \(destination.path). Edit Sources/\(arguments[1])/prompt.md, then build with swift build --package-path \(destination.path)."
                 )

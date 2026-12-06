@@ -5,15 +5,17 @@ struct TaskQueue {
     let root: URL
     let lock: RepositoryLock
     let reportTemplate: TaskReportTemplate?
+    let templates: TemplateCatalog
 
-    init(workspace: Workspace, path: String, reports: Bool = true) throws {
+    init(workspace: Workspace, path: String, reports: Bool = true, templates: TemplateCatalog = .bundled) throws {
+        self.templates = templates
         try WorkspaceFiles.validateRelativeDirectory(path)
-        root = try path == "tasks"
-            ? WorkspaceFiles.conventionalDirectory("tasks", in: workspace.root)
-            : workspace.root.appendingPathComponent(path)
+        root =
+            try path == "tasks"
+            ? WorkspaceFiles.conventionalDirectory("tasks", in: workspace.root) : workspace.root.appendingPathComponent(path)
         try WorkspaceFiles.validatePath(root, within: workspace.root)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        reportTemplate = try reports ? TaskReportTemplate(root: root) : nil
+        reportTemplate = try reports ? TaskReportTemplate(root: root, templates: templates) : nil
         // One lock across product namespaces and data roots sharing this queue.
         lock = try RepositoryLock(at: root.appendingPathComponent(".swag-tasks.lock"))
         do {
@@ -31,7 +33,10 @@ struct TaskQueue {
     func files(in directory: URL) throws -> [URL] {
         try FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]
-        ).filter { $0.pathExtension == "md" && !$0.lastPathComponent.hasSuffix("-report.md") && $0.lastPathComponent != TaskReportTemplate.filename }.sorted { $0.lastPathComponent < $1.lastPathComponent }.map { url in
+        ).filter {
+            $0.pathExtension == "md" && !$0.lastPathComponent.hasSuffix("-report.md")
+                && $0.lastPathComponent != TaskReportTemplate.filename
+        }.sorted { $0.lastPathComponent < $1.lastPathComponent }.map { url in
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             guard values.isRegularFile == true, values.isSymbolicLink != true else {
                 throw AgentError.message("Tasks must be regular Markdown files: " + url.path)
@@ -65,18 +70,15 @@ struct TaskQueue {
         let name = task.deletingPathExtension().lastPathComponent
         let attempts = records.filter { $0.taskPath == records.last?.taskPath }
         guard let latest = attempts.last else { return }
-        let explanation = (latest.task ?? "No executor summary.")
-            .components(separatedBy: "\n").filter { $0 != "SWIFT_AGENT_MISSION_COMPLETE" }.joined(separator: "\n")
+        let explanation = (latest.task ?? "No executor summary.").components(separatedBy: "\n").filter {
+            $0 != "SWIFT_AGENT_MISSION_COMPLETE"
+        }.joined(separator: "\n")
         let checks = attempts.flatMap(\.checks).map { "- `\($0.command)`: exit \($0.status)" }.joined(separator: "\n")
         let commits = attempts.compactMap(\.commit).map { "- `\($0)`" }.joined(separator: "\n")
         let body = reportTemplate.render([
-            "task_id": name,
-            "outcome": latest.outcome,
-            "attempts": String(attempts.count),
-            "summary": explanation,
+            "task_id": name, "outcome": latest.outcome, "attempts": String(attempts.count), "summary": explanation,
             "verification": checks.isEmpty ? "No verification commands ran." : checks,
-            "git_message_kind": attempts.contains(where: { $0.commit != nil }) ? "" : " proposal",
-            "git_message": message,
+            "git_message_kind": attempts.contains(where: { $0.commit != nil }) ? "" : " proposal", "git_message": message,
             "commits": commits.isEmpty ? "No commit created in these attempts." : commits,
             "detail": latest.detail.map { "Detail: " + $0 } ?? "",
         ])
@@ -90,14 +92,24 @@ struct TaskQueue {
         let active = try files(in: root.appendingPathComponent("wip")).map(\.lastPathComponent)
         let done = try files(in: root.appendingPathComponent("done")).map(\.lastPathComponent)
         let sections = [("Pending", pending), ("Active", active), ("Done", done)].map { title, names in
-            "## " + title + "\n" + (names.isEmpty ? "None." : names.map { name in
-                let report = String(name.dropLast(3)) + "-report.md"
-                return "- " + name + (FileManager.default.fileExists(atPath: root.appendingPathComponent(report).path)
-                    ? " [report](" + report.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)! + ")" : "")
-            }.joined(separator: "\n"))
+            "## " + title + "\n"
+                + (names.isEmpty
+                    ? "None."
+                    : names.map { name in
+                        let report = String(name.dropLast(3)) + "-report.md"
+                        return "- " + name
+                            + (FileManager.default.fileExists(atPath: root.appendingPathComponent(report).path)
+                                ? " [report](" + report.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)! + ")"
+                                : "")
+                    }.joined(separator: "\n"))
         }.joined(separator: "\n\n")
-        try writeReport("# Tasks report\n\nCompleted: \(done.count). Active: \(active.count). Pending: \(pending.count).\n\n" + sections,
-            named: "tasks-report.md")
+        try writeReport(
+            templates.renderKnown(
+                "tasks.summary",
+                values: [
+                    "done": String(done.count), "active": String(active.count), "pending": String(pending.count),
+                    "sections": sections,
+                ]), named: "tasks-report.md")
     }
 
     private func writeReport(_ text: String, named name: String) throws {
@@ -111,29 +123,11 @@ struct TaskQueue {
 /// Literal Markdown with one-pass substitutions; inserted values are never interpreted as templates.
 struct TaskReportTemplate {
     static let filename = "task-report-template.md"
-    static let fallback = """
-        # {{task_id}} report
-
-        Outcome: {{outcome}}. Attempts this session: {{attempts}}.
-
-        {{summary}}
-
-        ## Verification
-        {{verification}}
-
-        ## Git message{{git_message_kind}}
-        {{git_message}}
-
-        {{commits}}
-        {{detail}}
-        """
-    static let fields: Set<String> = [
-        "task_id", "outcome", "attempts", "summary", "verification", "git_message_kind", "git_message", "commits", "detail",
-    ]
+    static var fallback: String { TemplateCatalog.bundled.text("tasks.report") }
+    static var fields: Set<String> { TemplateCatalog.metadata["tasks.report"]!.placeholders }
     let markdown: String
-    private static let placeholder = try! NSRegularExpression(pattern: #"\{\{([^{}]+)\}\}"#)
 
-    init(root: URL) throws {
+    init(root: URL, templates: TemplateCatalog = .bundled) throws {
         let url = root.appendingPathComponent(Self.filename)
         try WorkspaceFiles.validatePath(url, within: root)
         if FileManager.default.fileExists(atPath: url.path) {
@@ -142,22 +136,15 @@ struct TaskReportTemplate {
             }
             markdown = try Missions.read(url)
         } else {
-            markdown = Self.fallback
+            markdown = templates.text("tasks.report")
         }
-        for match in Self.placeholder.matches(in: markdown, range: NSRange(markdown.startIndex..., in: markdown)) {
-            let field = (markdown as NSString).substring(with: match.range(at: 1))
-            guard Self.fields.contains(field) else {
-                throw AgentError.message("Unknown task report template placeholder: " + field)
-            }
+        let unknown = TemplateCatalog.fields(in: markdown).subtracting(Self.fields)
+        guard unknown.isEmpty else {
+            throw AgentError.message("Unknown task report template placeholder: " + unknown.sorted().joined(separator: ", "))
         }
     }
 
     func render(_ values: [String: String]) -> String {
-        let result = NSMutableString(string: markdown)
-        for match in Self.placeholder.matches(in: markdown, range: NSRange(markdown.startIndex..., in: markdown)).reversed() {
-            let field = (markdown as NSString).substring(with: match.range(at: 1))
-            result.replaceCharacters(in: match.range, with: values[field] ?? "")
-        }
-        return result as String
+        try! TemplateCatalog.renderText(markdown, values: values, context: "tasks.report")
     }
 }

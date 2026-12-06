@@ -113,6 +113,7 @@ source files. It uses the consuming package's Git checkout, not the dependency's
 | --- | --- | --- |
 | `agent.json` | Required | `EmbeddedProduct.metadata: EmbeddedProduct.Metadata` |
 | `prompt.md` | Optional | `EmbeddedMission.prompt: String` |
+| `Templates/**/*.md` | Optional | `EmbeddedTemplates.overrides: [String: String]` |
 
 Generated declarations are internal to the consuming target and depend only on
 the Swift standard library. Metadata contains `name`, `version`, `executableName`
@@ -189,7 +190,7 @@ mapping for arbitrary targets. Pass generated `product.gitIdentity` to
 
 ## Implementation and build guarantees
 
-`EmbedMissionGenerator` and `ProductMetadataGenerator` are executable tool targets.
+`TemplateGenerator` and `ProductMetadataGenerator` are executable tool targets.
 Each is a standalone Foundation-only Swift source with no engine/CLI dependency.
 The metadata parser, SemVer rules, renderer and writer have no knowledge of a
 package, an agent mission, SwiftAgent APIs, or `agent.json`. The plugin alone
@@ -197,7 +198,7 @@ selects that conventional filename. The executable accepts explicit paths:
 
 ```sh
 swift run --package-path /path/to/swift-agent ProductMetadataGenerator product.json /tmp/EmbeddedProduct.swift
-swift run --package-path /path/to/swift-agent EmbedMissionGenerator mission.md /tmp/EmbeddedMission.swift
+swift run --package-path /path/to/swift-agent TemplateGenerator --mission mission.md /tmp/EmbeddedMission.swift
 ```
 
 `ProductMetadataGenerator` also accepts `--automatic-build` after the output path.
@@ -273,3 +274,6 @@ Tasks mode is supported by product metadata and the generated entry point's
 existing `ExecutionMode` conversion. Reviewer selection, personal mission paths,
 and `tasksPath` belong in runtime configuration. The shared CLI exposes review
 and JSONL events to existing products without new entry-point arguments.
+
+See [embedded Markdown templates](Templates.md) for the catalog layout, product overrides,
+placeholder schemas, and filesystem precedence.

@@ -4,16 +4,16 @@ import Foundation
 public enum AgentProject {
     public static func generate(
         identifier: String, name: String? = nil, at destination: URL, dependencyVersion version: String,
-        repository: String? = nil
+        repository: String? = nil, templates: TemplateCatalog = .bundled
     ) throws -> URL {
         try generate(
             identifier: identifier, name: name, at: destination, dependencyVersion: version, repository: repository,
-            write: { try $0.write(to: $1, options: .withoutOverwriting) })
+            templates: templates, write: { try $0.write(to: $1, options: .withoutOverwriting) })
     }
 
     static func generate(
         identifier: String, name: String?, at destination: URL, dependencyVersion version: String, repository: String?,
-        write: (Data, URL) throws -> Void
+        templates: TemplateCatalog = .bundled, write: (Data, URL) throws -> Void
     ) throws -> URL {
         guard identifier.range(of: "^[a-z][a-z0-9-]*$", options: .regularExpression) != nil, identifier != "swag" else {
             throw AgentError.message("Use an agent identifier such as my-agent (not swag)")
@@ -70,12 +70,13 @@ public enum AgentProject {
             #endif
 
             let product = EmbeddedProduct.metadata
-            let agent = AgentDefinition(
-                name: product.name, executableName: product.executableName, mission: EmbeddedMission.prompt,
-                gitIdentity: product.gitIdentity, delivery: product.delivery.flatMap(Delivery.init(rawValue:)) ?? .local,
-                gitBranch: product.gitBranch, gitAction: product.gitAction.flatMap(GitAction.init(rawValue:)) ?? .commit,
-                mode: product.mode.flatMap(ExecutionMode.init(rawValue:)) ?? .standard)
             do {
+                let agent = AgentDefinition(
+                    name: product.name, executableName: product.executableName, mission: EmbeddedMission.prompt,
+                    gitIdentity: product.gitIdentity, delivery: product.delivery.flatMap(Delivery.init(rawValue:)) ?? .local,
+                    gitBranch: product.gitBranch, gitAction: product.gitAction.flatMap(GitAction.init(rawValue:)) ?? .commit,
+                    mode: product.mode.flatMap(ExecutionMode.init(rawValue:)) ?? .standard,
+                    templates: try TemplateCatalog(overrides: EmbeddedTemplates.overrides))
                 let update = try product.update.map { try SourceUpdateConfiguration(repository: $0.repository, reference: $0.reference) }
                 exit(AgentCLI.run(agent: agent, version: product.displayVersion, sourceUpdate: update))
             } catch {
@@ -83,62 +84,13 @@ public enum AgentProject {
                 exit(1)
             }
             """
-        let mission = """
-            # Objective
-            Improve one unclear or missing usage example in this repository.
-
-            ## Priorities
-            - Focus on the first steps a new user needs.
-            - Keep examples concise and consistent with the implementation.
-
-            ## Constraints
-            - Preserve public behavior and the project's writing style.
-            - Avoid documenting speculative features.
-            """
+        let mission = templates.renderKnown("projects.mission")
         let updates =
             repository == nil
             ? "Source updates are disabled. Add an `update` object with a `repository` URL to `\(source)/agent.json` and rebuild to enable them."
             : "Run `\(identifier) update` after installation to rebuild from the configured repository's `main` branch."
-        let readme = """
-            # \(identifier)
-
-            A specialized repository agent built with SwiftAgent. Edit `\(source)/prompt.md`
-            to define its objective, priorities, and constraints. Product identity and version
-            live in `\(source)/agent.json`.
-
-            Requires Swift 6.4+, Git, and macOS 13+ or Linux. Building resolves the SwiftAgent dependency.
-
-            ```sh
-            swift run \(identifier) --help
-            swift build -c release
-            mkdir -p "$HOME/.local/bin"
-            cp "$(swift build -c release --show-bin-path)/\(identifier)" "$HOME/.local/bin/"
-            export PATH="$HOME/.local/bin:$PATH"
-            cd /path/to/your/project
-            \(identifier) run
-            ```
-
-            Install and authenticate a supported coding agent CLI (or configure Ollama) before running.
-            Swift packages use `swift test` automatically. For other projects, set `verification`
-            commands in `\(identifier).json` in the target repository. Run `\(identifier) init` there
-            to create runtime defaults, and `\(identifier) doctor` to check setup.
-            Runtime settings override product defaults; they are separate from build-time `agent.json`.
-            Changes stay local by default. Ordinary directories need no Git; standard local runs
-            execute directly and unsuccessful iterations can leave edits. Use Git for stronger isolation
-            and recovery. Use `--mode io` for source material in `input/` and deliverables in `output/`;
-            existing output is refined and input is preserved. Mode and delivery are independent:
-            `--mode tasks` processes finite Markdown assignments in `tasks/`, resuming `tasks/wip/`
-            before claiming another task. `--reviewer NAME` adds independent evaluation;
-            `--format jsonl` emits lifecycle events for scripts.
-            `--delivery git --action commit|push|pr` works with every mode.
-            The installed executable embeds its mission and metadata and needs no source checkout.
-            Rebuild after editing the mission or metadata.
-
-            \(updates)
-
-            See [SwiftAgent documentation](https://github.com/tadija/swift-agent#readme)
-            for harnesses, verification, delivery options, and source updates.
-            """
+        let readme = templates.renderKnown(
+            "projects.readme", values: ["identifier": identifier, "source": source, "updates": updates])
         for (path, text) in [
             "Package.swift": manifest, "\(source)/main.swift": main, "\(source)/prompt.md": mission, "README.md": readme,
             ".gitignore": ".build/\n.swiftpm/",

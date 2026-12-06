@@ -187,3 +187,8 @@ swift format lint --strict --recursive Package.swift Sources Tests Plugins
 Branch pushes and pull requests run unit tests on macOS and Linux. Release
 validation enables external integration tests and runs all build-tool, product,
 and CLI smoke checks against release builds before binary packaging and publication.
+
+Template coverage checks canonical embedded bytes, invalid identifiers and placeholders,
+literal substitution, product execution/review, report precedence, and scaffolding.
+The build-tool smoke test checks compiled product overrides, incremental edits,
+invalid override diagnostics, and binaries running without source files.

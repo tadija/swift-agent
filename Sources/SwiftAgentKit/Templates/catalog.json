@@ -1,0 +1,120 @@
+{
+  "missions.tasks": {
+    "placeholders": [],
+    "summary": "Fulfill queued Markdown assignments (tasks)",
+    "completionCriteria": null
+  },
+  "missions.planning": {
+    "placeholders": [],
+    "summary": "Turn an idea into actionable Markdown tasks (standard)",
+    "completionCriteria": "The supplied idea is covered by actionable, ordered Markdown assignments in the workspace tasks directory, with explicit scope, dependencies, acceptance criteria, and verification."
+  },
+  "missions.documentation": {
+    "placeholders": [],
+    "summary": "Continuously improve project documentation (standard)",
+    "completionCriteria": null
+  },
+  "missions.code-review": {
+    "placeholders": [],
+    "summary": "Continuously review and fix concrete defects (standard)",
+    "completionCriteria": null
+  },
+  "missions.release-notes": {
+    "placeholders": [],
+    "summary": "Produce release notes from supplied material (io)",
+    "completionCriteria": "All input material is accounted for in output/release-notes.md, with user-visible changes, compatibility notes, source references, and explicit unresolved ambiguities."
+  },
+  "missions.translation": {
+    "placeholders": [],
+    "summary": "Translate supplied documents using input instructions (io)",
+    "completionCriteria": "Every supplied document has a complete, reviewed translation in the explicitly requested target language, preserving structure and technical identifiers."
+  },
+  "missions.data-extraction": {
+    "placeholders": [],
+    "summary": "Extract structured records from supplied material (io)",
+    "completionCriteria": "All input sources have been processed, output/records.json is valid JSON conforming to the supplied or documented schema, and output/report.md documents sources, missing values, and ambiguities."
+  },
+  "tasks.report": {
+    "placeholders": [
+      "attempts",
+      "commits",
+      "detail",
+      "git_message",
+      "git_message_kind",
+      "outcome",
+      "summary",
+      "task_id",
+      "verification"
+    ]
+  },
+  "tasks.summary": {
+    "placeholders": [
+      "active",
+      "done",
+      "pending",
+      "sections"
+    ]
+  },
+  "projects.mission": {
+    "placeholders": []
+  },
+  "projects.readme": {
+    "placeholders": [
+      "identifier",
+      "source",
+      "updates"
+    ]
+  },
+  "planner.execution": {
+    "placeholders": []
+  },
+  "planner.completion": {
+    "placeholders": [
+      "criteria"
+    ]
+  },
+  "planner.standard": {
+    "placeholders": []
+  },
+  "planner.io": {
+    "placeholders": []
+  },
+  "planner.tasks": {
+    "placeholders": [
+      "tasks_path"
+    ]
+  },
+  "planner.prompt": {
+    "placeholders": [
+      "completion",
+      "contract",
+      "delivery",
+      "history",
+      "instructions",
+      "mission",
+      "mode_contract",
+      "paths"
+    ]
+  },
+  "reviewer.prompt": {
+    "placeholders": [
+      "changes",
+      "checks",
+      "delivery",
+      "executor_report",
+      "harness",
+      "input_path",
+      "instructions",
+      "mission",
+      "mode",
+      "output_path",
+      "task_path"
+    ]
+  },
+  "tasks.assignment": {
+    "placeholders": [
+      "assignment",
+      "mission"
+    ]
+  }
+}

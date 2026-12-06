@@ -16,21 +16,19 @@ enum WorkspaceFiles {
         // Ignore leading "./"; nested .git directories are ordinary project files.
         let components = path.split(separator: "/").filter { $0 != "." }
         let rootEntry = components.first?.lowercased()
-        if rootEntry == ".git" {
-            throw AgentError.message("Git metadata path: " + path)
-        }
+        if rootEntry == ".git" { throw AgentError.message("Git metadata path: " + path) }
     }
 
     /// Resolve conventional workspace directories without depending on filesystem case rules.
     static func conventionalDirectory(_ name: String, in root: URL) throws -> URL {
-        let matches = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
-            .filter { url in
-                let filename = url.lastPathComponent.lowercased()
-                return filename == name || filename == "." + name
-            }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let matches = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).filter { url in
+            let filename = url.lastPathComponent.lowercased()
+            return filename == name || filename == "." + name
+        }.sorted { $0.lastPathComponent < $1.lastPathComponent }
         guard matches.count <= 1 else {
-            throw AgentError.message("Ambiguous workspace \(name) directory: "
-                + matches.map(\.lastPathComponent).joined(separator: ", ") + ". Keep one variant or select an explicit path.")
+            throw AgentError.message(
+                "Ambiguous workspace \(name) directory: " + matches.map(\.lastPathComponent).joined(separator: ", ")
+                    + ". Keep one variant or select an explicit path.")
         }
         let directory = root.appendingPathComponent(matches.first?.lastPathComponent ?? name)
         try validatePath(directory, within: root)
@@ -209,7 +207,9 @@ extension Runner {
         _ harness: any HarnessAdapter, mission: String, config: Configuration, recent: [Record], workspace: URL, staging: URL,
         sourceRoot: URL? = nil, timeout: TimeInterval
     ) throws -> CommandResult {
-        let prompt = Planner.prompt(mission: mission, instructions: config.instructions, recent: recent, configuration: config)
+        let prompt = Planner.prompt(
+            mission: mission, instructions: config.instructions, recent: recent, configuration: config,
+            templates: agent.templates)
         guard config.mode == .io else { return try harness.run(prompt: prompt, cwd: workspace, timeout: timeout) }
         let fm = FileManager.default
         let stage = staging.resolvingSymlinksInPath().appendingPathComponent("io-" + UUID().uuidString)
@@ -291,7 +291,9 @@ extension Runner {
                     harness, mission: mission, config: config, recent: recent, workspace: workspace, staging: store.directory,
                     timeout: remaining())
             } catch {
-                record.outcome = ExecutionContext.isCancellationRequested ? "cancelled" : (config.mode == .io ? "rejected" : "harness_failed")
+                record.outcome =
+                    ExecutionContext.isCancellationRequested
+                    ? "cancelled" : (config.mode == .io ? "rejected" : "harness_failed")
                 throw error
             }
             emit(.harnessFinished, record: record)
@@ -307,10 +309,7 @@ extension Runner {
             guard record.paths.filter({ !$0.hasSuffix("/") }).count <= config.maxChangedFiles else {
                 throw AgentError.message("Change exceeds maxChangedFiles")
             }
-            for path in record.paths {
-                try WorkspaceFiles.validateChange(
-                    path: path, protectedPaths: config.protectedPaths)
-            }
+            for path in record.paths { try WorkspaceFiles.validateChange(path: path, protectedPaths: config.protectedPaths) }
             try phase("Verification")
             try checks(verification, baseline: false)
             emit(.verificationFinished, record: record)
@@ -322,7 +321,8 @@ extension Runner {
             if let reviewer, !record.paths.isEmpty || Planner.claimsCompletion(response.output, configuration: config) {
                 try phase("Independent review")
                 try review(
-                    reviewer, record: &record, mission: mission + "\n" + Planner.completionContext(config),
+                    reviewer, record: &record,
+                    mission: mission + "\n" + Planner.completionContext(config, templates: agent.templates),
                     workspace: workspace, staging: store.directory, configuration: config, sourceRoot: workspace,
                     changes: "Changed paths: " + record.paths.joined(separator: ", "), deadline: deadline)
                 guard try inventory() == after else { throw AgentError.message("Candidate changed during review") }

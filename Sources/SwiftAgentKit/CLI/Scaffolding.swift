@@ -10,7 +10,9 @@ struct Scaffolding {
         With no arguments, init creates runtime configuration.
         """
 
-    static func generate(arguments: [String], version: String, directory: URL) throws -> URL {
+    static func generate(
+        arguments: [String], version: String, directory: URL, templates: TemplateCatalog = .bundled
+    ) throws -> URL {
         guard let identifier = arguments.first else { throw AgentError.message("Missing agent identifier") }
         var options: [String: String] = [:]
         var index = 1
@@ -31,6 +33,6 @@ struct Scaffolding {
             .standardizedFileURL
         return try AgentProject.generate(
             identifier: identifier, name: options["--name"], at: destination, dependencyVersion: version,
-            repository: options["--repository"])
+            repository: options["--repository"], templates: templates)
     }
 }

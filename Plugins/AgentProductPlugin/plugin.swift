@@ -37,9 +37,26 @@ import PackagePlugin
             commands.append(
                 .buildCommand(
                     displayName: "AgentProductPlugin: mission for \(target.name)",
-                    executable: try context.tool(named: "EmbedMissionGenerator").url,
-                    arguments: [mission.path, missionOutput.path], inputFiles: [mission], outputFiles: [missionOutput]))
+                    executable: try context.tool(named: "TemplateGenerator").url,
+                    arguments: ["--mission", mission.path, missionOutput.path], inputFiles: [mission],
+                    outputFiles: [missionOutput]))
         }
+        let templates = target.directoryURL.appendingPathComponent("Templates")
+        // When consumed remotely the schema lives beside the plugin, not in the consumer package.
+        let packageRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let bundled = packageRoot.appendingPathComponent("Sources/SwiftAgentKit/Templates")
+        let templateOutput = context.pluginWorkDirectoryURL.appendingPathComponent("EmbeddedTemplates.swift")
+        let files =
+            FileManager.default.fileExists(atPath: templates.path)
+            ? try FileManager.default.subpathsOfDirectory(atPath: templates.path).map { templates.appendingPathComponent($0) }
+            : []
+        commands.append(
+            .buildCommand(
+                displayName: "AgentProductPlugin: templates for \(target.name)",
+                executable: try context.tool(named: "TemplateGenerator").url,
+                arguments: [templates.path, bundled.path, templateOutput.path, "product"],
+                inputFiles: files + [bundled.appendingPathComponent("catalog.json")], outputFiles: [templateOutput]))
         return commands
     }
 }

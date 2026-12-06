@@ -50,3 +50,5 @@ same shared rules. `PRODUCT config --prompt` previews the effective assignment;
 `PRODUCT run --help` lists the full command reference. Developer scaffolding
 (`swag init NAME`) belongs to the generic CLI; product `init` creates runtime
 configuration.
+
+- [Templates](Templates.md): compiled Markdown catalogs, product overrides, and placeholders.
