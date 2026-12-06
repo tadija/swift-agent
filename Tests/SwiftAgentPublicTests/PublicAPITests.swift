@@ -23,7 +23,7 @@ final class PublicAPITests: XCTestCase {
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let agent = AgentDefinition(
-            name: "Artifact Agent", executableName: "artifact-agent", mission: "Produce a report", defaultMode: .io)
+            name: "Artifact Agent", executableName: "artifact-agent", mission: "Produce a report", mode: .io)
         let directory = try Workspace(at: workspace)
         XCTAssertFalse(directory.isGit)
         let config = try Configuration.load(workspace: directory, agent: agent)
@@ -57,8 +57,8 @@ final class PublicAPITests: XCTestCase {
         _ = try git(["commit", "-m", "Initial"])
         let mission = "Improve one documentation example."
         let agent = AgentDefinition(
-            name: "Documentation Agent", executableName: "doc-agent", mission: mission, defaultDelivery: .git,
-            defaultBranch: "doc-agent/project")
+            name: "Documentation Agent", executableName: "doc-agent", mission: mission, delivery: .git,
+            gitBranch: "doc-agent/project")
         var config = Configuration(agent: agent)
         config.verification = ["test -s README.md"]
         let runner = Runner(agent: agent)

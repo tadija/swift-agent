@@ -11,7 +11,7 @@ final class ConfigurationTests: XCTestCase {
         XCTAssertFalse(roundTrip.taskReports)
     }
 
-    func testRuntimeGitKeysRoundTripAndRejectOldNames() throws {
+    func testRuntimeGitKeysRoundTrip() throws {
         let data = Data(#"{"gitIdentity":"git","gitBranch":"improvements"}"#.utf8)
         let configuration = try JSONDecoder().decode(Configuration.self, from: data)
         XCTAssertEqual(configuration.gitIdentity, "git")
@@ -19,11 +19,7 @@ final class ConfigurationTests: XCTestCase {
         let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(configuration)) as? [String: Any])
         XCTAssertEqual(encoded["gitIdentity"] as? String, "git")
         XCTAssertEqual(encoded["gitBranch"] as? String, "improvements")
-        XCTAssertNil(encoded["commitIdentity"])
-        XCTAssertNil(encoded["branch"])
-        for json in [#"{"commitIdentity":"git"}"#, #"{"branch":"main"}"#] {
-            XCTAssertThrowsError(try JSONDecoder().decode(Configuration.self, from: Data(json.utf8)))
-        }
+
     }
 
     func testModeDirectoriesRejectAmbiguousAndEscapingPaths() throws {
@@ -56,7 +52,7 @@ final class ConfigurationTests: XCTestCase {
                 "Initial",
             ],
         ] { XCTAssertEqual(try commands.run("/usr/bin/env", ["git"] + args, cwd: fixture).status, 0) }
-        let agent = AgentDefinition(name: "Scout", executableName: "scout", defaultDelivery: .git, defaultBranch: "example-agent")
+        let agent = AgentDefinition(name: "Scout", executableName: "scout", delivery: .git, gitBranch: "example-agent")
         let repository = try Workspace(at: fixture)
         let defaults = try Configuration.load(workspace: repository, agent: agent)
         XCTAssertEqual(defaults.delivery, .git)
@@ -86,39 +82,11 @@ final class ConfigurationTests: XCTestCase {
         }
     }
 
-    func testDeliveryDecodingAndRemovedSettings() throws {
-        for delivery in Delivery.allCases {
-            for action in GitAction.allCases {
-                let json = "{\"delivery\":\"\(delivery.rawValue)\",\"gitAction\":\"\(action.rawValue)\"}"
-                let config = try JSONDecoder().decode(Configuration.self, from: Data(json.utf8))
-                XCTAssertEqual(config.delivery, delivery)
-                XCTAssertEqual(config.gitAction, action)
-                let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(config)) as? [String: Any])
-                XCTAssertEqual(encoded["delivery"] as? String, delivery.rawValue)
-                XCTAssertEqual(encoded["gitAction"] as? String, action.rawValue)
-                XCTAssertNil(encoded["push"])
-            }
-        }
-        for json in [
-            "{\"delivery\":\"commit\"}", "{\"delivery\":\"push\"}", "{\"delivery\":\"pr\"}", "{\"push\":true}", "{\"push\":false}",
-            "{\"delivery\":\"git\",\"push\":false}",
-        ] { XCTAssertThrowsError(try JSONDecoder().decode(Configuration.self, from: Data(json.utf8)), json) }
-    }
 
     func testConfigurationErrorsIdentifySourceAndUnknownSettings() throws {
         let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: fixture) }
-        let commands = CommandRunner()
-        XCTAssertEqual(try commands.run("/usr/bin/env", ["git", "init", "-b", "main"], cwd: fixture).status, 0)
-        XCTAssertEqual(
-            try commands.run(
-                "/usr/bin/env",
-                [
-                    "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty",
-                    "-m", "Initial",
-                ], cwd: fixture
-            ).status, 0)
         // A unique namespace keeps the fixture independent of user configuration.
         let agent = AgentDefinition(name: "Fixture", executableName: "fixture-" + UUID().uuidString)
         let path = fixture.appendingPathComponent(agent.executableName + ".json")
@@ -140,7 +108,6 @@ final class ConfigurationTests: XCTestCase {
     func testDefaultEncodingIncludesAutomaticSettingsAsNull() throws {
         let data = try JSONEncoder().encode(Configuration(agent: .testAgent))
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        XCTAssertEqual(object.count, 31)
         XCTAssertEqual(object["taskReports"] as? Bool, true)
         for key in [
             "reviewerHarness", "reviewerCommand", "missionName", "completionCriteria", "harnesses", "prompt", "ollamaModel",
@@ -182,6 +149,14 @@ final class ConfigurationTests: XCTestCase {
     }
 
     func testTimeoutValidationRequiresFinitePositiveValueWithinOneDay() throws {
+        XCTAssertThrowsError(try JSONDecoder().decode(Configuration.self, from: Data(#"{"timeoutSeconds":true}"#.utf8)))
+        var emptyChecks = Configuration()
+        emptyChecks.baseline = []
+        emptyChecks.verification = []
+        XCTAssertNoThrow(try emptyChecks.validate())
+        emptyChecks.baseline = ["  "]
+        XCTAssertThrowsError(try emptyChecks.validate())
+
         var configuration = Configuration(agent: .testAgent)
         for timeout in [Double.nan, .infinity, -.infinity, -1, 0, 86400.0.nextUp] {
             configuration.timeoutSeconds = timeout

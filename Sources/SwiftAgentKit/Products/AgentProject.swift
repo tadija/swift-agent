@@ -72,9 +72,9 @@ public enum AgentProject {
             let product = EmbeddedProduct.metadata
             let agent = AgentDefinition(
                 name: product.name, executableName: product.executableName, mission: EmbeddedMission.prompt,
-                commitIdentity: product.gitIdentity, defaultDelivery: product.delivery.flatMap(Delivery.init(rawValue:)) ?? .local,
-                defaultBranch: product.gitBranch, defaultGitAction: product.gitAction.flatMap(GitAction.init(rawValue:)) ?? .commit,
-                defaultMode: product.mode.flatMap(ExecutionMode.init(rawValue:)) ?? .standard)
+                gitIdentity: product.gitIdentity, delivery: product.delivery.flatMap(Delivery.init(rawValue:)) ?? .local,
+                gitBranch: product.gitBranch, gitAction: product.gitAction.flatMap(GitAction.init(rawValue:)) ?? .commit,
+                mode: product.mode.flatMap(ExecutionMode.init(rawValue:)) ?? .standard)
             do {
                 let update = try product.update.map { try SourceUpdateConfiguration(repository: $0.repository, reference: $0.reference) }
                 exit(AgentCLI.run(agent: agent, version: product.displayVersion, sourceUpdate: update))

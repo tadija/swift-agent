@@ -61,6 +61,27 @@ public struct Workspace {
             environment: ["GIT_NO_REPLACE_OBJECTS": "1"]
         ).status) == 0
     }
+    /// Git can unregister a worktree even when removing its files fails (for
+    /// example, when a compiler cache is written during deletion).
+    func removeDisposableWorktree(at directory: URL) throws {
+        do {
+            try git(["worktree", "remove", "--force", directory.path])
+        } catch {
+            let originalError = error
+            let target = directory.standardizedFileURL.resolvingSymlinksInPath().path
+            let registered = try worktreeFields().contains { field in
+                guard field.hasPrefix("worktree ") else { return false }
+                return URL(fileURLWithPath: String(field.dropFirst(9)))
+                    .standardizedFileURL.resolvingSymlinksInPath().path == target
+            }
+            guard !registered else { throw originalError }
+            // Only the caller's disposable checkout may be removed here.
+            if FileManager.default.fileExists(atPath: directory.path) {
+                try FileManager.default.removeItem(at: directory)
+            }
+        }
+    }
+
     func worktreeFields() throws -> [Substring] {
         isGit
             ? try git(["worktree", "list", "--porcelain", "-z"]).split(separator: "\0") : [Substring("worktree " + root.path)]

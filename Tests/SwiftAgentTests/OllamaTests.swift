@@ -46,21 +46,50 @@ final class OllamaTests: RepositoryTestCase {
         XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent("value.txt"), encoding: .utf8), "before\n")
     }
 
-    func testToolsRejectTraversalSymlinksSecretsAndProtectedWrites() throws {
+    func testToolsRejectTraversalSymlinksAndProtectedWrites() throws {
         let tools = OllamaTools(
             root: checkout, protectedPaths: ["value.txt", "swag.json"],
             deadline: ProcessInfo.processInfo.systemUptime + 10)
         let outside = temporary.appendingPathComponent("outside.txt")
         try Data("outside".utf8).write(to: outside)
         try FileManager.default.createSymbolicLink(at: checkout.appendingPathComponent("link"), withDestinationURL: temporary)
-        for path in ["../outside.txt", outside.path, "link/outside.txt", ".git/config", ".env", "secrets/key"] {
+        for path in ["../outside.txt", outside.path, "link/outside.txt", ".git/config"] {
             XCTAssertThrowsError(try tools.execute("read_file", arguments: ["path": path]), path)
             XCTAssertThrowsError(try tools.execute("write_file", arguments: ["path": path, "content": "bad"]), path)
         }
-        for path in ["value.txt", "swag.json", "Package.swift", ".github/workflows/ci.yml", "AGENTS.md"] {
+        for path in ["value.txt", "swag.json"] {
             XCTAssertThrowsError(try tools.execute("write_file", arguments: ["path": path, "content": "bad"]), path)
         }
         XCTAssertEqual(try String(contentsOf: outside, encoding: .utf8), "outside")
+    }
+
+
+    func testGitProtectionIsScopedToWorkspaceRoot() throws {
+        let tools = OllamaTools(root: checkout, protectedPaths: [], deadline: ProcessInfo.processInfo.systemUptime + 10)
+        let nested = "fixtures/.git/config"
+        XCTAssertNoThrow(try WorkspaceFiles.validateChange(path: nested, protectedPaths: []))
+        _ = try tools.execute("write_file", arguments: ["path": nested, "content": "fixture metadata"])
+        XCTAssertEqual(try tools.execute("read_file", arguments: ["path": nested]), "1: fixture metadata")
+        for path in [".git", ".git/config", "./.git/config"] {
+            XCTAssertThrowsError(try tools.execute("read_file", arguments: ["path": path]), path)
+            XCTAssertThrowsError(try tools.execute("write_file", arguments: ["path": path, "content": "bad"]), path)
+        }
+        XCTAssertThrowsError(try WorkspaceFiles.validateChange(path: nested, protectedPaths: ["fixtures/*"]))
+    }
+
+    func testCIWorkflowsAreEditableUnlessExplicitlyProtected() throws {
+        let path = ".github/workflows/ci.yml"
+        let tools = OllamaTools(root: checkout, protectedPaths: [], deadline: ProcessInfo.processInfo.systemUptime + 10)
+        for editable in ["Package.swift", ".env.example"] {
+            _ = try tools.execute("write_file", arguments: ["path": editable, "content": "fixture"])
+        }
+        _ = try tools.execute("write_file", arguments: ["path": path, "content": "name: CI\n"])
+        XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent(path), encoding: .utf8), "name: CI\n")
+        XCTAssertNoThrow(try WorkspaceFiles.validateChange(path: path, protectedPaths: []))
+        XCTAssertThrowsError(try WorkspaceFiles.validateChange(path: path, protectedPaths: [".github/*"]))
+        let protected = OllamaTools(
+            root: checkout, protectedPaths: [".github/*"], deadline: ProcessInfo.processInfo.systemUptime + 10)
+        XCTAssertThrowsError(try protected.execute("write_file", arguments: ["path": path, "content": "changed"]))
     }
 
     func testToolsSearchCreateReplaceAndPreserveExecutablePermissions() throws {

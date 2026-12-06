@@ -1,7 +1,26 @@
 import Foundation
+#if os(Linux)
+    import Glibc
+#else
+    import Darwin
+#endif
 
 /// Lightweight filesystem support; ordinary workspaces deliberately have no rollback layer.
 enum WorkspaceFiles {
+    /// Validate a workspace-relative edit before native writes or final delivery.
+    static func validateChange(path: String, protectedPaths: [String]) throws {
+        for pattern in protectedPaths where fnmatch(pattern, path, 0) == 0 {
+            throw AgentError.message("Configured protected path: " + path)
+        }
+
+        // Ignore leading "./"; nested .git directories are ordinary project files.
+        let components = path.split(separator: "/").filter { $0 != "." }
+        let rootEntry = components.first?.lowercased()
+        if rootEntry == ".git" {
+            throw AgentError.message("Git metadata path: " + path)
+        }
+    }
+
     /// Resolve conventional workspace directories without depending on filesystem case rules.
     static func conventionalDirectory(_ name: String, in root: URL) throws -> URL {
         let matches = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
@@ -289,8 +308,8 @@ extension Runner {
                 throw AgentError.message("Change exceeds maxChangedFiles")
             }
             for path in record.paths {
-                try ChangePolicy.validate(
-                    path: path, protectedPaths: config.protectedPaths, allowArtifacts: config.mode == .io)
+                try WorkspaceFiles.validateChange(
+                    path: path, protectedPaths: config.protectedPaths)
             }
             try phase("Verification")
             try checks(verification, baseline: false)

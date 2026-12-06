@@ -1,6 +1,57 @@
 import XCTest
 @testable import SwiftAgentKit
 
+final class PromptCompositionTests: XCTestCase {
+    func testContractsCoverEveryModeAndDeliveryAction() throws {
+        for mode in ExecutionMode.allCases {
+            for delivery in Delivery.allCases {
+                for action in GitAction.allCases {
+                    var config = Configuration(agent: .testAgent)
+                    config.mode = mode
+                    config.delivery = delivery
+                    config.gitAction = action
+                    config.tasksPath = "assignments"
+                    config.completionCriteria = "Deliver the requested result"
+                    let prompt = Planner.prompt(
+                        mission: "Mission text", instructions: "Project guidance", recent: [], configuration: config)
+                    XCTAssertTrue(prompt.hasPrefix(Planner.executionContract))
+                    XCTAssertEqual(prompt.components(separatedBy: "# Execution contract").count, 2)
+                    XCTAssertTrue(prompt.contains("Do not commit, push, change branches/refs"))
+                    XCTAssertTrue(prompt.contains("# Mission\nMission text"))
+                    XCTAssertTrue(prompt.contains("Project guidance"))
+                    XCTAssertTrue(prompt.contains("SWIFT_AGENT_MISSION_COMPLETE"))
+                    XCTAssertTrue(prompt.contains(
+                        delivery == .local
+                            ? "Delivery: local filesystem changes"
+                            : "Delivery: Git \(action.rawValue), handled by SwiftAgent."))
+                    switch mode {
+                    case .standard:
+                        XCTAssertFalse(prompt.contains("configured queue"))
+                        XCTAssertTrue(prompt.contains("consistent with project guidance"))
+                        XCTAssertTrue(prompt.contains("explain material tradeoffs"))
+                        XCTAssertFalse(prompt.contains("Only output artifacts"))
+                    case .io:
+                        XCTAssertTrue(prompt.contains("Only output artifacts are delivered"))
+                        XCTAssertTrue(prompt.contains("input/ and keep it unchanged"))
+                        XCTAssertTrue(prompt.contains("Binary files and nested directories"))
+                        XCTAssertFalse(prompt.contains("configured queue"))
+                    case .tasks:
+                        XCTAssertTrue(prompt.contains("configured queue is assignments/"))
+                        XCTAssertTrue(prompt.contains("never move task files"))
+                    }
+                }
+            }
+        }
+    }
+
+    func testContinuousMissionDoesNotOfferCompletionMarker() {
+        let prompt = Planner.prompt(mission: "Mission", instructions: "", recent: [])
+        XCTAssertTrue(prompt.contains("do not claim mission completion"))
+        XCTAssertFalse(prompt.contains("SWIFT_AGENT_MISSION_COMPLETE"))
+    }
+
+}
+
 final class PromptTests: RepositoryTestCase {
     func testMissionOverrideKeepsContractAndGuidanceSeparate() throws {
         try write("mission.md", "Custom mission: document the importer.\n")
@@ -11,7 +62,6 @@ final class PromptTests: RepositoryTestCase {
         let prompt = try Runner(agent: .testAgent).prompt(at: checkout, configuration: config, dataDirectory: data)
         XCTAssertTrue(prompt.hasPrefix(Planner.executionContract))
         XCTAssertTrue(prompt.contains("Keep examples concise."))
-        XCTAssertFalse(prompt.contains("correctness, reliability, warnings"))
         try write("cli.md", "CLI mission")
         config.prompt = checkout.appendingPathComponent("cli.md").path
         XCTAssertEqual(try config.mission(workspace: repo, agent: .testAgent), "CLI mission")

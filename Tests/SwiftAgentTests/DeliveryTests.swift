@@ -29,8 +29,8 @@ final class DeliveryTests: RepositoryTestCase {
         XCTAssertEqual(Configuration().delivery, .local)
         XCTAssertNil(Configuration().gitBranch)
         let agent = AgentDefinition(
-            name: "Example Agent", executableName: "example-agent", mission: "Improve the fixture", defaultDelivery: .git,
-            defaultBranch: "example-agent")
+            name: "Example Agent", executableName: "example-agent", mission: "Improve the fixture", delivery: .git,
+            gitBranch: "example-agent")
         XCTAssertEqual(Configuration(agent: agent).delivery, .git)
         XCTAssertEqual(Configuration(agent: agent).gitAction, .commit)
         var configuration = Configuration(agent: agent)
@@ -274,8 +274,8 @@ final class DeliveryTests: RepositoryTestCase {
         _ = try remote()
         try git(["branch", "example-agent"])
         let agent = AgentDefinition(
-            name: "Scout", executableName: "example-agent", mission: "Improve fixture", defaultDelivery: .git,
-            defaultBranch: "example-agent")
+            name: "Scout", executableName: "example-agent", mission: "Improve fixture", delivery: .git,
+            gitBranch: "example-agent")
         let runner = Runner(agent: agent)
         runner.pullRequests.command = { args, _, _ in
             CommandResult(

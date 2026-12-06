@@ -47,7 +47,7 @@ public struct Scheduler {
         let parts = at.split(separator: ":").map { Int($0)! }
         #if os(macOS)
             let plist: [String: Any] = [
-                "Label": "local." + agent.stateNamespace + "." + schedule.id, "ProgramArguments": ["/bin/sh", scriptURL.path],
+                "Label": "local." + agent.executableName + "." + schedule.id, "ProgramArguments": ["/bin/sh", scriptURL.path],
                 "StartCalendarInterval": ["Hour": parts[0], "Minute": parts[1]],
                 "StandardOutPath": stem.appendingPathExtension("log").path,
                 "StandardErrorPath": stem.appendingPathExtension("log").path,
@@ -60,17 +60,17 @@ public struct Scheduler {
                 of: "\"", with: "\\\""
             ).replacingOccurrences(of: "%", with: "%%")
             try Data("[Service]\nType=oneshot\nExecStart=/bin/sh \"\(escaped)\"\n".utf8).write(
-                to: directory.appendingPathComponent("\(agent.stateNamespace)-\(schedule.id).service"), options: .atomic)
+                to: directory.appendingPathComponent("\(agent.executableName)-\(schedule.id).service"), options: .atomic)
             try Data("[Timer]\nOnCalendar=*-*-* \(at):00\nPersistent=false\n[Install]\nWantedBy=timers.target\n".utf8).write(
-                to: directory.appendingPathComponent("\(agent.stateNamespace)-\(schedule.id).timer"), options: .atomic)
+                to: directory.appendingPathComponent("\(agent.executableName)-\(schedule.id).timer"), options: .atomic)
         #endif
         return schedule
     }
     public func remove(_ id: String) throws {
         guard try list().contains(where: { $0.id == id }) else { throw AgentError.message("Unknown schedule ID") }
         for name in [
-            id + ".json", id + ".sh", id + ".plist", "\(agent.stateNamespace)-" + id + ".service",
-            "\(agent.stateNamespace)-" + id + ".timer",
+            id + ".json", id + ".sh", id + ".plist", "\(agent.executableName)-" + id + ".service",
+            "\(agent.executableName)-" + id + ".timer",
         ] {
             let url = directory.appendingPathComponent(name)
             if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }

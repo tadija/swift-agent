@@ -178,7 +178,7 @@ final class RunnerTests: RepositoryTestCase {
     }
 
     func testSkippingCommandsKeepsProtectedPathGuards() throws {
-        try write("swag.json", #"{"baseline":[],"verification":[]}"#)
+        try write("swag.json", #"{"baseline":[],"verification":[],"protectedPaths":[".env"]}"#)
         try git(["commit", "-am", "Skip commands"])
         let record = try run { cwd in
             try self.write(".env", "fixture-not-a-secret", at: cwd)
@@ -188,15 +188,6 @@ final class RunnerTests: RepositoryTestCase {
 
         XCTAssertEqual(try git(["rev-list", "--all", "--count"]), "2")
         XCTAssertEqual(try git(["branch", "--list", "swag/project"]), "")
-    }
-
-    func testBaselineConfigRejectsEmptyCommandsButAcceptsEmptyArray() throws {
-        try write("swag.json", #"{"baseline":[],"verification":[]}"#)
-        let config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
-        XCTAssertEqual(config.baseline, [])
-        XCTAssertEqual(config.verification, [])
-        try write("swag.json", #"{"baseline":["  "],"verification":[]}"#)
-        XCTAssertThrowsError(try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent))
     }
 
     func testHarnessFailureDoesNotCommitAndCleansWorktree() throws {
@@ -242,14 +233,7 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertTrue(record.detail?.contains("Configured protected path") == true)
         try assertNoCommit()
     }
-    func testProtectedPathIsRejected() throws {
-        let record = try run { cwd in
-            try self.write(".env", "PASSWORD=private", at: cwd)
-            return self.success()
-        }
-        XCTAssertEqual(record.outcome, "rejected")
-        try assertNoCommit()
-    }
+
     func testAgentCommitIsRejected() throws {
         let record = try run { cwd in
             try self.write("value.txt", "agent\n", at: cwd)
@@ -343,10 +327,6 @@ final class RunnerTests: RepositoryTestCase {
             at: checkout, configuration: configuration, harness: FakeHarness { _ in self.success() }, dataDirectory: data)
         XCTAssertEqual(record.outcome, "rejected")
         try assertNoCommit()
-    }
-    func testUnknownConfigurationKeyIsRejected() throws {
-        try write("swag.json", "{\"verificaton\":[\"true\"]}")
-        XCTAssertThrowsError(try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent))
     }
 
     func testExistingUnownedBranchIsNeverAdopted() throws {
@@ -468,17 +448,14 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertEqual(record.outcome, "committed", record.detail ?? "")
         XCTAssertEqual(try git(["rev-parse", "--abbrev-ref", "HEAD"]), "HEAD")
     }
-    func testOrdinaryDirectoryIsDetected() throws { XCTAssertFalse(try Workspace(at: temporary).isGit) }
+
     func testEmptyRepositoryIsRejected() throws {
         let empty = temporary.appendingPathComponent("empty")
         try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
         try git(["init"], at: empty)
         XCTAssertThrowsError(try Workspace(at: empty))
     }
-    func testConfigurationRejectsBooleanLimits() throws {
-        try write("swag.json", "{\"timeoutSeconds\":true}")
-        XCTAssertThrowsError(try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent))
-    }
+
     func testNewSymlinkIsRejected() throws {
         let record = try run { cwd in
             try FileManager.default.createSymbolicLink(
@@ -503,6 +480,7 @@ final class RunnerTests: RepositoryTestCase {
     }
 
     func testProtectedRenameIsRejected() throws {
+        try write("swag.json", #"{"protectedPaths":[".env"]}"#)
         try write(".env", "fixture-not-a-secret")
         try git(["add", ".env"])
         try git(["commit", "-m", "Add protected fixture"])

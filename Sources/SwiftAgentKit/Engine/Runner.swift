@@ -42,7 +42,7 @@ public final class Runner {
 
     private func targetBranch(configuration: Configuration, repository: Workspace) throws -> String {
         if let branch = configuration.gitBranch { return branch }
-        if configuration.delivery != .local, let branch = agent.defaultBranch { return branch }
+        if configuration.delivery != .local, let branch = agent.gitBranch { return branch }
         return try repository.currentBranch()
     }
 
@@ -65,7 +65,7 @@ public final class Runner {
             configuration.base = base
             if configuration.gitBranch == nil {
                 // Use a sibling name to avoid collisions with an existing default branch.
-                let prefix = (agent.defaultBranch ?? agent.executableName).replacingOccurrences(of: "/", with: "-")
+                let prefix = (agent.gitBranch ?? agent.executableName).replacingOccurrences(of: "/", with: "-")
                 configuration.gitBranch = "\(prefix)-change-\(UUID().uuidString.lowercased().prefix(8))"
             }
             guard configuration.gitBranch != base else {
@@ -99,11 +99,11 @@ public final class Runner {
     public func stop(at directory: URL) throws {
         let repo = try Workspace(at: directory)
         do {
-            let lock = try RepositoryLock(at: repo.commonDirectory.appendingPathComponent(agent.stateNamespace + ".lock"))
+            let lock = try RepositoryLock(at: repo.commonDirectory.appendingPathComponent(agent.executableName + ".lock"))
             lock.release()
             throw AgentError.message("No active agent run for this workspace")
         } catch AgentError.workspaceBusy {}
-        try Data().write(to: repo.commonDirectory.appendingPathComponent(agent.stateNamespace + ".stop"), options: .atomic)
+        try Data().write(to: repo.commonDirectory.appendingPathComponent(agent.executableName + ".stop"), options: .atomic)
     }
 
     public func history(at directory: URL, dataDirectory: URL? = nil) throws -> [Record] {
@@ -131,10 +131,10 @@ public final class Runner {
         let force = request.force
         let skipChecks = request.skipChecks
         let dataDirectory = request.dataDirectory
-        let sessionLock = try RepositoryLock(at: repo.commonDirectory.appendingPathComponent(agent.stateNamespace + ".lock"))
+        let sessionLock = try RepositoryLock(at: repo.commonDirectory.appendingPathComponent(agent.executableName + ".lock"))
         defer { sessionLock.release() }
         let store = try StateStore(repository: repo, dataDirectory: dataDirectory, agent: agent)
-        let stop = repo.commonDirectory.appendingPathComponent(agent.stateNamespace + ".stop")
+        let stop = repo.commonDirectory.appendingPathComponent(agent.executableName + ".stop")
         try? FileManager.default.removeItem(at: stop)
         defer { try? FileManager.default.removeItem(at: stop) }
         return try ExecutionContext.$stopFile.withValue(stop) {
@@ -319,7 +319,7 @@ public final class Runner {
         // Application-default agent branches retain ownership protection. Explicit
         // branch selection authorizes advancing an existing user branch.
         let requireOwnership =
-            !branchWasExplicit && agent.defaultBranch != nil && destination == nil && config.delivery != .local
+            !branchWasExplicit && agent.gitBranch != nil && destination == nil && config.delivery != .local
         if let originalTarget, !force, requireOwnership {
             guard try store.ownedBranches()[branch] == originalTarget else {
                 throw AgentError.message(
@@ -619,7 +619,7 @@ public final class Runner {
                     // Plain remove also protects ignored and untracked partial output.
                     try repo.git(["worktree", "remove", directory.path])
                 } else {
-                    try repo.git(["worktree", "remove", "--force", directory.path])
+                    try repo.removeDisposableWorktree(at: directory)
                 }
             } catch {
                 record.terminal = true
@@ -638,7 +638,7 @@ public final class Runner {
         allowBinary: Bool = false
     ) throws {
         guard paths.count <= limit else { throw AgentError.message("Change exceeds maxChangedFiles") }
-        for path in paths { try ChangePolicy.validate(path: path, protectedPaths: protectedPaths, allowArtifacts: allowBinary) }
+        for path in paths { try WorkspaceFiles.validateChange(path: path, protectedPaths: protectedPaths) }
         let modes = try repository.git(["diff", "--cached", "--no-renames", "--raw", baseline, "--"], at: worktree)
         for entry in modes.split(separator: "\n") {
             let fields = entry.split(separator: " ")

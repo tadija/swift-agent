@@ -78,7 +78,7 @@ Pass generated `EmbeddedProduct.metadata.gitIdentity` to `AgentDefinition`;
 omission/null preserves the derived identity. Runtime configuration and `--identity`
 retain their precedence. See [build tooling](BuildTooling.md) for validation.
 
-Applications can set `AgentDefinition(defaultDelivery: .git, defaultBranch: "doc-agent", defaultGitAction: .commit)`
+Applications can set `AgentDefinition(delivery: .git, gitBranch: "doc-agent", gitAction: .commit)`
 to override the engine's local-on-current-branch defaults. CLI options, repository
 config, and user config take precedence. Build metadata may declare `delivery` and
 `gitBranch`; pass their generated values to those initializer arguments. See
@@ -127,8 +127,8 @@ uses this same resolver.
 
 Set `configuration.delivery = .local` or `.git`, `configuration.gitAction = .commit`,
 and `configuration.mode = .standard`, `.io`, or `.tasks` independently. IO path overrides
-are `inputPath` and `outputPath`. `AgentDefinition` accepts `defaultGitAction` and
-`defaultMode`.
+are `inputPath` and `outputPath`. `AgentDefinition` accepts `gitAction` and
+`mode`.
 Use `Runner.diagnose(at:)` to resolve a mission and probe its configured adapters.
 Use `Configuration.writeNew(at:agent:)` to create a configuration file.
 Records include the selected mode and delivery, plus the Git action when applicable.
@@ -193,7 +193,7 @@ History uses the current record schema, including required mode, delivery and se
 `ExecutionEvent` is Codable; CLI encoding uses ISO-8601 dates. See
 [workflows](Workflows.md) for the event schema and lifecycle guarantees.
 
-Products can select `.tasks` through `AgentDefinition.defaultMode` or generated
+Products can select `.tasks` through `AgentDefinition.mode` or generated
 `agent.json` mode metadata. Queue path and reviewer are runtime settings, as
 with executor harness selection. Exhaustive mode switches must add `.tasks`; consumers
 interpreting outcomes should handle review and task-transition failures.

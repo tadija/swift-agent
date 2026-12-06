@@ -95,7 +95,7 @@ struct StateStore {
         let base =
             ProcessInfo.processInfo.environment["XDG_DATA_HOME"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil }
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share")
-        return base.appendingPathComponent(agent.stateNamespace)
+        return base.appendingPathComponent(agent.executableName)
     }
 
     private static func canonicalPath(for directory: URL) -> String {

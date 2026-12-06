@@ -128,12 +128,9 @@ struct OllamaTools {
         let base = root.standardizedFileURL.resolvingSymlinksInPath()
         var url = base
         for part in parts where !part.isEmpty && part != "." {
-            let lower = part.lowercased()
-            guard
-                mode == .io
-                    || (![".git", "secrets", "credentials"].contains(lower) && lower != ".env" && !lower.hasPrefix(".env.")
-                        && !lower.hasSuffix(".pem") && !lower.hasSuffix(".key"))
-            else { throw AgentError.message("Restricted path: \(path)") }
+            guard url != base || part.lowercased() != ".git" else {
+                throw AgentError.message("Git metadata path: \(path)")
+            }
             url.appendPathComponent(part)
             if let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
                 attributes[.type] as? FileAttributeType == .typeSymbolicLink
@@ -147,10 +144,9 @@ struct OllamaTools {
         if writing {
             guard url != base else { throw AgentError.message("Cannot write the worktree root") }
             let relative = String(url.path.dropFirst(base.path.count + 1))
+            try WorkspaceFiles.validateChange(path: relative, protectedPaths: protectedPaths)
             if mode == .io {
                 guard relative.hasPrefix("output/") else { throw AgentError.message("IO edits must be inside output/") }
-            } else {
-                try ChangePolicy.validate(path: relative, protectedPaths: protectedPaths)
             }
         }
         return url

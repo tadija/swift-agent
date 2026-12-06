@@ -41,7 +41,7 @@ public enum AgentCLI {
               --harness NAME                    codex, claude, pi, opencode, gemini, ollama, or custom
               --ollama-model NAME               Installed Ollama model with tool support
               --ollama-host URL                 Ollama server URL
-              --mode MODE                       standard, io, or tasks (default: \(agent.defaultMode.rawValue))
+              --mode MODE                       standard, io, or tasks (default: \(agent.mode.rawValue))
               --action ACTION                   commit, push, or pr (default: \(Configuration(agent: agent).gitAction.rawValue))
               --delivery DELIVERY               local or git (default: \(Configuration(agent: agent).delivery.rawValue))
               --branch NAME --base REV           Working branch and starting revision / PR base
@@ -74,7 +74,7 @@ public enum AgentCLI {
 
             Help: --help, -h, help, or <command> --help. Version: --version.
             Docs: \(help.documentationURL)
-            State: $XDG_DATA_HOME/\(agent.stateNamespace) (default ~/.local/share/\(agent.stateNamespace)).
+            State: $XDG_DATA_HOME/\(agent.executableName) (default ~/.local/share/\(agent.executableName)).
             """
     }
 

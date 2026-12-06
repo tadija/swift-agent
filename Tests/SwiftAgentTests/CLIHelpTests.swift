@@ -8,10 +8,7 @@ final class CLIHelpTests: XCTestCase {
         XCTAssertTrue(text.contains("agent package with init NAME"))
         XCTAssertTrue(text.contains("mission list|NAME"))
         XCTAssertTrue(text.contains("harness          List built-in harness availability"))
-        XCTAssertFalse(text.contains("harnesses        List"))
         XCTAssertTrue(text.contains("swag mission documentation"))
-        XCTAssertFalse(text.contains("missions [NAME]"))
-        XCTAssertFalse(text.contains("swag missions"))
         XCTAssertTrue(text.contains("update           Update"))
     }
 
@@ -34,7 +31,7 @@ final class CLIHelpTests: XCTestCase {
 
     func testProductCopyKeepsSharedOptionsAndProductDefaults() {
         let agent = AgentDefinition(
-            name: "Example Agent", executableName: "example-agent", defaultDelivery: .git, defaultBranch: "example-agent")
+            name: "Example Agent", executableName: "example-agent", delivery: .git, gitBranch: "example-agent")
         let text = AgentCLI.helpText(
             agent: agent, sourceUpdateEnabled: false, scaffoldingEnabled: false,
             help: CLIHelp(

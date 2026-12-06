@@ -72,9 +72,9 @@ import SwiftAgentKit
 let product = EmbeddedProduct.metadata
 let agent = AgentDefinition(
     name: product.name, executableName: product.executableName, mission: EmbeddedMission.prompt,
-    commitIdentity: product.gitIdentity, defaultDelivery: product.delivery.flatMap(Delivery.init(rawValue:)) ?? .local,
-    defaultBranch: product.gitBranch, defaultGitAction: product.gitAction.flatMap(GitAction.init(rawValue:)) ?? .commit,
-    defaultMode: product.mode.flatMap(ExecutionMode.init(rawValue:)) ?? .standard)
+    gitIdentity: product.gitIdentity, delivery: product.delivery.flatMap(Delivery.init(rawValue:)) ?? .local,
+    gitBranch: product.gitBranch, gitAction: product.gitAction.flatMap(GitAction.init(rawValue:)) ?? .commit,
+    mode: product.mode.flatMap(ExecutionMode.init(rawValue:)) ?? .standard)
 let update = try product.update.map { try SourceUpdateConfiguration(repository: $0.repository, reference: $0.reference) }
 exit(AgentCLI.run(agent: agent, version: product.displayVersion, sourceUpdate: update))
 ```
@@ -183,7 +183,7 @@ Release tooling should read the version from `agent.json` and tag the
 corresponding commit. The name/executable values must agree with the
 package's executable product and installer destination; SwiftPM cannot infer that
 mapping for arbitrary targets. Pass generated `product.gitIdentity` to
-`AgentDefinition(commitIdentity:)` as shown above. Repository/global runtime
+`AgentDefinition(gitIdentity:)` as shown above. Repository/global runtime
 `gitIdentity` settings and `--identity` still override that product default.
 `build` records artifact provenance and has no effect on the author of agent commits.
 

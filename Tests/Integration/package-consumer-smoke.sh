@@ -27,8 +27,8 @@ import SwiftAgentKit
 let product = EmbeddedProduct.metadata
 let agent = AgentDefinition(
     name: product.name, executableName: product.executableName, mission: EmbeddedMission.prompt,
-    commitIdentity: product.gitIdentity, defaultDelivery: product.delivery.flatMap(Delivery.init(rawValue:)) ?? .local,
-    defaultBranch: product.gitBranch)
+    gitIdentity: product.gitIdentity, delivery: product.delivery.flatMap(Delivery.init(rawValue:)) ?? .local,
+    gitBranch: product.gitBranch)
 let update = try product.update.map { try SourceUpdateConfiguration(repository: $0.repository, reference: $0.reference) }
 exit(AgentCLI.run(agent: agent, version: product.displayVersion, sourceUpdate: update))
 SWIFT

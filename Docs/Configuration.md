@@ -270,7 +270,7 @@ swag run --identity git
 ```
 
 Specialized products can declare their built-in default with `gitIdentity` in
-build-time `agent.json`, mapped through `AgentDefinition(commitIdentity:)`.
+build-time `agent.json`, mapped through `AgentDefinition(gitIdentity:)`.
 Runtime repository/global configuration and `--identity` override that default.
 
 Both author and committer use the selected identity. It applies only when SwiftAgent creates its commit; repository and global Git configuration are unchanged. `git` uses Git's configured author/committer identities and requires a usable Git identity. Inherited `GIT_*` environment variables are filtered by SwiftAgent.

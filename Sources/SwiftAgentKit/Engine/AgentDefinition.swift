@@ -1,41 +1,41 @@
-/// Identity and defaults for an iterative workspace agent. No mission is assumed.
+/// Product identity and baseline settings for an iterative workspace agent.
+/// Configuration applies runtime overrides. No mission is assumed.
 public struct AgentDefinition: Sendable {
-    public let defaultGitAction: GitAction
-    public let defaultMode: ExecutionMode
-    public let defaultDelivery: Delivery
-    public let defaultBranch: String?
     public let name: String
     public let executableName: String
+
     public let mission: String?
     public let completionCriteria: String?
-    public let commitIdentity: String
-    public let stateNamespace: String
-    public let consecutiveNoCandidateLimit: Int
+
+    public let mode: ExecutionMode
+    public let delivery: Delivery
+    public let saturationLimit: Int
+
+    public let gitIdentity: String
+    public let gitBranch: String?
+    public let gitAction: GitAction
 
     public init(
-        name: String, executableName: String, mission: String? = nil, commitIdentity: String? = nil,
-        stateNamespace: String? = nil, consecutiveNoCandidateLimit: Int = 2, defaultDelivery: Delivery = .local,
-        defaultBranch: String? = nil, defaultGitAction: GitAction = .commit, defaultMode: ExecutionMode = .standard,
+        name: String, executableName: String, mission: String? = nil, gitIdentity: String? = nil,
+        saturationLimit: Int = 2, delivery: Delivery = .local,
+        gitBranch: String? = nil, gitAction: GitAction = .commit, mode: ExecutionMode = .standard,
         completionCriteria: String? = nil
     ) {
         precondition(!name.isEmpty)
-        for component in [executableName, stateNamespace ?? executableName] {
-            precondition(
-                !component.isEmpty && component != "." && component != ".."
-                    && component.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") })
-        }
-        precondition(consecutiveNoCandidateLimit > 0)
-        self.defaultDelivery = defaultDelivery
-        self.defaultGitAction = defaultGitAction
-        self.defaultMode = defaultMode
-        self.defaultBranch = defaultBranch
+        precondition(
+            !executableName.isEmpty && executableName != "." && executableName != ".."
+                && executableName.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") })
+        precondition(saturationLimit > 0)
         self.name = name
         self.executableName = executableName
         self.mission = mission
         self.completionCriteria = completionCriteria
-        self.commitIdentity = commitIdentity ?? "\(name) <\(executableName)@localhost>"
-        self.stateNamespace = stateNamespace ?? executableName
-        self.consecutiveNoCandidateLimit = consecutiveNoCandidateLimit
+        self.mode = mode
+        self.delivery = delivery
+        self.saturationLimit = saturationLimit
+        self.gitIdentity = gitIdentity ?? "\(name) <\(executableName)@localhost>"
+        self.gitBranch = gitBranch
+        self.gitAction = gitAction
     }
 
     public static let generic = AgentDefinition(name: "Swift Agent", executableName: "swag")

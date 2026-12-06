@@ -11,7 +11,7 @@ public struct Configuration: Codable, Sendable {
     public var mode: ExecutionMode = .standard
     public var gitAction: GitAction = .commit
     public var gitBranch: String?
-    public var gitIdentity: String = AgentDefinition.generic.commitIdentity
+    public var gitIdentity: String = AgentDefinition.generic.gitIdentity
     public var tasksPath: String = "tasks"
     public var taskReports: Bool = true
     public var reviewerHarness: String?
@@ -32,7 +32,7 @@ public struct Configuration: Codable, Sendable {
     public var prompt: String?
     public var maxIterations: Int = 1
     public var failureLimit: Int = 3
-    public var saturationLimit: Int = AgentDefinition.generic.consecutiveNoCandidateLimit
+    public var saturationLimit: Int = AgentDefinition.generic.saturationLimit
     public var base: String?
     public var baseline: [String]?
     public var verification: [String]?
@@ -48,12 +48,12 @@ public struct Configuration: Codable, Sendable {
     }
 
     public init(agent: AgentDefinition = .generic) {
-        delivery = agent.defaultDelivery
-        mode = agent.defaultMode
-        gitAction = agent.defaultGitAction
-        gitIdentity = agent.commitIdentity
+        delivery = agent.delivery
+        mode = agent.mode
+        gitAction = agent.gitAction
+        gitIdentity = agent.gitIdentity
         completionCriteria = agent.completionCriteria
-        saturationLimit = agent.consecutiveNoCandidateLimit
+        saturationLimit = agent.saturationLimit
     }
 
     private struct SettingKey: CodingKey {
@@ -146,7 +146,7 @@ public struct Configuration: Codable, Sendable {
             ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"].flatMap {
                 $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil
             } ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config")
-        return base.appendingPathComponent(agent.stateNamespace)
+        return base.appendingPathComponent(agent.executableName)
     }
 
     /// Write a new workspace configuration, preserving any existing file.
@@ -196,7 +196,7 @@ public struct Configuration: Codable, Sendable {
     /// commit/push branch; nil remains the current branch or a generated PR topic branch.
     public func effective(agent: AgentDefinition) -> Configuration {
         var configuration = self
-        if gitBranch == nil, delivery == .git, gitAction != .pr { configuration.gitBranch = agent.defaultBranch }
+        if gitBranch == nil, delivery == .git, gitAction != .pr { configuration.gitBranch = agent.gitBranch }
         return configuration
     }
 
