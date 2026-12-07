@@ -2,93 +2,84 @@
 
 You define the mission. SwiftAgent handles the execution.
 
-SwiftAgent is a native Swift toolkit for iterative workspace automation. 
-The `swag` CLI runs on the same API available to applications.
-Give it a Markdown mission: it runs bounded attempts, verifies results, records
-outcomes, and delivers accepted changes. Use it in a Git repository or an ordinary
-directory to improve a project, refine artifacts, or process a queue of tasks.
+SwiftAgent is a native Swift toolkit for workspace automation. Give the `swag` CLI
+a Markdown mission: it runs bounded attempts, verifies results, and delivers
+accepted changes. Improve a project, refine artifacts, or process queued tasks in
+a Git repository or an ordinary directory.
 
-Choose Codex, Claude Code, Pi, OpenCode, Gemini, [native Ollama](Docs/Configuration.md#ollama), or a custom command.
-There are no external Swift package dependencies.
+Choose Codex, Claude Code, Pi, OpenCode, Gemini,
+[native Ollama](Docs/Configuration.md#ollama), or a custom command.
+The toolkit has no external Swift package dependencies.
 
 [Install SwiftAgent](Docs/Installation.md) with Homebrew, a binary download, or a source build.
 
 ## Run your first mission
 
-Run from the workspace you want to improve. List the available missions,
-inspect a built-in mission, then give it up to three attempts:
+Run from your workspace. Inspect a built-in mission, give it up to three attempts,
+and review the results:
 
 ```sh
 cd /path/to/your/project
 swag mission documentation
 swag run --mission documentation --count 3
-```
 
-Changes stay local by default. Git workspaces use isolated worktrees; ordinary
-standard/tasks runs edit directly and can retain edits after failure or rejection.
-Set `verification` commands in `swag.json` to validate changes for your project.
-
-Inspect the result and recorded outcomes:
-
-```sh
 swag status
 swag history
 ```
 
-Finite missions stop after verified completion. Ongoing missions stop at execution
-limits or repeated empty attempts or failures. Use `swag stop` to request
-cancellation. See [operations](Docs/Operations.md) for monitoring and recovery.
+Changes stay local by default. Git workspaces use isolated worktrees; ordinary
+standard/tasks runs edit directly and may retain edits after failure. Set
+`verification` commands in `swag.json` for your project. See
+[configuration](Docs/Configuration.md) for checks and delivery, and
+[operations](Docs/Operations.md) for monitoring and recovery.
 
-## Write your own mission
+## Guide the mission
 
-A mission describes the objective, constraints, and expected result. Start with a
-built-in example and adapt its Markdown:
+A mission describes the objective, constraints, and expected result. Use a built-in
+mission or adapt its Markdown:
 
 ```sh
+# Explore missions and customize one.
 swag mission list
 swag mission documentation > mission.md
 # Edit mission.md for your project.
 swag run --prompt mission.md --count 3
+
+# Add guidance or preview the effective prompt.
+swag run --mission documentation --instructions "Focus on setup and troubleshooting."
+swag config --prompt
+
+# Generate workspace configuration or stop an active run.
+swag init
+swag stop
 ```
 
-Store reusable missions in `missions/NAME.md` and select them with `--mission NAME`.
-Workspace missions take precedence over user missions in
-`~/.config/swag/missions/`, then built-in missions. See
-[missions](Docs/Missions.md) for discovery, completion criteria, and examples.
-
-Configure checks, harnesses, and limits in `swag.json`; CLI options override
-settings. Run `swag init` to generate runtime defaults and
-`swag config --prompt` to preview the execution contract and mission.
-See [configuration](Docs/Configuration.md) for available settings.
+Save reusable missions in `missions/NAME.md` and select them with `--mission NAME`.
+Finite missions can stop after verified completion; ongoing missions run until
+execution limits or repeated empty attempts or failures. See
+[missions](Docs/Missions.md) for discovery and completion criteria, and
+[configuration](Docs/Configuration.md) for saved settings and CLI overrides.
 
 ## Choose a workflow
 
-Mode controls the work being processed; delivery controls how accepted changes
-are saved. Both work with any mission.
+Mode selects the work to process; delivery selects how accepted changes are saved.
 
 ```sh
-# Refine deliverables in output/ using source material in input/.
+# Refine output artifacts or process queued Markdown assignments.
 swag run --mission release-notes --mode io --count 5
-
-# Process Markdown assignments in tasks/, resuming unfinished work first.
 swag run --mode tasks --count 10
 
-# Commit accepted changes to a chosen branch using your Git identity.
+# Commit to a chosen branch or open a pull request (requires gh).
 swag run --mission documentation --delivery git --branch improvements/docs --identity git
-
-# Push a topic branch and open a pull request (requires gh).
 swag run --mission documentation --delivery git --action pr
 
-# Rotate executors and independently review their changes.
+# Rotate executors, review changes, or stream lifecycle events.
 swag run --mission documentation --count 6 --harnesses codex,claude --reviewer claude
-
-# Stream lifecycle events for scripts.
 swag run --mission code-review --format jsonl
 ```
 
-Tasks move through `tasks/wip/` to `tasks/done/` after completion and successful
-delivery; those moves stay unstaged. See [workflows](Docs/Workflows.md) for modes,
-review, events, and a [rotation and review configuration](Docs/Workflows.md#configure-rotation-and-review).
+See [workflows](Docs/Workflows.md) for IO directories, task queues, independent
+review, and structured events.
 
 ## Build a reusable agent
 
@@ -101,15 +92,13 @@ cd my-agent
 swift build -c release
 ```
 
-The executable embeds its mission and metadata. Build-time `agent.json` defines
-its name, version, delivery defaults, and optional update source; runtime settings
-in the target workspace override those defaults. See [build tooling](Docs/BuildTooling.md)
-and [using an agent product](Docs/README.md#using-an-agent-product).
+The executable embeds its mission, metadata, and templates. See
+[build tooling](Docs/BuildTooling.md) for product defaults and
+[templates](Docs/Templates.md) for customization.
 [Boy Scout Agent](https://github.com/tadija/boy-scout-agent) is a working example.
 
-Use the `SwiftAgentKit` library and `import SwiftAgentKit` for both engine and CLI APIs.
-Embed the engine in a Swift application with the same library;
-see [API integration](Docs/API.md).
+Use `SwiftAgentKit` to embed the engine or CLI in a Swift application.
+See [API integration](Docs/API.md) and [using an agent product](Docs/README.md#using-an-agent-product).
 
 [Documentation](Docs/README.md) · [Specification](Docs/Specs.md) · [Testing](Docs/Tests.md)
 
