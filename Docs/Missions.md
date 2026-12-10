@@ -123,7 +123,7 @@ Planning reuses an existing tasks directory variant, or creates `tasks/`, with o
 dependencies, acceptance criteria, and verification. It preserves existing work and
 plans without implementing. Supply the idea with `--instructions`. Mission selection
 does not change mode; execute the resulting queue with `--mode tasks`.
-Use `tasksPath` to select a different queue for execution. Each task receives a
+Use `tasks.path` to select a different queue for execution. Each task receives a
 `<task-name>-report.md`; `tasks-report.md` tracks the directory's overall progress.
 See [tasks mode](Workflows.md#tasks-mode) for reporting and delivery details.
 

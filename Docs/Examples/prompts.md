@@ -7,7 +7,7 @@ select an individual prompt rather than passing the whole page to `--prompt`.
 
 Custom prompt files do not inherit built-in completion criteria. For a finite
 assignment, pass the listed criteria with `--completion-criteria` or set
-`completionCriteria` in `swag.json`.
+`mission.completionCriteria` in `swag.json`.
 
 ## tasks
 

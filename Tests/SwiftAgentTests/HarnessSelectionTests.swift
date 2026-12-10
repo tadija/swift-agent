@@ -22,12 +22,12 @@ final class HarnessSelectionTests: XCTestCase {
                 ("gemini", ["gemini", "--approval-mode", yolo ? "yolo" : "auto_edit", "--prompt", "{prompt}"]),
             ]
             var configuration = Configuration(agent: .testAgent)
-            configuration.ollamaModel = "fixture-model"
-            configuration.ollamaHost = "http://192.0.2.1:11434"
+            configuration.harness.ollama.model = "fixture-model"
+            configuration.harness.ollama.host = "http://192.0.2.1:11434"
             let adapters = Harnesses.builtins(yolo: yolo, configuration: configuration)
             XCTAssertEqual(adapters.map(\.name), expected.map(\.0) + ["ollama"])
             for (name, arguments) in expected {
-                configuration.harness = name
+                configuration.harness.name = name
                 let selected = try Harnesses.select(
                     configuration: configuration, directory: FileManager.default.temporaryDirectory, yolo: yolo)
                 let adapter = try XCTUnwrap(selected as? CommandAdapter)
@@ -39,36 +39,43 @@ final class HarnessSelectionTests: XCTestCase {
                     XCTAssertEqual(adapter.helpArguments, ["opencode", "run", "--help"])
                 }
             }
-            configuration.harness = "ollama"
+            configuration.harness.name = "ollama"
             let selected = try XCTUnwrap(
                 try Harnesses.select(
                     configuration: configuration, directory: FileManager.default.temporaryDirectory, yolo: yolo)
                     as? OllamaAdapter)
-            XCTAssertEqual(selected.configuration.ollamaModel, "fixture-model")
-            XCTAssertEqual(selected.configuration.ollamaHost, "http://192.0.2.1:11434")
+            XCTAssertEqual(selected.configuration.harness.ollama.model, "fixture-model")
+            XCTAssertEqual(selected.configuration.harness.ollama.host, "http://192.0.2.1:11434")
         }
     }
 
     func testCustomSelectionAndInvalidCommandsDoNotLaunchProcesses() throws {
         var configuration = Configuration(agent: .testAgent)
-        configuration.harness = "custom"
+        configuration.harness.name = "custom"
         let directory = FileManager.default.temporaryDirectory
         for command in [
             nil, [], [""], ["-flag", "{prompt}"], ["ENV=value", "{prompt}"], ["relative/tool", "{prompt}"],
             ["tool", "missing prompt"],
         ] as [[String]?] {
-            configuration.customCommand = command
+            configuration.harness.customCommand = command
             XCTAssertThrowsError(try Harnesses.select(configuration: configuration, directory: directory))
         }
         for executable in ["fixture-command", "/nonexistent/fixture-command"] {
-            configuration.customCommand = [executable, "{cwd}", "prefix:{prompt}"]
+            configuration.harness.customCommand = [executable, "{cwd}", "prefix:{prompt}"]
             let adapter = try XCTUnwrap(
                 try Harnesses.select(configuration: configuration, directory: directory) as? CommandAdapter)
-            XCTAssertEqual(adapter.arguments, configuration.customCommand)
+            XCTAssertEqual(adapter.arguments, configuration.harness.customCommand)
             XCTAssertThrowsError(try adapter.detect(in: directory))
             XCTAssertThrowsError(try Harnesses.select(configuration: configuration, directory: directory, yolo: true))
         }
-        configuration.harness = "unknown-fixture"
+        configuration.harness.name = "unknown-fixture"
         XCTAssertThrowsError(try Harnesses.select(configuration: configuration, directory: directory))
+
+        configuration.harness.name = "openai"
+        configuration.harness.openai.model = "gpt-test"
+        configuration.harness.openai.baseURL = "http://127.0.0.1:8080/v1"
+        let openAI = try XCTUnwrap(try Harnesses.select(configuration: configuration, directory: directory) as? OpenAIAdapter)
+        XCTAssertEqual(openAI.configuration.harness.openai.model, "gpt-test")
+        XCTAssertThrowsError(try Harnesses.select(configuration: configuration, directory: directory, yolo: true))
     }
 }

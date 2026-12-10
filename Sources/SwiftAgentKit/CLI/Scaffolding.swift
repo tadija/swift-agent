@@ -4,10 +4,11 @@ import Foundation
 struct Scaffolding {
     static let help = """
         Usage: swag init IDENTIFIER [--name NAME] [--directory PATH] [--repository URL]
+               swag init [--preset auto|swift|rust|go|python|node]
         Generate a specialized agent package without network access.
         IDENTIFIER: lowercase ASCII letter followed by letters, digits, or hyphens.
         Defaults: title-cased identifier, ./IDENTIFIER, source updates disabled.
-        With no arguments, init creates runtime configuration.
+        With no arguments or --preset, init creates runtime configuration (swag.json).
         """
 
     static func generate(

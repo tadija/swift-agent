@@ -30,7 +30,30 @@ struct TaskQueue {
         }
     }
 
-    func files(in directory: URL) throws -> [URL] {
+    struct QueueSnapshot {
+        let root: URL
+        let pending: [String]
+        let active: [String]
+        let done: [String]
+        let skipped: [String]
+    }
+
+    static func inspect(workspace: Workspace, path: String) throws -> QueueSnapshot {
+        try WorkspaceFiles.validateRelativeDirectory(path)
+        let root =
+            try path == "tasks"
+            ? WorkspaceFiles.conventionalDirectory("tasks", in: workspace.root) : workspace.root.appendingPathComponent(path)
+        try WorkspaceFiles.validatePath(root, within: workspace.root)
+        func list(_ directory: URL) throws -> [String] {
+            guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+            return try markdownFiles(in: directory).map(\.lastPathComponent)
+        }
+        return QueueSnapshot(
+            root: root, pending: try list(root), active: try list(root.appendingPathComponent("wip")),
+            done: try list(root.appendingPathComponent("done")), skipped: try list(root.appendingPathComponent("skipped")))
+    }
+
+    private static func markdownFiles(in directory: URL) throws -> [URL] {
         try FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]
         ).filter {
@@ -43,6 +66,82 @@ struct TaskQueue {
             }
             return url
         }
+    }
+
+    func files(in directory: URL) throws -> [URL] { try Self.markdownFiles(in: directory) }
+
+    func add(title: String, body: String? = nil) throws -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("\n"), !trimmed.contains("\r") else {
+            throw AgentError.message("Task title must be a nonempty single line")
+        }
+        let existing =
+            ((try? files(in: root)) ?? []) + ((try? files(in: root.appendingPathComponent("wip"))) ?? [])
+            + ((try? files(in: root.appendingPathComponent("done"))) ?? [])
+            + ((try? files(in: root.appendingPathComponent("skipped"))) ?? [])
+        let nextIndex =
+            (existing.compactMap { url -> Int? in
+                let prefix = url.deletingPathExtension().lastPathComponent.split(separator: "-").first
+                return prefix.flatMap { Int($0) }
+            }.max() ?? 0) + 1
+        var slug = ""
+        var previousHyphen = false
+        for scalar in trimmed.lowercased().unicodeScalars {
+            if scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar)) {
+                slug.unicodeScalars.append(scalar)
+                previousHyphen = false
+            } else if !previousHyphen && !slug.isEmpty {
+                slug.append("-")
+                previousHyphen = true
+            }
+        }
+        while slug.hasSuffix("-") { slug.removeLast() }
+        if slug.count > 50 {
+            slug = String(slug.prefix(50))
+            while slug.hasSuffix("-") { slug.removeLast() }
+        }
+        if slug.isEmpty { slug = "task" }
+        let filename = String(format: "%03d-%@.md", nextIndex, slug)
+        let destination = root.appendingPathComponent(filename)
+        try WorkspaceFiles.validatePath(destination, within: root)
+        let trimmedBody = body?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let markdown = if let trimmedBody, !trimmedBody.isEmpty { "# \(trimmed)\n\n\(trimmedBody)\n" } else { "# \(trimmed)\n" }
+        try Data(markdown.utf8).write(to: destination, options: .withoutOverwriting)
+        try summary()
+        return filename
+    }
+
+    func retryActive() throws -> String? {
+        let active = try files(in: root.appendingPathComponent("wip"))
+        guard active.count <= 1 else {
+            throw AgentError.message("Multiple active tasks; leave only one Markdown file in tasks/wip")
+        }
+        guard let url = active.first else { return nil }
+        let destination = root.appendingPathComponent(url.lastPathComponent)
+        guard !FileManager.default.fileExists(atPath: destination.path) else {
+            throw AgentError.message("Pending task already exists: " + destination.path)
+        }
+        try FileManager.default.moveItem(at: url, to: destination)
+        try summary()
+        return url.lastPathComponent
+    }
+
+    func skipActive() throws -> String? {
+        let active = try files(in: root.appendingPathComponent("wip"))
+        guard active.count <= 1 else {
+            throw AgentError.message("Multiple active tasks; leave only one Markdown file in tasks/wip")
+        }
+        guard let url = active.first else { return nil }
+        let skippedDirectory = root.appendingPathComponent("skipped")
+        try WorkspaceFiles.validatePath(skippedDirectory, within: root)
+        try FileManager.default.createDirectory(at: skippedDirectory, withIntermediateDirectories: true)
+        let destination = skippedDirectory.appendingPathComponent(url.lastPathComponent)
+        guard !FileManager.default.fileExists(atPath: destination.path) else {
+            throw AgentError.message("Skipped task already exists: " + destination.path)
+        }
+        try FileManager.default.moveItem(at: url, to: destination)
+        try summary()
+        return url.lastPathComponent
     }
 
     func next() throws -> (url: URL, text: String, resumed: Bool)? {

@@ -30,7 +30,7 @@ printf 'Processed person.txt; extracted Ada with its source; no missing values o
 printf 'Review extracted records\nSWIFT_AGENT_MISSION_COMPLETE\n'
 HARNESS
 chmod +x "$fixture/bin/extract" "$fixture/bin/claude"
-printf '%s\n' '{"prompt":"missing-overridden.md","harnesses":["custom","claude"],"customCommand":["extract","{prompt}"],"baseline":[],"verification":["test -s output/records.json"]}' > swag.json
+printf '%s\n' '{"prompt":"missing-overridden.md","harness":{"rotation":["custom","claude"],"customCommand":["extract","{prompt}"]},"baseline":[],"verification":["test -s output/records.json"]}' > swag.json
 if "$agent" run --mission data-extraction --prompt missing.md > "$fixture/conflict" 2>&1; then exit 1; fi
 grep -q 'Choose --mission or --prompt' "$fixture/conflict"
 "$agent" run --mission data-extraction --mode io --count 5 > "$fixture/finite"
@@ -45,14 +45,14 @@ case "$1" in *'Documentation improvement'*) ;; *) exit 2;; esac
 printf 'Document usage\nSWIFT_AGENT_MISSION_COMPLETE\n'
 HARNESS
 chmod +x "$fixture/bin/document"
-printf '%s\n' '{"harness":"custom","customCommand":["document","{prompt}"]}' > swag.json
+printf '%s\n' '{"harness":{"name":"custom","customCommand":["document","{prompt}"]}}' > swag.json
 "$agent" run --mission documentation --count 5 > "$fixture/continuous"
 grep -q '2 consecutive attempts without a candidate' "$fixture/continuous"
 if grep -q 'Mission completed' "$fixture/continuous"; then exit 1; fi
 printf 'Mission library, rotation, finite IO, and continuous CLI smoke test passed\n'
 
 # A CLI single-harness choice overrides a configured rotation before detection.
-printf '%s\n' '{"harnesses":["unavailable"],"customCommand":["document","{prompt}"]}' > swag.json
+printf '%s\n' '{"harness":{"rotation":["unavailable"],"customCommand":["document","{prompt}"]}}' > swag.json
 "$agent" run --mission documentation --harness custom > "$fixture/single"
 grep -q 'Harnesses: custom.' "$fixture/single"
 

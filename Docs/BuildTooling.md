@@ -185,7 +185,7 @@ corresponding commit. The name/executable values must agree with the
 package's executable product and installer destination; SwiftPM cannot infer that
 mapping for arbitrary targets. Pass generated `product.gitIdentity` to
 `AgentDefinition(gitIdentity:)` as shown above. Repository/global runtime
-`gitIdentity` settings and `--identity` still override that product default.
+`git.identity` settings and `--identity` still override that product default.
 `build` records artifact provenance and has no effect on the author of agent commits.
 
 ## Implementation and build guarantees
@@ -272,7 +272,7 @@ in its generated `agent.json` and describe completion in its prompt and runtime 
 
 Tasks mode is supported by product metadata and the generated entry point's
 existing `ExecutionMode` conversion. Reviewer selection, personal mission paths,
-and `tasksPath` belong in runtime configuration. The shared CLI exposes review
+and `tasks.path` belong in runtime configuration. The shared CLI exposes review
 and JSONL events to existing products without new entry-point arguments.
 
 See [embedded Markdown templates](Templates.md) for the catalog layout, product overrides,

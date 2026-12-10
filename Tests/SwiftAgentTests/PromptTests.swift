@@ -9,9 +9,9 @@ final class PromptCompositionTests: XCTestCase {
                     var config = Configuration(agent: .testAgent)
                     config.mode = mode
                     config.delivery = delivery
-                    config.gitAction = action
-                    config.tasksPath = "assignments"
-                    config.completionCriteria = "Deliver the requested result"
+                    config.git.action = action
+                    config.tasks.path = "assignments"
+                    config.mission.completionCriteria = "Deliver the requested result"
                     let prompt = Planner.prompt(
                         mission: "Mission text", instructions: "Project guidance", recent: [], configuration: config)
                     XCTAssertTrue(prompt.hasPrefix(Planner.executionContract))
@@ -20,10 +20,11 @@ final class PromptCompositionTests: XCTestCase {
                     XCTAssertTrue(prompt.contains("# Mission\nMission text"))
                     XCTAssertTrue(prompt.contains("Project guidance"))
                     XCTAssertTrue(prompt.contains("SWIFT_AGENT_MISSION_COMPLETE"))
-                    XCTAssertTrue(prompt.contains(
-                        delivery == .local
-                            ? "Delivery: local filesystem changes"
-                            : "Delivery: Git \(action.rawValue), handled by SwiftAgent."))
+                    XCTAssertTrue(
+                        prompt.contains(
+                            delivery == .local
+                                ? "Delivery: local filesystem changes"
+                                : "Delivery: Git \(action.rawValue), handled by SwiftAgent."))
                     switch mode {
                     case .standard:
                         XCTAssertFalse(prompt.contains("configured queue"))
@@ -50,6 +51,14 @@ final class PromptCompositionTests: XCTestCase {
         XCTAssertFalse(prompt.contains("SWIFT_AGENT_MISSION_COMPLETE"))
     }
 
+    func testCompletionAndSummaryIgnoreBlankLines() {
+        var config = Configuration(agent: .testAgent)
+        config.mission.completionCriteria = "Done"
+        let output = "\n  \n  Fix edge case in parser  \n\nSWIFT_AGENT_MISSION_COMPLETE\n  \n"
+        XCTAssertTrue(Planner.claimsCompletion(output, configuration: config))
+        XCTAssertEqual(Planner.summary(from: output), "Fix edge case in parser")
+        XCTAssertEqual(Planner.summary(from: "SWIFT_AGENT_MISSION_COMPLETE\n"), "Improve workspace")
+    }
 }
 
 final class PromptTests: RepositoryTestCase {
@@ -109,8 +118,7 @@ final class PromptTests: RepositoryTestCase {
             }
             XCTAssertThrowsError(
                 try Runner(agent: .testAgent).execute(
-            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
-            harnesses: [harness]))
+                    RunRequest(directory: checkout, configuration: config, dataDirectory: data), harnesses: [harness]))
             XCTAssertFalse(FileManager.default.fileExists(atPath: data.path))
         }
     }
@@ -134,7 +142,7 @@ final class PromptTests: RepositoryTestCase {
     func testPreviewMatchesHarnessPromptAndUsesTargetBranchHistory() throws {
         let runner = Runner(agent: .testAgent)
         var configuration = Configuration(agent: .testAgent)
-        configuration.gitBranch = "swag/preview"
+        configuration.git.branch = "swag/preview"
         configuration.instructions = "Preserve {cwd}, {prompt}, and literal project guidance."
         configuration.verification = ["test -s value.txt"]
         let initial = try runner.prompt(at: checkout, configuration: configuration, dataDirectory: data)
@@ -156,7 +164,7 @@ final class PromptTests: RepositoryTestCase {
                 return CommandResult(status: 0, output: "No candidate", timedOut: false)
             }, dataDirectory: data)
         XCTAssertEqual(second.outcome, "no_candidate")
-        configuration.gitBranch = "swag/unrelated"
+        configuration.git.branch = "swag/unrelated"
         let unrelated = try runner.prompt(at: checkout, configuration: configuration, dataDirectory: data)
         XCTAssertFalse(unrelated.contains("Correct preview fixture"))
     }

@@ -95,7 +95,7 @@ are CLI > repository > global > product defaults. A generic run requires an expl
 mission; blank/invalid files fail.
 The engine contract cannot be overridden by mission or project instructions.
 
-Worktrees isolate Git contents, not account privileges. Harnesses, Ollama shell
+Worktrees isolate Git contents, not account privileges. Harnesses, native Ollama/OpenAI shell
 tools, and checks can execute arbitrary commands. Use trusted projects or an OS
 sandbox. Protected paths and diff heuristics are conservative mechanical checks,
 not proof of semantic correctness or a filesystem sandbox.
@@ -113,11 +113,12 @@ identity, and embedding guarantees. Build-time metadata and runtime configuratio
 remain separate; the entry point maps product defaults into `AgentDefinition`,
 and runtime overrides retain precedence. The generic executable has no default mission.
 
-The CLI exposes init, run, config, status, history, stop, doctor, mission, harness,
+The CLI exposes init, run, config, status, history, stop, doctor, mission, task, harness,
 schedule, and an optional source updater owned by SwiftAgentKit. `doctor` validates
 the resolved mission and configuration before probing the
-harness; it does not run checks or verify authentication. Configuration diagnostics
-identify source files and unknown setting names. Relative/empty XDG base directories
+harness; without `--check`, it does not run checks or verify authentication (`doctor --check`
+executes resolved baseline and verification commands). Configuration diagnostics
+identify source files and unknown setting names at every nesting level. Relative/empty XDG base directories
 are ignored. Repository lock files must not be followed through symlinks. Source updates
 are explicitly opted into through typed CLI configuration; optional product metadata provides plain
 repository/reference data. The core runtime and the build plugin

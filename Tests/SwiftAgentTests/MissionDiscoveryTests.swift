@@ -14,7 +14,8 @@ final class MissionDiscoveryTests: RepositoryTestCase {
             try FileManager.default.removeItem(at: directory)
         }
         for name in ["missions", ".MISSIONS"] {
-            try FileManager.default.createDirectory(at: checkout.appendingPathComponent(name), withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(
+                at: checkout.appendingPathComponent(name), withIntermediateDirectories: true)
         }
         XCTAssertThrowsError(try Missions.discover(workspace: workspace)) { error in
             XCTAssertTrue(String(describing: error).contains("Ambiguous workspace missions"))
@@ -41,7 +42,7 @@ final class MissionDiscoveryTests: RepositoryTestCase {
         XCTAssertEqual(try Missions.named("personal", workspace: workspace, userDirectory: user).origin, "user")
         XCTAssertEqual(try Missions.named("documentation", workspace: workspace, userDirectory: user).origin, "bundled")
         var config = Configuration()
-        config.missionName = "translation"
+        config.mission.name = "translation"
         let resolved = try config.resolvedMission(workspace: workspace)
         XCTAssertEqual(resolved.markdown, "Local translation")
         XCTAssertEqual(resolved.origin, "workspace")
@@ -49,7 +50,7 @@ final class MissionDiscoveryTests: RepositoryTestCase {
             resolved.sourcePath.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path },
             local.appendingPathComponent("translation.md").resolvingSymlinksInPath().path)
         XCTAssertNil(resolved.completionCriteria)
-        XCTAssertEqual(config.missionName, "translation")
+        XCTAssertEqual(config.mission.name, "translation")
         let product = AgentDefinition(name: "Other Agent", executableName: "other-agent")
         XCTAssertEqual(try Missions.named("translation", workspace: workspace, agent: product).origin, "workspace")
         try write("explicit.md", "Explicit mission")
@@ -69,20 +70,20 @@ final class MissionDiscoveryTests: RepositoryTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try write("missions/documentation.md", "Discovered assignment")
         XCTAssertEqual(try config.resolvedMission(workspace: workspace, agent: agent).markdown, agent.mission)
-        config.missionName = "documentation"
+        config.mission.name = "documentation"
         XCTAssertEqual(try config.resolvedMission(workspace: workspace, agent: agent).markdown, "Discovered assignment")
-        config.missionName = nil
+        config.mission.name = nil
         XCTAssertEqual(embedded.completionCriteria, "All work is reviewed")
-        config.completionCriteria = nil
+        config.mission.completionCriteria = nil
         XCTAssertNil(try config.resolvedMission(workspace: workspace, agent: agent).completionCriteria)
-        config.missionName = "release-notes"
+        config.mission.name = "release-notes"
         XCTAssertNotNil(try config.resolvedMission(workspace: workspace, agent: agent).completionCriteria)
         try write("custom.md", "Custom finite assignment")
         config.prompt = "custom.md"
         let custom = try config.resolvedMission(workspace: workspace, agent: agent)
         XCTAssertEqual(custom.origin, "prompt")
         XCTAssertNil(custom.completionCriteria)
-        config.completionCriteria = "Custom acceptance"
+        config.mission.completionCriteria = "Custom acceptance"
         XCTAssertEqual(try config.resolvedMission(workspace: workspace, agent: agent).completionCriteria, "Custom acceptance")
     }
 

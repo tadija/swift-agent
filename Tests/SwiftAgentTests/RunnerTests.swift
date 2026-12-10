@@ -4,8 +4,7 @@ import XCTest
 final class RunnerTests: RepositoryTestCase {
     func testScheduleLifecyclePreservesRepository() throws {
         let scheduler = try Scheduler(dataDirectory: data)
-        let schedule = try scheduler.add(
-            repository: checkout, executable: "/usr/local/bin/swag", at: "00:00", duration: "4h")
+        let schedule = try scheduler.add(repository: checkout, executable: "/usr/local/bin/swag", at: "00:00", duration: "4h")
         XCTAssertEqual(try scheduler.list().map(\.id), [schedule.id])
         let script = try String(contentsOf: scheduler.directory.appendingPathComponent(schedule.id + ".sh"), encoding: .utf8)
         XCTAssertFalse(script.contains("--count"))
@@ -16,14 +15,37 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertTrue(try scheduler.list().isEmpty)
         XCTAssertEqual(try git(["status", "--porcelain"]), "")
     }
+
+    func testScheduleAddWithRunOptionsPopulatesScriptAndMetadata() throws {
+        let scheduler = try Scheduler(dataDirectory: data)
+        let schedule = try scheduler.add(
+            repository: checkout, executable: "/usr/local/bin/swag", at: "02:30", duration: "2h", mission: "documentation",
+            count: 5, mode: .standard, delivery: .git, harness: "codex")
+        XCTAssertEqual(schedule.mission, "documentation")
+        XCTAssertEqual(schedule.count, 5)
+        XCTAssertEqual(schedule.mode, .standard)
+        XCTAssertEqual(schedule.delivery, .git)
+        XCTAssertEqual(schedule.harness, "codex")
+        let script = try String(contentsOf: scheduler.directory.appendingPathComponent(schedule.id + ".sh"), encoding: .utf8)
+        XCTAssertTrue(script.contains("--mission 'documentation'"))
+        XCTAssertTrue(script.contains("--count '5'"))
+        XCTAssertTrue(script.contains("--mode 'standard'"))
+        XCTAssertTrue(script.contains("--delivery 'git'"))
+        XCTAssertTrue(script.contains("--harness 'codex'"))
+        try scheduler.remove(schedule.id)
+    }
     func testExpiredDeadlineDoesNotInvokeHarness() throws {
         let config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
         let records = try Runner(agent: .testAgent).execute(
-            RunRequest(directory: checkout, configuration: config, dataDirectory: data, deadline: Date(timeIntervalSinceNow: -1)),
-            harnesses: [FakeHarness { _ in
-                XCTFail("Expired session invoked harness");
-                return self.success()
-            }]).records
+            RunRequest(
+                directory: checkout, configuration: config, dataDirectory: data, deadline: Date(timeIntervalSinceNow: -1)),
+            harnesses: [
+                FakeHarness { _ in
+                    XCTFail("Expired session invoked harness");
+                    return self.success()
+                }
+            ]
+        ).records
         XCTAssertTrue(records.isEmpty)
         try assertNoCommit()
     }
@@ -33,10 +55,11 @@ final class RunnerTests: RepositoryTestCase {
 
     func testSessionStopsAtSaturation() throws {
         var config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
-        config.maxIterations = 100
+        config.limits.maxIterations = 100
         let records = try Runner(agent: .testAgent).execute(
             RunRequest(directory: checkout, configuration: config, dataDirectory: data),
-            harnesses: [FakeHarness(action: { _ in self.success() })]).records
+            harnesses: [FakeHarness(action: { _ in self.success() })]
+        ).records
         XCTAssertEqual(records.count, 2)
         XCTAssertTrue(records.allSatisfy { $0.outcome == "no_candidate" })
         try assertNoCommit()
@@ -44,15 +67,18 @@ final class RunnerTests: RepositoryTestCase {
 
     func testSessionCountUsesFreshWorktrees() throws {
         var config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
-        config.maxIterations = 2
+        config.limits.maxIterations = 2
         var seen: Set<URL> = []
         let records = try Runner(agent: .testAgent).execute(
             RunRequest(directory: checkout, configuration: config, dataDirectory: data),
-            harnesses: [FakeHarness(action: { cwd in
-                seen.insert(cwd)
-                try self.write("value.txt", UUID().uuidString, at: cwd)
-                return self.success()
-            })]).records
+            harnesses: [
+                FakeHarness(action: { cwd in
+                    seen.insert(cwd)
+                    try self.write("value.txt", UUID().uuidString, at: cwd)
+                    return self.success()
+                })
+            ]
+        ).records
         XCTAssertEqual(Set(records.map(\.sessionID)).count, 1)
         XCTAssertTrue(records.allSatisfy { $0.harness == "fake" })
         XCTAssertEqual(seen.count, 2)
@@ -99,12 +125,10 @@ final class RunnerTests: RepositoryTestCase {
 
     func testCommitIdentitiesSetAuthorAndCommitterWithoutChangingGitConfig() throws {
         let inheritedAuthor = ProcessInfo.processInfo.environment["GIT_AUTHOR_NAME"]
-        for (index, identity) in ["Swift Agent <swag@localhost>", "Custom Scout <custom@example.invalid>", "git"]
-            .enumerated()
-        {
+        for (index, identity) in ["Swift Agent <swag@localhost>", "Custom Scout <custom@example.invalid>", "git"].enumerated() {
             var config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
-            if index != 0 { config.gitIdentity = identity }
-            config.gitBranch = "identity-\(index)"
+            if index != 0 { config.git.identity = identity }
+            config.git.branch = "identity-\(index)"
             let record = try Runner(agent: .testAgent).run(
                 at: checkout, configuration: config,
                 harness: FakeHarness { cwd in
@@ -123,20 +147,20 @@ final class RunnerTests: RepositoryTestCase {
     }
 
     func testCommitIdentityConfigAndValidation() throws {
-        try write("swag.json", #"{"gitIdentity":"Config Scout <config@example.invalid>"}"#)
+        try write("swag.json", #"{"git":{"identity":"Config Scout <config@example.invalid>"}}"#)
         let loaded = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
-        XCTAssertEqual(loaded.gitIdentity, "Config Scout <config@example.invalid>")
+        XCTAssertEqual(loaded.git.identity, "Config Scout <config@example.invalid>")
         XCTAssertEqual(try loaded.commitEnvironment()["GIT_AUTHOR_EMAIL"], "config@example.invalid")
         for identity in [
             "", "Scout", "<email>", "Scout <>", "Scout <a b>", "Scout <a> trailing", "Scout\nOther <email>", "Scout <a\0b>",
             "Scout <<email>>",
         ] {
             var config = Configuration(agent: .testAgent)
-            config.gitIdentity = identity
+            config.git.identity = identity
             XCTAssertThrowsError(try config.validate(), identity)
         }
         var config = Configuration(agent: .testAgent)
-        config.gitIdentity = "git"
+        config.git.identity = "git"
         XCTAssertEqual(try config.commitEnvironment(), [:])
     }
 
@@ -145,7 +169,7 @@ final class RunnerTests: RepositoryTestCase {
         let after = "test $(cat value.txt) = after"
         for (index, commands) in [([], [after]), ([before], []), ([], []), ([before], [after])].enumerated() {
             var config = Configuration(agent: .testAgent)
-            config.gitBranch = "checks-\(index)"
+            config.git.branch = "checks-\(index)"
             config.baseline = commands.0
             config.verification = commands.1
             let record = try Runner(agent: .testAgent).run(
@@ -349,7 +373,7 @@ final class RunnerTests: RepositoryTestCase {
         try git(["commit", "-m", "Diverge from target"])
         let head = try git(["rev-parse", "HEAD"])
         var config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
-        config.gitBranch = "existing"
+        config.git.branch = "existing"
         let record = try Runner(agent: .testAgent).run(
             at: checkout, configuration: config,
             harness: FakeHarness { cwd in
@@ -385,7 +409,7 @@ final class RunnerTests: RepositoryTestCase {
     func testExplicitBranchAllowsCheckedOutTargetsIncludingLinkedWorktrees() throws {
         var config = Configuration(agent: .testAgent)
         config.verification = ["test -s value.txt"]
-        config.gitBranch = "main"
+        config.git.branch = "main"
         let harness = FakeHarness { cwd in
             try self.write("value.txt", "after\n", at: cwd)
             return self.success()
@@ -396,7 +420,7 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertEqual(try git(["status", "--porcelain"]), "")
         let linked = temporary.appendingPathComponent("linked-force")
         try git(["worktree", "add", "-b", "existing", linked.path])
-        config.gitBranch = "existing"
+        config.git.branch = "existing"
         let second = try Runner(agent: .testAgent).run(
             at: checkout, configuration: config,
             harness: FakeHarness { cwd in
@@ -413,7 +437,7 @@ final class RunnerTests: RepositoryTestCase {
         try git(["branch", "existing"])
         let original = try git(["rev-parse", "HEAD"])
         var config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
-        config.gitBranch = "existing"
+        config.git.branch = "existing"
         let record = try Runner(agent: .testAgent).run(
             at: checkout, configuration: config,
             harness: FakeHarness { cwd in
@@ -574,4 +598,37 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertTrue(try git(["status", "--porcelain"]).isEmpty)
     }
 
+    func testExpandedSecretAndVerificationRemovalAndConfigurablePatchLimit() throws {
+        var config = Configuration(agent: .testAgent)
+        config.verification = []
+        let secretRecord = try Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("token.txt", "sk-ant-api03-fixture\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(secretRecord.outcome, "rejected")
+
+        try write("Suite.swift", "@Test func passes() {}\n")
+        try git(["add", "Suite.swift"])
+        try git(["commit", "-m", "Add Swift Testing fixture"])
+        let removedTest = try Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("Suite.swift", "// removed\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(removedTest.outcome, "rejected")
+        XCTAssertTrue(removedTest.detail?.contains("Removal of verification") == true)
+
+        config.limits.maxPatchBytes = 200_000
+        let largeContent = String(repeating: "a", count: 120_000) + "\n"
+        let largeCommit = try Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("large.txt", largeContent, at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(largeCommit.outcome, "committed", largeCommit.detail ?? "")
+    }
 }

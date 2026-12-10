@@ -48,8 +48,7 @@ struct CommandAdapter: HarnessAdapter {
     func run(prompt: String, cwd: URL, timeout: TimeInterval) throws -> CommandResult {
         let message =
             capturesFinalMessage
-            ? FileManager.default.temporaryDirectory.appendingPathComponent("swag-" + name + "-" + UUID().uuidString)
-            : nil
+            ? FileManager.default.temporaryDirectory.appendingPathComponent("swag-" + name + "-" + UUID().uuidString) : nil
         defer { if let message { try? FileManager.default.removeItem(at: message) } }
         let expanded = arguments.map { argument in
             argument.components(separatedBy: "{prompt}").map { part in
@@ -59,7 +58,8 @@ struct CommandAdapter: HarnessAdapter {
         }
         let result = try CommandRunner().run("/usr/bin/env", expanded, cwd: cwd, timeout: timeout)
         guard let message, let final = try? String(contentsOf: message, encoding: .utf8) else { return result }
-        return CommandResult(status: result.status, output: final, timedOut: result.timedOut)
+        return CommandResult(
+            status: result.status, output: final, stdout: final, stderr: result.stderr, timedOut: result.timedOut)
     }
 }
 
@@ -96,14 +96,14 @@ public enum Harnesses {
     public static func selectAll(
         configuration: Configuration, directory: URL, yolo: Bool = false
     ) throws -> [any HarnessAdapter] {
-        guard let names = configuration.harnesses else {
+        guard let names = configuration.harness.rotation else {
             return [try select(configuration: configuration, directory: directory, yolo: yolo)]
         }
         try configuration.validate()
         return try names.map { name in
             var single = configuration
-            single.harnesses = nil
-            single.harness = name
+            single.harness.rotation = nil
+            single.harness.name = name
             return try select(configuration: single, directory: directory, yolo: yolo)
         }
     }
@@ -111,18 +111,22 @@ public enum Harnesses {
     public static func select(configuration: Configuration, directory: URL, yolo: Bool = false) throws -> any HarnessAdapter {
         try configuration.validate()
         let adapters = builtins(yolo: yolo, configuration: configuration)
-        if configuration.harness == "custom" {
+        if configuration.harness.name == "custom" {
             guard !yolo else {
                 throw AgentError.message(
-                    "--yolo only supports built-in harnesses; configure customCommand explicitly for a custom harness")
+                    "--yolo only supports built-in harnesses; configure harness.customCommand explicitly for a custom harness")
             }
-            guard let command = configuration.customCommand, let executable = command.first, !executable.isEmpty,
+            guard let command = configuration.harness.customCommand, let executable = command.first, !executable.isEmpty,
                 !executable.hasPrefix("-"), !executable.contains("="), (executable.hasPrefix("/") || !executable.contains("/")),
                 command.dropFirst().contains(where: { $0.contains("{prompt}") })
-            else { throw AgentError.message("customCommand requires an executable and {prompt} argument") }
+            else { throw AgentError.message("harness.customCommand requires an executable and {prompt} argument") }
             return CommandAdapter(name: "custom", arguments: command)
         }
-        if let name = configuration.harness {
+        if configuration.harness.name == "openai" {
+            guard !yolo else { throw AgentError.message("--yolo only supports built-in CLI harnesses; omit --yolo for openai") }
+            return OpenAIAdapter(configuration: configuration)
+        }
+        if let name = configuration.harness.name {
             guard let adapter = adapters.first(where: { $0.name == name }) else {
                 throw AgentError.message("Unknown harness: \(name)")
             }

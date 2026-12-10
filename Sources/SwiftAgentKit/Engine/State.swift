@@ -55,6 +55,70 @@ public struct Record: Codable, Sendable {
     public var detail: String?
     public var review: ReviewResult?
     public var taskPath: String?
+
+    public init(
+        id: String, delivery: Delivery = .git, gitAction: GitAction? = nil, mode: ExecutionMode = .standard,
+        checkout: String? = nil, pullRequest: String? = nil, sessionID: String, harness: String, terminal: Bool = false,
+        repository: String, branch: String, started: Date, finished: Date? = nil, phase: String? = nil,
+        phaseSeconds: [String: Double] = [:], outcome: String, baseline: String? = nil, commit: String? = nil,
+        task: String? = nil, paths: [String] = [], baselineChecks: [Check] = [], checks: [Check] = [], detail: String? = nil,
+        review: ReviewResult? = nil, taskPath: String? = nil
+    ) {
+        self.id = id
+        self.delivery = delivery
+        self.gitAction = gitAction
+        self.mode = mode
+        self.checkout = checkout
+        self.pullRequest = pullRequest
+        self.sessionID = sessionID
+        self.harness = harness
+        self.terminal = terminal
+        self.repository = repository
+        self.branch = branch
+        self.started = started
+        self.finished = finished
+        self.phase = phase
+        self.phaseSeconds = phaseSeconds
+        self.outcome = outcome
+        self.baseline = baseline
+        self.commit = commit
+        self.task = task
+        self.paths = paths
+        self.baselineChecks = baselineChecks
+        self.checks = checks
+        self.detail = detail
+        self.review = review
+        self.taskPath = taskPath
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        delivery = try container.decodeIfPresent(Delivery.self, forKey: .delivery) ?? .git
+        gitAction = try container.decodeIfPresent(GitAction.self, forKey: .gitAction)
+        mode = try container.decodeIfPresent(ExecutionMode.self, forKey: .mode) ?? .standard
+        checkout = try container.decodeIfPresent(String.self, forKey: .checkout)
+        pullRequest = try container.decodeIfPresent(String.self, forKey: .pullRequest)
+        sessionID = try container.decodeIfPresent(String.self, forKey: .sessionID) ?? id
+        harness = try container.decodeIfPresent(String.self, forKey: .harness) ?? "unknown"
+        terminal = try container.decodeIfPresent(Bool.self, forKey: .terminal) ?? false
+        repository = try container.decode(String.self, forKey: .repository)
+        branch = try container.decode(String.self, forKey: .branch)
+        started = try container.decode(Date.self, forKey: .started)
+        finished = try container.decodeIfPresent(Date.self, forKey: .finished)
+        phase = try container.decodeIfPresent(String.self, forKey: .phase)
+        phaseSeconds = try container.decodeIfPresent([String: Double].self, forKey: .phaseSeconds) ?? [:]
+        outcome = try container.decode(String.self, forKey: .outcome)
+        baseline = try container.decodeIfPresent(String.self, forKey: .baseline)
+        commit = try container.decodeIfPresent(String.self, forKey: .commit)
+        task = try container.decodeIfPresent(String.self, forKey: .task)
+        paths = try container.decodeIfPresent([String].self, forKey: .paths) ?? []
+        baselineChecks = try container.decodeIfPresent([Check].self, forKey: .baselineChecks) ?? []
+        checks = try container.decodeIfPresent([Check].self, forKey: .checks) ?? []
+        detail = try container.decodeIfPresent(String.self, forKey: .detail)
+        review = try container.decodeIfPresent(ReviewResult.self, forKey: .review)
+        taskPath = try container.decodeIfPresent(String.self, forKey: .taskPath)
+    }
 }
 
 extension Record {
@@ -65,7 +129,6 @@ extension Record {
     public var succeeded: Bool {
         ["completed", "changed", "committed", "pushed", "pr_opened", "no_candidate"].contains(outcome)
     }
-
 
 }
 
@@ -117,12 +180,88 @@ struct StateStore {
             return try JSONDecoder().decode(Record.self, from: Data(contentsOf: url))
         }
     }
-    func history() throws -> [Record] {
-        try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).filter {
-            $0.pathExtension == "json" && !["latest.json", "branches.json"].contains($0.lastPathComponent)
-        }.map { try JSONDecoder().decode(Record.self, from: Data(contentsOf: $0)) }.sorted { $0.started > $1.started }
+    private struct HistoryIndexEntry: Codable {
+        let id: String
+        let branch: String
+        let started: Date
+        let filename: String
     }
-    func recent(branch: String) throws -> [Record] { Array(try history().lazy.filter { $0.branch == branch }.prefix(10)) }
+
+    private static let metadataFilenames: Set<String> = ["latest.json", "branches.json", "index.json"]
+
+    private var indexURL: URL { directory.appendingPathComponent("index.json") }
+
+    private func loadAndReconcileIndex() throws -> [String: HistoryIndexEntry] {
+        let decoder = JSONDecoder()
+        var index: [String: HistoryIndexEntry] =
+            (try? Data(contentsOf: indexURL)).flatMap { try? decoder.decode([String: HistoryIndexEntry].self, from: $0) } ?? [:]
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).filter {
+            $0.pathExtension == "json" && !Self.metadataFilenames.contains($0.lastPathComponent)
+        }
+        let present = Set(files.map(\.lastPathComponent))
+        var dirty = false
+        for key in Array(index.keys) where !present.contains(key) {
+            index.removeValue(forKey: key)
+            dirty = true
+        }
+        for url in files {
+            let name = url.lastPathComponent
+            guard index[name] == nil else { continue }
+            guard let data = try? Data(contentsOf: url), let record = try? decoder.decode(Record.self, from: data) else {
+                continue
+            }
+            index[name] = HistoryIndexEntry(id: record.id, branch: record.branch, started: record.started, filename: name)
+            dirty = true
+        }
+        if dirty, let data = try? JSONEncoder().encode(index) { try? data.write(to: indexURL, options: .atomic) }
+        return index
+    }
+
+    func history(limit: Int? = nil) throws -> [Record] {
+        let decoder = JSONDecoder()
+        let entries = try loadAndReconcileIndex().values.sorted { $0.started > $1.started }
+        let selected = limit.map { Array(entries.prefix(max(0, $0))) } ?? entries
+        return selected.compactMap { entry in
+            let url = directory.appendingPathComponent(entry.filename)
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return try? decoder.decode(Record.self, from: data)
+        }.sorted { $0.started > $1.started }
+    }
+
+    func recent(branch: String) throws -> [Record] {
+        let decoder = JSONDecoder()
+        let entries = try loadAndReconcileIndex().values.filter { $0.branch == branch }.sorted { $0.started > $1.started }
+            .prefix(10)
+        return entries.compactMap { entry in
+            let url = directory.appendingPathComponent(entry.filename)
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return try? decoder.decode(Record.self, from: data)
+        }.sorted { $0.started > $1.started }
+    }
+
+    @discardableResult func prune(keeping count: Int) throws -> Int {
+        guard count >= 0 else { throw AgentError.message("Retention count must be zero or greater") }
+        let latestID = try? latest?.id
+        let records = try history()
+        guard records.count > count else { return 0 }
+        var kept = 0
+        var removed = 0
+        var index = try loadAndReconcileIndex()
+        for record in records {
+            let protect = record.id == latestID || record.outcome == "running"
+            if protect || kept < count {
+                kept += 1
+                continue
+            }
+            let filename = record.id + ".json"
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(filename))
+            index.removeValue(forKey: filename)
+            removed += 1
+        }
+        if removed > 0, let data = try? JSONEncoder().encode(index) { try? data.write(to: indexURL, options: .atomic) }
+        return removed
+    }
+
     func ownedBranches() throws -> [String: String] {
         let url = directory.appendingPathComponent("branches.json")
         guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
@@ -137,7 +276,13 @@ struct StateStore {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(record)
-        try data.write(to: directory.appendingPathComponent(record.id + ".json"), options: .atomic)
+        let filename = record.id + ".json"
+        try data.write(to: directory.appendingPathComponent(filename), options: .atomic)
         try data.write(to: directory.appendingPathComponent("latest.json"), options: .atomic)
+        var index =
+            (try? Data(contentsOf: indexURL)).flatMap { try? JSONDecoder().decode([String: HistoryIndexEntry].self, from: $0) }
+            ?? [:]
+        index[filename] = HistoryIndexEntry(id: record.id, branch: record.branch, started: record.started, filename: filename)
+        if let indexData = try? JSONEncoder().encode(index) { try? indexData.write(to: indexURL, options: .atomic) }
     }
 }

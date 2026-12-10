@@ -109,7 +109,7 @@ extension Configuration {
             selected = Mission(
                 name: url.deletingPathExtension().lastPathComponent, summary: "Custom prompt", markdown: try Missions.read(url),
                 completionCriteria: nil, origin: "prompt", sourcePath: url.path)
-        } else if let missionName {
+        } else if let missionName = mission.name {
             selected = try Missions.named(missionName, workspace: workspace, agent: agent)
         } else if let markdown = agent.mission, !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             selected = Mission(
@@ -124,7 +124,7 @@ extension Configuration {
         }
         return Mission(
             name: selected.name, summary: selected.summary, markdown: selected.markdown,
-            completionCriteria: completionCriteria ?? selected.completionCriteria, origin: selected.origin,
+            completionCriteria: mission.completionCriteria ?? selected.completionCriteria, origin: selected.origin,
             sourcePath: selected.sourcePath)
     }
 

@@ -1,4 +1,5 @@
 import Foundation
+import ProcessSupport
 
 /// Shared command handling. The executable owns process termination and build metadata.
 public enum AgentCLI {
@@ -17,7 +18,7 @@ public enum AgentCLI {
             Usage: \(agent.executableName) <command> [options]
 
             Commands:
-              init             \(scaffoldingEnabled ? "Create runtime config, or an agent package with init NAME" : "Create runtime configuration")
+              init             \(scaffoldingEnabled ? "Create runtime config (--preset NAME), or an agent package with init NAME" : "Create runtime configuration (--preset NAME)")
             \(sourceUpdateEnabled ? "  update           Update this executable from configured source" : "")
               run              Run a mission in the current workspace
               config           Print effective runtime configuration
@@ -26,6 +27,8 @@ public enum AgentCLI {
               stop             Request cancellation of the active session
               doctor           Check workspace, mission, harness, and verification
               mission list|NAME List discovered missions with origins, or print Markdown
+              task list|add|retry|skip
+                               Manage the workspace task queue
               harness          List built-in harness availability
               schedule         Manage generated daily schedule files
 
@@ -38,11 +41,14 @@ public enum AgentCLI {
               --harnesses NAMES                 Rotate harnesses in the given comma-separated order
               --reviewer NAME                   Independently evaluate verified results (optional)
               --format FORMAT                   human (default) or jsonl lifecycle events
-              --harness NAME                    codex, claude, pi, opencode, gemini, ollama, or custom
+              --harness NAME                    codex, claude, pi, opencode, gemini, ollama, openai, or custom
               --ollama-model NAME               Installed Ollama model with tool support
               --ollama-host URL                 Ollama server URL
+              --openai-model NAME               OpenAI-compatible chat model
+              --openai-host URL                 OpenAI-compatible base URL (default: https://api.openai.com/v1)
+              --openai-key-env NAME             Environment variable holding API key (default: OPENAI_API_KEY)
               --mode MODE                       standard, io, or tasks (default: \(agent.mode.rawValue))
-              --action ACTION                   commit, push, or pr (default: \(Configuration(agent: agent).gitAction.rawValue))
+              --action ACTION                   commit, push, or pr (default: \(Configuration(agent: agent).git.action.rawValue))
               --delivery DELIVERY               local or git (default: \(Configuration(agent: agent).delivery.rawValue))
               --branch NAME --base REV           Working branch and starting revision / PR base
               --force                           Adopt an existing target branch from its tip
@@ -55,8 +61,24 @@ public enum AgentCLI {
             Config options:
               --prompt                          Print the full prompt with instructions and recent history
 
+            History options:
+              --limit N                         Show only the newest N recorded iterations
+              --prune N                         Delete older records beyond the newest N
+
+            Init options:
+              --preset NAME                     Pre-configure verification/skips (auto, swift, rust, go, python, node)
+
+            Doctor options:
+              --check                           Run baseline and verification checks in the workspace
+
+            Task subcommands:
+              list                              List pending, active, done, and skipped tasks
+              add TITLE [--body TEXT]           Create the next numbered Markdown task in tasks/
+              retry                             Move the active wip/ task back to pending
+              skip                              Move the active wip/ task to skipped/
+
             Schedule subcommands:
-              add --at HH:MM --duration DURATION
+              add --at HH:MM --duration DURATION [--mission NAME] [--count N] [--mode MODE] [--delivery DELIVERY] [--harness NAME]
                                                 Generate a daily schedule (host local time)
               list                              List generated schedules
               remove ID                         Remove schedule files; unload native timers first
@@ -90,7 +112,7 @@ public enum AgentCLI {
             \(overview)\(examples)
 
             Inspect: \(name) config, \(name) config --prompt, \(name) status, \(name) history
-            Control: \(name) stop, \(name) doctor, \(name) harness, \(name) mission, \(name) schedule
+            Control: \(name) stop, \(name) doctor, \(name) harness, \(name) mission, \(name) task, \(name) schedule
             Setup: \(name) init\(sourceUpdateEnabled ? ", " + name + " update" : "")
 
             Full command and option reference: \(name) run --help
@@ -109,7 +131,7 @@ public enum AgentCLI {
         let help = helpText(
             agent: agent, sourceUpdateEnabled: sourceUpdate != nil, scaffoldingEnabled: scaffoldingVersion != nil, help: help)
 
-        if let scaffoldingVersion, arguments.first == "init", arguments.count > 1 {
+        if let scaffoldingVersion, arguments.first == "init", arguments.count > 1, arguments[1] != "--preset" {
             if arguments == ["init", "--help"] {
                 print(Scaffolding.help);
                 return 0
@@ -154,11 +176,13 @@ public enum AgentCLI {
         do {
             let args = arguments
             let commands = [
-                "update", "init", "run", "config", "status", "history", "stop", "doctor", "harness", "mission", "schedule",
+                "update", "init", "run", "config", "status", "history", "stop", "doctor", "harness", "mission", "task",
+                "schedule",
             ]
             let commandHelp =
                 args.last == "--help"
                 && ((args.count == 2 && commands.contains(args[0]))
+                    || (args.count == 3 && args[0] == "task" && ["list", "add", "retry", "skip"].contains(args[1]))
                     || (args.count == 3 && args[0] == "schedule" && ["add", "list", "remove"].contains(args[1])))
             if args.isEmpty || args == ["--help"] || args == ["-h"] || args == ["help"] || commandHelp {
                 print(commandHelp ? help : (overview ?? help))
@@ -188,8 +212,15 @@ public enum AgentCLI {
                         throw AgentError.message("Self-update is unavailable for this agent; rebuild from its source package")
                     }
                 case "init":
-                    guard args.count == 1 else { throw AgentError.message("init takes no options") }
-                    let destination = try Configuration(agent: agent).writeNew(at: directory, agent: agent)
+                    let configuration: Configuration
+                    if args == ["init"] {
+                        configuration = Configuration(agent: agent)
+                    } else if args.count == 3 && args[1] == "--preset" {
+                        configuration = try Configuration.preset(args[2], at: directory, agent: agent)
+                    } else {
+                        throw AgentError.message("Use init or init --preset NAME (auto, swift, rust, go, python, node)")
+                    }
+                    let destination = try configuration.writeNew(at: directory, agent: agent)
                     print("Created \(destination.path)")
                 case "mission":
                     guard args.count == 2 else { throw AgentError.message("Use mission list or mission NAME") }
@@ -206,17 +237,78 @@ public enum AgentCLI {
                             print("\(mission.name) [\(mission.origin)]: \(mission.summary)")
                         }
                     }
+                case "task":
+                    guard args.count >= 2, ["list", "add", "retry", "skip"].contains(args[1]) else {
+                        throw AgentError.message("Use task list, task add TITLE [--body TEXT], task retry, or task skip")
+                    }
+                    let workspace = try Workspace(at: directory)
+                    let configuration = try Configuration.load(workspace: workspace, agent: agent)
+                    switch args[1] {
+                    case "list":
+                        guard args.count == 2 else { throw AgentError.message("task list takes no options") }
+                        let snapshot = try TaskQueue.inspect(workspace: workspace, path: configuration.tasks.path)
+                        let relative = String(snapshot.root.path.dropFirst(workspace.root.path.count + 1))
+                        for name in snapshot.active { print("[active] \(relative)/wip/\(name)") }
+                        for name in snapshot.pending { print("[pending] \(relative)/\(name)") }
+                        for name in snapshot.done { print("[done] \(relative)/done/\(name)") }
+                        for name in snapshot.skipped { print("[skipped] \(relative)/skipped/\(name)") }
+                        if snapshot.active.isEmpty && snapshot.pending.isEmpty && snapshot.done.isEmpty
+                            && snapshot.skipped.isEmpty
+                        {
+                            print("No tasks in \(relative)/.")
+                        }
+                    case "add":
+                        let title: String
+                        let body: String?
+                        if args.count == 3 && args[2] != "--body" {
+                            title = args[2]
+                            body = nil
+                        } else if args.count == 5 && args[3] == "--body" {
+                            title = args[2]
+                            body = args[4]
+                        } else if args.count == 5 && args[2] == "--body" {
+                            body = args[3]
+                            title = args[4]
+                        } else {
+                            throw AgentError.message("Use task add TITLE [--body TEXT]")
+                        }
+                        let queue = try TaskQueue(
+                            workspace: workspace, path: configuration.tasks.path, reports: configuration.tasks.reports,
+                            templates: agent.templates)
+                        defer { queue.lock.release() }
+                        let relative = String(queue.root.path.dropFirst(workspace.root.path.count + 1))
+                        let filename = try queue.add(title: title, body: body)
+                        print("Created \(relative)/\(filename).")
+                    case "retry":
+                        guard args.count == 2 else { throw AgentError.message("task retry takes no options") }
+                        let queue = try TaskQueue(
+                            workspace: workspace, path: configuration.tasks.path, reports: configuration.tasks.reports,
+                            templates: agent.templates)
+                        defer { queue.lock.release() }
+                        let relative = String(queue.root.path.dropFirst(workspace.root.path.count + 1))
+                        if let name = try queue.retryActive() {
+                            print("Moved \(name) back to \(relative)/.")
+                        } else {
+                            print("No active task in \(relative)/wip/.")
+                        }
+                    case "skip":
+                        guard args.count == 2 else { throw AgentError.message("task skip takes no options") }
+                        let queue = try TaskQueue(
+                            workspace: workspace, path: configuration.tasks.path, reports: configuration.tasks.reports,
+                            templates: agent.templates)
+                        defer { queue.lock.release() }
+                        let relative = String(queue.root.path.dropFirst(workspace.root.path.count + 1))
+                        if let name = try queue.skipActive() {
+                            print("Moved \(name) to \(relative)/skipped/.")
+                        } else {
+                            print("No active task in \(relative)/wip/.")
+                        }
+                    default: break
+                    }
                 case "run":
                     // Recognize output format before loading configuration, including startup failures.
                     // Advance over values so guidance text cannot be mistaken for an option.
-                    var optionIndex = 1
-                    while optionIndex < args.count {
-                        let option = args[optionIndex]
-                        if option == "--format", optionIndex + 1 < args.count {
-                            structuredOutput = args[optionIndex + 1] == "jsonl"
-                        }
-                        optionIndex += ["--skip-checks", "--yolo", "--force"].contains(option) ? 1 : 2
-                    }
+                    structuredOutput = Self.detectStructuredFormat(in: args)
                     func report(_ message: String) { if !structuredOutput { print(message) } }
                     var configuration = try Configuration.load(workspace: Workspace(at: directory), agent: agent)
                     var yolo = false
@@ -229,17 +321,14 @@ public enum AgentCLI {
                         let option = args[index]
                         options.insert(option)
                         index += 1
-                        switch option {
-                        case "--skip-checks":
-                            skipChecks = true;
+                        if Self.runFlags.contains(option) {
+                            switch option {
+                            case "--skip-checks": skipChecks = true
+                            case "--yolo": yolo = true
+                            case "--force": force = true
+                            default: break
+                            }
                             continue
-                        case "--yolo":
-                            yolo = true;
-                            continue
-                        case "--force":
-                            force = true;
-                            continue
-                        default: break
                         }
                         guard index < args.count else {
                             throw AgentError.message(
@@ -253,7 +342,7 @@ public enum AgentCLI {
                                 throw AgentError.message("--format must be human or jsonl")
                             }
                             structuredOutput = value == "jsonl"
-                        case "--reviewer": configuration.reviewerHarness = value
+                        case "--reviewer": configuration.reviewer.harness = value
                         case "--duration", "--until":
                             guard deadline == nil else { throw AgentError.message("Specify only one execution window") }
                             deadline =
@@ -268,36 +357,39 @@ public enum AgentCLI {
                             guard let action = GitAction(rawValue: value) else {
                                 throw AgentError.message("--action must be commit, push, or pr")
                             }
-                            configuration.gitAction = action
+                            configuration.git.action = action
                         case "--delivery":
                             guard let delivery = Delivery(rawValue: value) else {
                                 throw AgentError.message("--delivery must be local or git")
                             }
                             configuration.delivery = delivery
-                        case "--branch": configuration.gitBranch = value
-                        case "--base": configuration.base = value
+                        case "--branch": configuration.git.branch = value
+                        case "--base": configuration.git.base = value
                         case "--prompt":
                             guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                                 throw AgentError.message("--prompt requires a nonempty path")
                             }
                             configuration.prompt = URL(fileURLWithPath: value, relativeTo: directory).standardizedFileURL.path
                         case "--instructions": configuration.instructions = value
-                        case "--identity": configuration.gitIdentity = value
-                        case "--ollama-model": configuration.ollamaModel = value
-                        case "--ollama-host": configuration.ollamaHost = value
-                        case "--completion-criteria": configuration.completionCriteria = value
+                        case "--identity": configuration.git.identity = value
+                        case "--ollama-model": configuration.harness.ollama.model = value
+                        case "--ollama-host": configuration.harness.ollama.host = value
+                        case "--openai-model": configuration.harness.openai.model = value
+                        case "--openai-host": configuration.harness.openai.baseURL = value
+                        case "--openai-key-env": configuration.harness.openai.apiKeyEnv = value
+                        case "--completion-criteria": configuration.mission.completionCriteria = value
                         case "--mission":
-                            configuration.missionName = value;
+                            configuration.mission.name = value;
                             configuration.prompt = nil
-                        case "--harnesses": configuration.harnesses = value.components(separatedBy: ",")
+                        case "--harnesses": configuration.harness.rotation = value.components(separatedBy: ",")
                         case "--harness":
-                            configuration.harness = value;
-                            configuration.harnesses = nil
+                            configuration.harness.name = value;
+                            configuration.harness.rotation = nil
                         case "--count":
                             guard let count = Int(value), count > 0 else {
                                 throw AgentError.message("--count requires a positive integer")
                             }
-                            configuration.maxIterations = count
+                            configuration.limits.maxIterations = count
                         default:
                             throw AgentError.message(
                                 "Unknown or incomplete option: \(option). See \(agent.executableName) --help.")
@@ -315,7 +407,8 @@ public enum AgentCLI {
                         request, onEvent: { event in if structuredOutput { writeEvent(event) } },
                         onHarnessesSelected: { names in
                             report(
-                                "Harnesses: \(names.joined(separator: ", ")). Up to \(configuration.maxIterations) iterations…")
+                                "Harnesses: \(names.joined(separator: ", ")). Up to \(configuration.limits.maxIterations) iterations…"
+                            )
                         }, onProgress: { message in FileHandle.standardError.write(Data((message + "\n").utf8)) }
                     ) { record in
                         report(
@@ -358,11 +451,13 @@ public enum AgentCLI {
                     if record.outcome == "completed", !record.terminal {
                         report(configuration.mode == .tasks ? "Task completed." : "Mission completed.")
                     }
-                    if records.count < configuration.maxIterations {
+                    if records.count < configuration.limits.maxIterations {
                         switch result.stopReason {
                         case .saturationLimit:
-                            report("Stopped after \(configuration.saturationLimit) consecutive attempts without a candidate.")
-                        case .failureLimit: report("Stopped after \(configuration.failureLimit) consecutive failures.")
+                            report(
+                                "Stopped after \(configuration.limits.saturationLimit) consecutive attempts without a candidate."
+                            )
+                        case .failureLimit: report("Stopped after \(configuration.limits.failureLimit) consecutive failures.")
                         default: break
                         }
                     }
@@ -379,12 +474,58 @@ public enum AgentCLI {
                     } else if args.count == 3 && args[1] == "remove" {
                         try scheduler.remove(args[2])
                         print("Removed schedule files. Unload any installed native timer first; see README.")
-                    } else if args.count == 6 && args[1] == "add" && args[2] == "--at" && args[4] == "--duration" {
+                    } else if args.count >= 6 && args[1] == "add" {
                         guard let executable = Bundle.main.executableURL?.path else {
                             throw AgentError.message("Cannot resolve executable path")
                         }
+                        var at: String?
+                        var duration: String?
+                        var mission: String?
+                        var count: Int?
+                        var mode: ExecutionMode?
+                        var delivery: Delivery?
+                        var harness: String?
+                        var index = 2
+                        while index < args.count {
+                            let option = args[index]
+                            index += 1
+                            guard index < args.count else {
+                                throw AgentError.message(
+                                    "Use schedule add --at HH:MM --duration 4h [--mission NAME] [--count N] [--mode MODE] [--delivery DELIVERY] [--harness NAME]"
+                                )
+                            }
+                            let value = args[index]
+                            index += 1
+                            switch option {
+                            case "--at": at = value
+                            case "--duration": duration = value
+                            case "--mission": mission = value
+                            case "--count":
+                                guard let parsed = Int(value), parsed > 0 else {
+                                    throw AgentError.message("--count requires a positive integer")
+                                }
+                                count = parsed
+                            case "--mode":
+                                guard let parsed = ExecutionMode(rawValue: value) else {
+                                    throw AgentError.message("--mode must be standard, io, or tasks")
+                                }
+                                mode = parsed
+                            case "--delivery":
+                                guard let parsed = Delivery(rawValue: value) else {
+                                    throw AgentError.message("--delivery must be local or git")
+                                }
+                                delivery = parsed
+                            case "--harness": harness = value
+                            default: throw AgentError.message("Unknown schedule option: \(option)")
+                            }
+                        }
+                        guard let at, let duration else {
+                            throw AgentError.message(
+                                "Use schedule add --at HH:MM --duration 4h, schedule list, or schedule remove ID")
+                        }
                         let schedule = try scheduler.add(
-                            repository: directory, executable: executable, at: args[3], duration: args[5])
+                            repository: directory, executable: executable, at: at, duration: duration, mission: mission,
+                            count: count, mode: mode, delivery: delivery, harness: harness)
                         print(
                             "Created \(schedule.id) in \(scheduler.directory.path). Install its native scheduler file or invoke its .sh manually; see README."
                         )
@@ -426,7 +567,8 @@ public enum AgentCLI {
                         } catch { print("\(adapter.name): unavailable (\(error))") }
                     }
                 case "doctor":
-                    guard args.count == 1 else { throw AgentError.message("doctor takes no options") }
+                    let runChecks = args == ["doctor", "--check"]
+                    guard args == ["doctor"] || runChecks else { throw AgentError.message("Use doctor or doctor --check") }
                     let diagnostics = try runner.diagnose(at: directory)
                     let configuration = diagnostics.configuration
                     warnIfVerificationIsUnset(configuration)
@@ -436,12 +578,37 @@ public enum AgentCLI {
                     print(
                         "Workspace (\(diagnostics.isGit ? "Git" : "ordinary directory")) and mission OK. Harnesses: \(diagnostics.harnesses.joined(separator: ", ")). Baseline: \(describe(configuration.baseline) ?? "same as verification"). Verification: \(describe(configuration.verification) ?? (!configuration.verificationCommands(at: directory).isEmpty ? "swift test (automatic)" : "skipped"))"
                     )
+                    if runChecks {
+                        let checkResults = try runner.diagnoseChecks(at: directory, configuration: configuration)
+                        for item in checkResults.baseline { print("[baseline] \(item.command): exit \(item.status)") }
+                        for item in checkResults.verification { print("[verification] \(item.command): exit \(item.status)") }
+                        if (checkResults.baseline + checkResults.verification).contains(where: { $0.status != 0 }) { return 1 }
+                    }
                 case "history":
-                    guard args.count == 1 else { throw AgentError.message("history takes no options") }
-                    for record in try runner.history(at: directory) {
-                        print(
-                            "\(record.started) \(record.outcome) \(record.branch) \(record.commit ?? "") [\(record.harness)] [\(record.id)]\(record.review.map { " [review: " + $0.outcome + "]" } ?? "")"
-                        )
+                    var limit: Int?
+                    var pruneCount: Int?
+                    if args.count == 3, args[1] == "--limit" {
+                        guard let value = Int(args[2]), value > 0 else {
+                            throw AgentError.message("--limit requires a positive integer")
+                        }
+                        limit = value
+                    } else if args.count == 3, args[1] == "--prune" {
+                        guard let value = Int(args[2]), value >= 0 else {
+                            throw AgentError.message("--prune requires a non-negative integer")
+                        }
+                        pruneCount = value
+                    } else if args.count != 1 {
+                        throw AgentError.message("Use history, history --limit N, or history --prune N")
+                    }
+                    if let pruneCount {
+                        let removed = try runner.pruneHistory(at: directory, keeping: pruneCount)
+                        print("Pruned \(removed) historical record(s).")
+                    } else {
+                        for record in try runner.history(at: directory, limit: limit) {
+                            print(
+                                "\(record.started) \(record.outcome) \(record.branch) \(record.commit ?? "") [\(record.harness)] [\(record.id)]\(record.review.map { " [review: " + $0.outcome + "]" } ?? "")"
+                            )
+                        }
                     }
                 case "status":
                     guard args.count == 1 else { throw AgentError.message("status takes no options") }
@@ -481,13 +648,24 @@ public enum AgentCLI {
         return 0
 
     }
+    private static let runFlags: Set<String> = ["--skip-checks", "--yolo", "--force"]
+
+    static func detectStructuredFormat(in arguments: [String]) -> Bool {
+        var index = 1
+        var structured = false
+        while index < arguments.count {
+            let option = arguments[index]
+            if option == "--format", index + 1 < arguments.count { structured = arguments[index + 1] == "jsonl" }
+            index += runFlags.contains(option) ? 1 : 2
+        }
+        return structured
+    }
 }
 
 enum CLISignals {
-    nonisolated(unsafe) static var requested: Int32 = 0
-    static func install() {
-        requested = 0
-        signal(SIGINT) { _ in CLISignals.requested = 1 }
-        signal(SIGTERM) { _ in CLISignals.requested = 1 }
+    static var requested: Int32 {
+        get { swift_agent_signal_requested() }
+        set { swift_agent_set_signal_requested(newValue) }
     }
+    static func install() { swift_agent_install_signals() }
 }

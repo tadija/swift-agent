@@ -85,7 +85,9 @@ public struct SourceUpdater {
         try files.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? files.removeItem(at: temporary) }
         let source = temporary.appendingPathComponent("source")
-        func checkCancellation() throws { guard !ExecutionContext.isCancellationRequested else { throw AgentError.message("Update cancelled") } }
+        func checkCancellation() throws {
+            guard !ExecutionContext.isCancellationRequested else { throw AgentError.message("Update cancelled") }
+        }
         func checked(_ arguments: [String], at directory: URL) throws -> String {
             try checkCancellation()
             let result = try run(arguments, directory)
@@ -96,7 +98,7 @@ public struct SourceUpdater {
             guard !result.outputTruncated, result.outputIsUTF8 else {
                 throw AgentError.message("Update command output is truncated or not UTF-8")
             }
-            return result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         onProgress("Fetching \(agent.name) source (\(configuration.reference))…")
         _ = try checked(["git", "clone", "--no-checkout", "--", configuration.repository, source.path], at: temporary)

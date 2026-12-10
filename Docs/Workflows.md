@@ -9,7 +9,7 @@ mechanisms. They are optional; standard and IO runs retain their defaults.
 swag run --mission documentation --harness codex --reviewer claude --count 3
 ```
 
-`reviewerHarness` selects one reviewer independently of `harness` or `harnesses`.
+`reviewer.harness` selects one reviewer independently of `harness.name` or `harness.rotation`.
 The reviewer is detected before execution and does not consume rotation slots.
 It runs after all configured final verification commands pass, before delivery.
 No-candidate attempts are not reviewed unless they claim finite completion.
@@ -42,8 +42,10 @@ For a custom reviewer, configure its command separately from the executor:
 
 ```json
 {
-  "reviewerHarness": "custom",
-  "reviewerCommand": ["my-reviewer", "{prompt}"]
+  "reviewer": {
+    "harness": "custom",
+    "command": ["my-reviewer", "{prompt}"]
+  }
 }
 ```
 
@@ -65,16 +67,24 @@ Review is optional and complements verification. Save shared run settings in
 
 ```json
 {
-  "missionName": "documentation",
-  "harnesses": ["codex", "claude"],
-  "reviewerHarness": "claude",
-  "maxIterations": 6,
+  "mission": {
+    "name": "documentation"
+  },
+  "harness": {
+    "rotation": ["codex", "claude"]
+  },
+  "reviewer": {
+    "harness": "claude"
+  },
+  "limits": {
+    "maxIterations": 6
+  },
   "verification": ["python3 -m unittest discover -s tests"]
 }
 ```
 
 Use checks appropriate to the workspace. A product with an embedded mission can
-omit `missionName` to keep its default assignment. The executor rotates while the
+omit `mission.name` to keep its default assignment. The executor rotates while the
 reviewer stays fixed. CLI options override saved values; for example,
 `--harness codex` replaces the configured rotation for one run. Each invocation
 of an executor or reviewer starts a fresh conversation.
@@ -138,7 +148,7 @@ swag run --mode tasks --count 10
 swag run --mode tasks --delivery git --action push --count 10
 ```
 
-Reports are enabled by default. Set `"taskReports": false` in `swag.json`
+Reports are enabled by default. Set `"tasks": {"reports": false}` in `swag.json`
 to disable both per-task reports and `tasks-report.md`. Existing reports are left
 untouched, and report templates are not loaded when reporting is disabled.
 Task execution, lifecycle moves, and execution history still work normally.
@@ -221,11 +231,19 @@ The default queue discovers `tasks/` case-insensitively, with an optional leadin
 dot, so `Tasks/`, `.tasks/`, and `.TASKS/` work too. The existing spelling is used
 for lifecycle moves, events, history, reports, and protected paths. If no match exists,
 `tasks/` is created. Multiple variants produce an ambiguity error.
-A nondefault `tasksPath` selects an exact relative queue path without discovery. The engine rejects
+A nondefault `tasks.path` selects an exact relative queue path without discovery. The engine rejects
 traversal, symlink paths, multiple active files, and destination overwrites. An
 exclusive queue lock serializes cooperating products/data roots sharing that
 physical queue. The hidden `.swag-tasks.lock` file is persistent and can be
 ignored by Git. Locks are released by the OS after interruption. Task lifecycle
 operations do not replace OS isolation or protect against arbitrary shell commands
 and concurrent manual edits; avoid editing an active queue. Ordinary direct runs
-can leave rejected executor edits behind.
+can leave rejected executor edits behind. Use `swag task` to inspect and manage
+the queue safely:
+
+```sh
+swag task list
+swag task add "Fix edge case in parser" --body "Handle empty lines cleanly."
+swag task retry
+swag task skip
+```

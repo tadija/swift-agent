@@ -29,7 +29,7 @@ AGENT
 chmod +x "$fixture/bin/documenter"
 export PATH="$fixture/bin:$PATH"
 printf '%s\n' 'DOCUMENTATION_MISSION: improve one usage example.' > "$fixture/mission.md"
-printf '%s\n' '{"delivery":"git","gitAction":"commit","gitBranch":"swag/project","harness":"custom","customCommand":["documenter","{prompt}"],"verification":["test -s README.md"]}' > swag.json
+printf '%s\n' '{"delivery":"git","git":{"action":"commit","branch":"swag/project"},"harness":{"name":"custom","customCommand":["documenter","{prompt}"]},"verification":["test -s README.md"]}' > swag.json
 mkdir nested
 (cd nested && "$agent" run --prompt ../../mission.md --count 2 --duration 1m) > "$fixture/run"
 grep -q 'committed on swag/project' "$fixture/run"
@@ -41,7 +41,7 @@ grep -q 'no_candidate on swag/project' "$fixture/run"
 grep -q committed "$fixture/history"
 [ -d "$XDG_DATA_HOME/swag/repositories" ]
 # Persistent mission uses the repository root even from a nested directory.
-printf '%s\n' '{"delivery":"git","gitAction":"commit","gitBranch":"swag/project","prompt":"../mission.md","harness":"custom","customCommand":["documenter","{prompt}"],"verification":["true"]}' > swag.json
+printf '%s\n' '{"delivery":"git","git":{"action":"commit","branch":"swag/project"},"prompt":"../mission.md","harness":{"name":"custom","customCommand":["documenter","{prompt}"]},"verification":["true"]}' > swag.json
 (cd nested && "$agent" config --prompt) > "$fixture/preview"
 grep -q DOCUMENTATION_MISSION "$fixture/preview"
 "$agent" run > "$fixture/configured-run"

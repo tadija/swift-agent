@@ -4,16 +4,25 @@ struct Planner {
     static var executionContract: String { TemplateCatalog.bundled.text("planner.execution") }
 
     static func completionContext(_ configuration: Configuration?, templates: TemplateCatalog = .bundled) -> String {
-        guard let criteria = configuration?.completionCriteria else {
+        guard let criteria = configuration?.mission.completionCriteria else {
             return "Continuous mission: continue working toward the mission; do not claim mission completion."
         }
         return templates.renderKnown("planner.completion", values: ["criteria": criteria])
     }
 
     static func claimsCompletion(_ response: String, configuration: Configuration) -> Bool {
-        configuration.completionCriteria != nil
-            && response.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n").last
-                == "SWIFT_AGENT_MISSION_COMPLETE"
+        guard configuration.mission.completionCriteria != nil else { return false }
+        let lines = response.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter {
+            !$0.isEmpty
+        }
+        return lines.last == "SWIFT_AGENT_MISSION_COMPLETE"
+    }
+
+    static func summary(from response: String) -> String {
+        let first = response.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first {
+            !$0.isEmpty && $0 != "SWIFT_AGENT_MISSION_COMPLETE"
+        }
+        return first.map { String($0.prefix(100)) } ?? "Improve workspace"
     }
 
     static func prompt(
@@ -29,13 +38,13 @@ struct Planner {
         case .standard: modeContract = templates.renderKnown("planner.standard")
         case .io: modeContract = templates.renderKnown("planner.io")
         case .tasks:
-            modeContract = templates.renderKnown("planner.tasks", values: ["tasks_path": configuration?.tasksPath ?? "tasks"])
+            modeContract = templates.renderKnown("planner.tasks", values: ["tasks_path": configuration?.tasks.path ?? "tasks"])
         }
         let delivery =
             configuration.map {
                 $0.delivery == .local
                     ? "Delivery: local filesystem changes; SwiftAgent does not commit."
-                    : "Delivery: Git \($0.gitAction.rawValue), handled by SwiftAgent."
+                    : "Delivery: Git \($0.git.action.rawValue), handled by SwiftAgent."
             } ?? ""
         return templates.renderKnown(
             "planner.prompt",

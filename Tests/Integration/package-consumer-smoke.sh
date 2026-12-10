@@ -71,7 +71,7 @@ git init -q -b main
 git config user.name Fixture
 git config user.email fixture@example.invalid
 printf 'Initial\n' > README.md
-printf '%s\n' '{"harness":"custom","customCommand":["documenter","{prompt}"],"verification":["test -s README.md"]}' > doc-agent.json
+printf '%s\n' '{"harness":{"name":"custom","customCommand":["documenter","{prompt}"]},"verification":["test -s README.md"]}' > doc-agent.json
 git add .
 git commit -qm Initial
 "$fixture/doc-agent" run > "$fixture/run"
@@ -90,7 +90,7 @@ grep -q 'Do not commit, push' "$CONSUMER_PROMPT_CAPTURE"
 # Runtime CLI and configuration identities override the declarative product default.
 CONSUMER_DOCUMENTATION='Use the Git identity' "$fixture/doc-agent" run --identity git > "$fixture/git-identity"
 [ "$(git show -s --format='%an <%ae>' doc-agent/project)" = 'Fixture <fixture@example.invalid>' ]
-printf '%s\n' '{"gitIdentity":"Configured Author <configured@example.invalid>","harness":"custom","customCommand":["documenter","{prompt}"],"verification":["test -s README.md"]}' > doc-agent.json
+printf '%s\n' '{"git":{"identity":"Configured Author <configured@example.invalid>"},"harness":{"name":"custom","customCommand":["documenter","{prompt}"]},"verification":["test -s README.md"]}' > doc-agent.json
 CONSUMER_DOCUMENTATION='Use the configured identity' "$fixture/doc-agent" run > "$fixture/config-identity"
 [ "$(git show -s --format='%an <%ae>' doc-agent/project)" = 'Configured Author <configured@example.invalid>' ]
 printf 'External package consumer smoke test passed\n'

@@ -26,6 +26,7 @@ struct OllamaTools {
         }
         let path: [String: String] = ["type": "string", "description": "Path relative to the workspace root"]
         let text: [String: String] = ["type": "string"]
+        let boolean: [String: String] = ["type": "boolean"]
         let result = [
             tool(
                 "list_files",
@@ -37,8 +38,11 @@ struct OllamaTools {
                 ["path": path, "start_line": ["type": "integer"], "line_count": ["type": "integer"]], ["path"]),
             tool(
                 "search",
-                "Search files for a literal, case-sensitive string, optionally below a directory. Returns up to 100 matching lines.",
-                ["query": text, "path": path], ["query"]),
+                "Search files for a literal string or regular expression, optionally below a directory or matching a filename glob. Returns up to 100 matching lines.",
+                [
+                    "query": text, "path": path, "regex": boolean, "case_insensitive": boolean,
+                    "file_pattern": ["type": "string", "description": "Optional glob pattern such as *.swift"],
+                ], ["query"]),
             tool(
                 "write_file",
                 "Create or replace a UTF-8 file. Read existing files first; preserve unrelated content. No symlinks or protected paths.",
@@ -46,6 +50,10 @@ struct OllamaTools {
             tool(
                 "replace_text", "Replace exactly one occurrence of old_text in a UTF-8 file. Fails if missing or ambiguous.",
                 ["path": path, "old_text": text, "new_text": text], ["path", "old_text", "new_text"]),
+            tool(
+                "edit_lines", "Replace an inclusive 1-based line range in a UTF-8 file with new_text. Read the file first.",
+                ["path": path, "start_line": ["type": "integer"], "end_line": ["type": "integer"], "new_text": text],
+                ["path", "start_line", "end_line", "new_text"]),
         ]
         return result + [
             tool(
@@ -86,13 +94,52 @@ struct OllamaTools {
         case "search":
             let query = try string("query")
             guard !query.isEmpty else { throw AgentError.message("Search query must not be empty") }
+            func bool(_ key: String) throws -> Bool {
+                guard let raw = arguments[key] else { return false }
+                guard let value = raw as? Bool else { throw AgentError.message("Expected boolean argument: \(key)") }
+                return value
+            }
+            let useRegex = try bool("regex")
+            let caseInsensitive = try bool("case_insensitive")
+            let filePattern: String?
+            if let rawPattern = arguments["file_pattern"] {
+                guard let pattern = rawPattern as? String, !pattern.isEmpty else {
+                    throw AgentError.message("file_pattern must be a nonempty string")
+                }
+                filePattern = pattern
+            } else {
+                filePattern = nil
+            }
+            let expression: NSRegularExpression?
+            if useRegex {
+                do {
+                    expression = try NSRegularExpression(pattern: query, options: caseInsensitive ? [.caseInsensitive] : [])
+                } catch { throw AgentError.message("Invalid search regular expression: \(error.localizedDescription)") }
+            } else {
+                expression = nil
+            }
             var matches: [String] = []
             for path in try files(below: arguments["path"] as? String ?? ".") {
                 try checkBudget()
+                if let filePattern {
+                    let filename = URL(fileURLWithPath: path).lastPathComponent
+                    guard fnmatch(filePattern, path, 0) == 0 || fnmatch(filePattern, filename, 0) == 0 else { continue }
+                }
                 guard let content = try? read(path: path) else { continue }
-                for (line, text) in content.components(separatedBy: "\n").enumerated() where text.contains(query) {
-                    matches.append("\(path):\(line + 1): \(text)")
-                    if matches.count >= 100 { return Self.bounded(matches.joined(separator: "\n") + "\n[100 match limit]") }
+                for (line, text) in content.components(separatedBy: "\n").enumerated() {
+                    let matched: Bool
+                    if let expression {
+                        let range = NSRange(text.startIndex..., in: text)
+                        matched = expression.firstMatch(in: text, range: range) != nil
+                    } else if caseInsensitive {
+                        matched = text.range(of: query, options: .caseInsensitive) != nil
+                    } else {
+                        matched = text.contains(query)
+                    }
+                    if matched {
+                        matches.append("\(path):\(line + 1): \(text)")
+                        if matches.count >= 100 { return Self.bounded(matches.joined(separator: "\n") + "\n[100 match limit]") }
+                    }
                 }
             }
             return Self.bounded(matches.joined(separator: "\n"))
@@ -109,6 +156,19 @@ struct OllamaTools {
             }
             try write(path: path, content: content.replacingOccurrences(of: old, with: new))
             return "Text replaced"
+        case "edit_lines":
+            let path = try string("path")
+            let newText = try string("new_text")
+            guard let start = arguments["start_line"] as? Int, let end = arguments["end_line"] as? Int, start > 0, end >= start
+            else { throw AgentError.message("Invalid line range") }
+            var lines = try read(path: path).components(separatedBy: "\n")
+            guard end <= lines.count else {
+                throw AgentError.message("Line range \(start)-\(end) exceeds file line count (\(lines.count))")
+            }
+            let replacement = newText.isEmpty ? [] : newText.components(separatedBy: "\n")
+            lines.replaceSubrange((start - 1)...(end - 1), with: replacement)
+            try write(path: path, content: lines.joined(separator: "\n"))
+            return "Lines \(start)-\(end) updated"
         case "run_command":
             let result = try commands.run(
                 "/bin/sh", ["-c", try string("command")], cwd: root,
@@ -128,9 +188,7 @@ struct OllamaTools {
         let base = root.standardizedFileURL.resolvingSymlinksInPath()
         var url = base
         for part in parts where !part.isEmpty && part != "." {
-            guard url != base || part.lowercased() != ".git" else {
-                throw AgentError.message("Git metadata path: \(path)")
-            }
+            guard url != base || part.lowercased() != ".git" else { throw AgentError.message("Git metadata path: \(path)") }
             url.appendPathComponent(part)
             if let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
                 attributes[.type] as? FileAttributeType == .typeSymbolicLink

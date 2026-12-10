@@ -2,9 +2,7 @@ import XCTest
 @testable import SwiftAgentKit
 
 final class ProcessTests: XCTestCase {
-    override func invokeTest() {
-        ExecutionContext.$isRequested.withValue({ CLISignals.requested != 0 }) { super.invokeTest() }
-    }
+    override func invokeTest() { ExecutionContext.$isRequested.withValue({ CLISignals.requested != 0 }) { super.invokeTest() } }
     private var directory: URL!
     private let commands = CommandRunner()
 
@@ -50,7 +48,9 @@ final class ProcessTests: XCTestCase {
         try Data().write(to: marker)
 
         let start = Date()
-        _ = try ExecutionContext.$stopFile.withValue(marker) { try commands.run("/bin/sh", ["-c", "sleep 30"], cwd: directory) }
+        _ = try ExecutionContext.$stopFile.withValue(marker) {
+            try commands.run("/bin/sh", ["-c", "sleep 30"], cwd: directory)
+        }
         XCTAssertLessThan(Date().timeIntervalSince(start), 3)
     }
 
@@ -67,5 +67,14 @@ final class ProcessTests: XCTestCase {
         let result = try commands.run("/bin/sh", ["-c", "sleep 30"], cwd: directory, timeout: 0.05)
         XCTAssertTrue(result.timedOut)
         XCTAssertLessThan(Date().timeIntervalSince(start), 3)
+    }
+
+    func testSeparateStdoutAndStderrCapture() throws {
+        let result = try commands.run("/bin/sh", ["-c", "printf 'out-line\\n'; printf 'err-warning\\n' >&2"], cwd: directory)
+        XCTAssertEqual(result.status, 0)
+        XCTAssertEqual(result.stdout, "out-line\n")
+        XCTAssertEqual(result.stderr, "err-warning\n")
+        XCTAssertTrue(result.output.contains("out-line\n"))
+        XCTAssertTrue(result.output.contains("err-warning\n"))
     }
 }

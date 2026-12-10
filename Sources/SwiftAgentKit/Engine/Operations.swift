@@ -29,6 +29,12 @@ public struct WorkspaceDiagnostics {
     public let reviewer: String?
 }
 
+public struct DiagnosticCheckResult: Sendable {
+    public let command: String
+    public let status: Int32
+    public let output: String
+}
+
 extension Runner {
     /// Resolve the mission and probe every configured harness without executing an iteration.
     public func diagnose(at directory: URL) throws -> WorkspaceDiagnostics {
@@ -42,5 +48,24 @@ extension Runner {
         for harness in harnesses { try harness.detect(in: directory) }
         return WorkspaceDiagnostics(
             configuration: configuration, isGit: workspace.isGit, harnesses: harnesses.map(\.name), reviewer: reviewer?.name)
+    }
+
+    /// Execute resolved baseline and verification commands directly against the workspace for `doctor --check`.
+    public func diagnoseChecks(
+        at directory: URL, configuration: Configuration
+    ) throws -> (baseline: [DiagnosticCheckResult], verification: [DiagnosticCheckResult]) {
+        let runner = CommandRunner()
+        let verificationCommands = configuration.verificationCommands(at: directory)
+        let baselineCommands = configuration.baseline ?? verificationCommands
+        func runAll(_ commands: [String]) throws -> [DiagnosticCheckResult] {
+            try commands.map { command in
+                let result = try runner.run(
+                    "/bin/sh", ["-c", command], cwd: directory, timeout: configuration.limits.timeoutSeconds)
+                return DiagnosticCheckResult(command: command, status: result.status, output: result.output)
+            }
+        }
+        let baselineResults = try runAll(baselineCommands)
+        let verificationResults = baselineCommands == verificationCommands ? baselineResults : try runAll(verificationCommands)
+        return (baselineResults, verificationResults)
     }
 }

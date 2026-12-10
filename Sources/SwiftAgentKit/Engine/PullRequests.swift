@@ -16,7 +16,7 @@ struct PullRequests {
         guard result.status == 0, !result.outputTruncated, result.outputIsUTF8 else {
             throw AgentError.message("GitHub CLI failed: \(result.output)")
         }
-        return result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     func check(repository: Workspace, timeout: TimeInterval) throws {

@@ -8,7 +8,8 @@ accepted changes. Improve a project, refine artifacts, or process queued tasks i
 a Git repository or an ordinary directory.
 
 Choose Codex, Claude Code, Pi, OpenCode, Gemini,
-[native Ollama](Docs/Configuration.md#ollama), or a custom command.
+[native Ollama](Docs/Configuration.md#ollama),
+[OpenAI-compatible endpoints](Docs/Configuration.md#openai-compatible-endpoints), or a custom command.
 The toolkit has no external Swift package dependencies.
 
 [Install SwiftAgent](Docs/Installation.md) with Homebrew, a binary download, or a source build.
@@ -24,7 +25,8 @@ swag mission documentation
 swag run --mission documentation --count 3
 
 swag status
-swag history
+swag history --limit 20
+swag doctor --check
 ```
 
 Changes stay local by default. Git workspaces use isolated worktrees; ordinary
@@ -49,8 +51,8 @@ swag run --prompt mission.md --count 3
 swag run --mission documentation --instructions "Focus on setup and troubleshooting."
 swag config --prompt
 
-# Generate workspace configuration or stop an active run.
-swag init
+# Generate workspace configuration (or use a language preset) and stop an active run.
+swag init --preset auto
 swag stop
 ```
 
@@ -65,8 +67,10 @@ execution limits or repeated empty attempts or failures. See
 Mode selects the work to process; delivery selects how accepted changes are saved.
 
 ```sh
-# Refine output artifacts or process queued Markdown assignments.
+# Refine output artifacts or manage and run queued Markdown assignments.
 swag run --mission release-notes --mode io --count 5
+swag task add "Fix parser edge case" --body "Handle empty lines cleanly."
+swag task list
 swag run --mode tasks --count 10
 
 # Commit to a chosen branch or open a pull request (requires gh).

@@ -9,8 +9,10 @@ Worktrees isolate proposed edits. Harnesses and verification commands still run 
 Each iteration starts a fresh agent with recent tasks, failures and changed paths from the target branch. SwiftAgent stops after two consecutive empty attempts, three consecutive failures, cancellation, timeout, or an error that needs attention. Running again uses the selected delivery and branch; local delivery defaults to the current branch. Specialized products may choose a default commit branch. To use a different target, pass `--branch`; see recovery below for branch ownership checks.
 
 `swag doctor` checks that the workspace, resolved mission, verification configuration,
-and selected harness are usable. It does not execute project checks or verify harness
-authentication. Configure a persistent mission before using it with the generic CLI.
+and selected harness are usable. Pass `swag doctor --check` to execute the resolved
+baseline and verification commands against the workspace. Without `--check`, it does
+not run project checks or verify harness authentication. Configure a persistent mission
+before using it with the generic CLI.
 
 ## Overnight operation
 
@@ -18,8 +20,9 @@ authentication. Configure a persistent mission before using it with the generic 
 swag run --count 100 --until 04:00
 swag run --count 100 --duration 4h
 swag stop
-swag history
-swag doctor
+swag history --limit 20
+swag history --prune 100
+swag doctor --check
 ```
 
 Time windows cap active work as well as iteration starts; the smaller of the
@@ -40,12 +43,15 @@ Cost budgets are unavailable because the adapters do not expose reliable normali
 
 ```sh
 swag schedule add --at 00:00 --duration 4h
+swag schedule add --at 02:00 --duration 2h --mission documentation --count 5 --delivery git
 swag schedule list
 ```
 
 Definitions and executable wrappers live in `$XDG_DATA_HOME/swag/schedules`.
-Creation prepares files without enabling a service. The wrapper captures the
-repository and executable paths, honors the configured `maxIterations` (default 1) and uses the current
+Creation prepares files without enabling a service. `schedule add` accepts optional
+`--mission`, `--count`, `--mode`, `--delivery`, and `--harness` flags (and forwards
+available provider API environment variables into the wrapper). The wrapper captures the
+repository and executable paths, honors the configured `limits.maxIterations` (default 1) and uses the current
 repository configuration at execution time. Keep the installed SwiftAgent executable at
 a stable absolute path. Native services need the harness executable on their PATH
 and existing noninteractive authentication. Test the generated `.sh` manually
@@ -109,7 +115,9 @@ Normal rejected attempts discard their isolated
 changes after saving bounded diagnostics, as required by the verification contract.
 
 History JSON records retain bounded harness summaries and check outputs, IDs,
-SHAs, paths and timings. Records are retained indefinitely for audit; native
+SHAs, paths and timings, indexed in `index.json` for fast `recent` and `history --limit N`
+queries. Records are retained until pruned with `swag history --prune N` (which preserves
+the latest record and any active `"running"` record); native
 schedule output logs should be rotated by the operator. They may contain sensitive
 repository output. Older records remain readable without rewriting stored files:
 missing or null session IDs use the record ID, harness names use `unknown`,
@@ -161,7 +169,9 @@ ordinary standard/tasks runs can retain executor edits after rejection; inspect
 them before retrying. Reviewer changes stay in a disposable copy and are not delivered.
 
 An active task remains in `tasks/wip/` after an interrupted or exhausted run.
-Restart with the same invocation workspace and delivery settings to resume it.
+Use `swag task list` to inspect queue state, `swag task retry` to move an active task
+back to pending, `swag task skip` to move it to `tasks/skipped/`, or `swag task add`
+to queue a new numbered task. Restart with the same invocation workspace and delivery settings to resume an active task.
 If push/PR failed, the existing publication retry path can deliver the retained
 commit before the task finishes. A terminal `task_transition_failed` means delivery
 may already have succeeded: inspect the active task and destination collision,

@@ -50,12 +50,17 @@ cd "$fixture/project"
 cp swag.json "$fixture/defaults.json"
 if "$agent" init > "$fixture/existing-init" 2>&1; then exit 1; fi
 cmp swag.json "$fixture/defaults.json"
+mkdir "$fixture/preset-node"
+printf '{}\n' > "$fixture/preset-node/package.json"
+(cd "$fixture/preset-node" && "$agent" init --preset auto) > "$fixture/preset-init"
+grep -q '"npm test"' "$fixture/preset-node/swag.json"
+grep -q '"node_modules"' "$fixture/preset-node/swag.json"
 # Scaffold errors use stderr, including when the requested destination is invalid.
 if "$agent" init ../bad > "$fixture/init-out" 2> "$fixture/init-error"; then exit 1; fi
 [ ! -s "$fixture/init-out" ]
 grep -q 'swag init:' "$fixture/init-error"
 if "$agent" init ../invalid > "$fixture/invalid-init" 2>&1; then exit 1; fi
-for command in init update run config status history stop doctor harness schedule; do
+for command in init update run config status history stop doctor harness task schedule; do
   "$agent" "$command" --help > "$fixture/command-help"
   if [ "$command" = init ]; then
     grep -q 'init IDENTIFIER' "$fixture/command-help"
@@ -89,7 +94,7 @@ rm -rf relative-config
 # The generic executable requires an explicit mission. Global paths still resolve at repo root.
 printf 'FIXTURE_MISSION: improve one fixture.\n' > "$fixture/default-mission.md"
 mkdir -p "$XDG_CONFIG_HOME/swag"
-printf '%s\n' '{"prompt":"../default-mission.md","delivery":"git","gitAction":"commit","gitBranch":"swag/project"}' > "$XDG_CONFIG_HOME/swag/config.json"
+printf '%s\n' '{"prompt":"../default-mission.md","delivery":"git","git":{"action":"commit","branch":"swag/project"}}' > "$XDG_CONFIG_HOME/swag/config.json"
 "$agent" config > "$fixture/config-instructions"
 grep -q 'CONFIG_INSTRUCTIONS_MUST_BE_OVERRIDDEN' "$fixture/config-instructions"
 "$agent" config --prompt > "$fixture/prompt-preview"
@@ -170,7 +175,7 @@ printf '%s\n' '{"prompt":null}' > swag.json
 if "$agent" config --prompt > "$fixture/default-prompt" 2>&1; then exit 1; fi
 grep -q 'A mission is required' "$fixture/default-prompt"
 rm repo-mission.md
-printf '%s\n' '{"prompt":"../default-mission.md","delivery":"git","gitAction":"commit","gitBranch":"swag/project"}' > "$XDG_CONFIG_HOME/swag/config.json"
+printf '%s\n' '{"prompt":"../default-mission.md","delivery":"git","git":{"action":"commit","branch":"swag/project"}}' > "$XDG_CONFIG_HOME/swag/config.json"
 cp "$fixture/prompt-config-backup" swag.json
 for harness in claude pi opencode gemini custom; do
   cat > "$fixture/bin/$harness" <<'HARNESS'
@@ -207,7 +212,7 @@ esac
 case "$1" in *FIXTURE_MISSION*) exit 0;; *) exit 2;; esac
 HARNESS
   chmod +x "$fixture/bin/$harness"
-  printf '%s\n' '{"harness":"codex","customCommand":["custom","{cwd}","{prompt}"],"verification":["test -s value.txt"]}' > swag.json
+  printf '%s\n' '{"harness":{"name":"codex","customCommand":["custom","{cwd}","{prompt}"]},"verification":["test -s value.txt"]}' > swag.json
   "$agent" run --harness "$harness" > "$fixture/$harness.out"
   grep -q 'no_candidate on' "$fixture/$harness.out"
   if [ "$harness" != custom ]; then
@@ -229,14 +234,19 @@ SWIFT_AGENT_TEST_YOLO=1 "$agent" run --harness codex --yolo > "$fixture/codex-yo
 grep -q 'no_candidate on' "$fixture/codex-yolo"
 "$agent" history > "$fixture/history"
 grep -q committed "$fixture/history"
+[ "$("$agent" history --limit 1 | wc -l | tr -d ' ')" = 1 ]
 "$agent" config > "$fixture/config"
-"$agent" schedule add --at 00:00 --duration 4h > "$fixture/schedule"
+"$agent" schedule add --at 00:00 --duration 4h --mission documentation --count 3 > "$fixture/schedule"
 "$agent" schedule list > "$fixture/schedules"
 grep -q 'daily 00:00 for 4h' "$fixture/schedules"
 schedule_id=$(awk '{print $1}' "$fixture/schedules")
+grep -q -- "--mission 'documentation'" "$XDG_DATA_HOME/swag/schedules/$schedule_id.sh"
+grep -q -- "--count '3'" "$XDG_DATA_HOME/swag/schedules/$schedule_id.sh"
 "$agent" schedule remove "$schedule_id" > "$fixture/removed"
 "$agent" schedule list > "$fixture/schedules"
 [ ! -s "$fixture/schedules" ]
+"$agent" doctor --check > "$fixture/doctor-check"
+grep -q '\[verification\] test -s value.txt: exit 0' "$fixture/doctor-check"
 if "$agent" run --until 25:00 > "$fixture/invalid" 2>&1; then exit 1; fi
 if "$agent" stop > "$fixture/stop" 2>&1; then exit 1; fi
 printf '%s\n' '{"baseline":[],"verification":[]}' > swag.json
@@ -304,11 +314,11 @@ grep -q 'only one execution window' "$fixture/two-windows"
 if "$agent" run --until 23:59 --duration 1m > "$fixture/two-windows" 2>&1; then exit 1; fi
 grep -q 'only one execution window' "$fixture/two-windows"
 # CLI count, branch, base, identity, and harness override configured values without persisting.
-printf '%s\n' '{"delivery":"git","gitAction":"push","prompt":"../default-mission.md","maxIterations":5,"gitBranch":"swag/global","base":"missing-global-ref","gitIdentity":"Global Fixture <global@example.invalid>","harness":"pi","instructions":"GLOBAL_GUIDANCE","baseline":["false"],"verification":["false"]}' > "$XDG_CONFIG_HOME/swag/config.json"
-printf '%s\n' '{"delivery":"local","maxIterations":3,"gitBranch":"swag/configured","base":"missing-configured-ref","gitIdentity":"Config Fixture <config@example.invalid>","harness":"claude","instructions":"REPO_GUIDANCE","baseline":[],"verification":[]}' > swag.json
+printf '%s\n' '{"delivery":"git","git":{"action":"push","branch":"swag/global","base":"missing-global-ref","identity":"Global Fixture <global@example.invalid>"},"prompt":"../default-mission.md","limits":{"maxIterations":5},"harness":{"name":"pi"},"instructions":"GLOBAL_GUIDANCE","baseline":["false"],"verification":["false"]}' > "$XDG_CONFIG_HOME/swag/config.json"
+printf '%s\n' '{"delivery":"local","limits":{"maxIterations":3},"git":{"branch":"swag/configured","base":"missing-configured-ref","identity":"Config Fixture <config@example.invalid>"},"harness":{"name":"claude"},"instructions":"REPO_GUIDANCE","baseline":[],"verification":[]}' > swag.json
 "$agent" config > "$fixture/layered-config"
 grep -q '"maxIterations" : 3' "$fixture/layered-config"
-grep -q '"harness" : "claude"' "$fixture/layered-config"
+grep -q '"name" : "claude"' "$fixture/layered-config"
 grep -q 'Config Fixture' "$fixture/layered-config"
 if grep -Eq 'GLOBAL_GUIDANCE|missing-global-ref|Global Fixture|swag/global|"false"' "$fixture/layered-config"; then exit 1; fi
 export SWIFT_AGENT_TEST_PROMPT="$fixture/layered-prompt"

@@ -15,25 +15,25 @@ final class MissionExecutionTests: RepositoryTestCase {
         var config = Configuration()
         XCTAssertEqual(
             try config.mission(workspace: Workspace(at: checkout), agent: .testAgent), AgentDefinition.testAgent.mission)
-        config.missionName = "translation"
+        config.mission.name = "translation"
         XCTAssertEqual(try config.mission(workspace: Workspace(at: checkout)), try Missions.named("translation").markdown)
         XCTAssertNotNil(try config.resolvedMission(workspace: Workspace(at: checkout)).completionCriteria)
         try write("custom.md", "Custom assignment")
         config.prompt = "custom.md"
         XCTAssertEqual(try config.mission(workspace: Workspace(at: checkout), agent: .testAgent), "Custom assignment")
         XCTAssertNil(try config.resolvedMission(workspace: Workspace(at: checkout)).completionCriteria)
-        config.completionCriteria = "Reviewed"
+        config.mission.completionCriteria = "Reviewed"
         XCTAssertEqual(try config.resolvedMission(workspace: Workspace(at: checkout)).completionCriteria, "Reviewed")
         let decoded = try JSONDecoder().decode(Configuration.self, from: JSONEncoder().encode(config))
-        XCTAssertEqual(decoded.completionCriteria, "Reviewed")
+        XCTAssertEqual(decoded.mission.completionCriteria, "Reviewed")
     }
 
     func testRotationFiniteIOAndNewSessionReset() throws {
         try FileManager.default.removeItem(at: checkout.appendingPathComponent(".git"))
         var config = Configuration()
-        config.missionName = "data-extraction"
+        config.mission.name = "data-extraction"
         config.mode = .io
-        config.maxIterations = 5
+        config.limits.maxIterations = 5
         config.baseline = []
         config.verification = ["test -s output/records.json"]
         var calls = 0
@@ -52,21 +52,21 @@ final class MissionExecutionTests: RepositoryTestCase {
         }
         let runner = Runner()
         let records = try runner.execute(
-            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
-            harnesses: adapters).records
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data), harnesses: adapters
+        ).records
         XCTAssertEqual(records.map(\.harness), ["first", "second"])
         XCTAssertEqual(records.map(\.outcome), ["changed", "completed"])
         XCTAssertTrue(records.last!.paths.isEmpty)
         let resumed = try runner.execute(
-            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
-            harnesses: adapters).records
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data), harnesses: adapters
+        ).records
         XCTAssertEqual(resumed.map(\.harness), ["first"])
         XCTAssertEqual(resumed.first?.outcome, "completed")
     }
 
     func testGitCompletionVerifiesWithoutCreatingCommit() throws {
         var config = Configuration(agent: .testAgent)
-        config.completionCriteria = "Value is present"
+        config.mission.completionCriteria = "Value is present"
         config.verification = ["test -s value.txt"]
         let record = try Runner(agent: .testAgent).run(
             at: checkout, configuration: config,
@@ -89,7 +89,7 @@ final class MissionExecutionTests: RepositoryTestCase {
     func testUnchangedCompletionRejectsConcurrentLocalEdits() throws {
         var config = Configuration(agent: .testAgent)
         config.delivery = .local
-        config.completionCriteria = "Value is present"
+        config.mission.completionCriteria = "Value is present"
         config.verification = []
         let record = try Runner(agent: .testAgent).run(
             at: checkout, configuration: config,
@@ -107,9 +107,9 @@ final class MissionExecutionTests: RepositoryTestCase {
         for delivery in [Delivery.local, .git] {
             var config = Configuration(agent: .testAgent)
             config.delivery = delivery
-            config.gitBranch = "main"
+            config.git.branch = "main"
             config.mode = .io
-            config.missionName = "release-notes"
+            config.mission.name = "release-notes"
             config.verification = ["test -s output/release-notes.md"]
             config.baseline = []
             let record = try Runner(agent: .testAgent).run(
@@ -143,24 +143,23 @@ final class MissionExecutionTests: RepositoryTestCase {
         try FileManager.default.removeItem(at: checkout.appendingPathComponent(".git"))
         var config = Configuration(agent: .testAgent)
         config.delivery = .local
-        config.maxIterations = 5
-        config.saturationLimit = 2
+        config.limits.maxIterations = 5
+        config.limits.saturationLimit = 2
         config.verification = []
         let first = NamedHarness(name: "failure") { _, _ in CommandResult(status: 1, output: "failed", timedOut: false) }
         let second = NamedHarness(name: "continuous") { _, _ in
             CommandResult(status: 0, output: "Review\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
         }
         let records = try Runner(agent: .testAgent).execute(
-            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
-            harnesses: [first, second]).records
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data), harnesses: [first, second]
+        ).records
         XCTAssertEqual(records.map(\.harness), ["failure", "continuous", "failure", "continuous", "failure"])
         XCTAssertFalse(records.contains { $0.outcome == "completed" })
-        XCTAssertThrowsError(try Runner().execute(
-            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
-            harnesses: []))
-        config.harnesses = []
+        XCTAssertThrowsError(
+            try Runner().execute(RunRequest(directory: checkout, configuration: config, dataDirectory: data), harnesses: []))
+        config.harness.rotation = []
         XCTAssertThrowsError(try config.validate())
-        config.harnesses = ["unknown"]
+        config.harness.rotation = ["unknown"]
         XCTAssertThrowsError(try Harnesses.selectAll(configuration: config, directory: checkout))
     }
 }

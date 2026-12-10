@@ -36,7 +36,7 @@ let directory = URL(fileURLWithPath: "/path/to/repository")
 let agent = AgentDefinition(
     name: "Documentation Agent", executableName: "doc-agent", mission: "Improve one missing or incorrect usage example.")
 var configuration = try Configuration.load(workspace: Workspace(at: directory), agent: agent)
-configuration.maxIterations = 3
+configuration.limits.maxIterations = 3
 let session = Runner(agent: agent).start(RunRequest(directory: directory, configuration: configuration))
 for await event in session.events { print(event.type) }
 let result = try await session.result.value
@@ -125,9 +125,9 @@ mission text, completion criteria, and provenance together with
 `configuration.resolvedMission(workspace:agent:)`. The text-only `mission` method
 uses this same resolver.
 
-Set `configuration.delivery = .local` or `.git`, `configuration.gitAction = .commit`,
+Set `configuration.delivery = .local` or `.git`, `configuration.git.action = .commit`,
 and `configuration.mode = .standard`, `.io`, or `.tasks` independently. IO path overrides
-are `inputPath` and `outputPath`. `AgentDefinition` accepts `gitAction` and
+are `configuration.io.inputPath` and `configuration.io.outputPath`. `AgentDefinition` accepts `gitAction` and
 `mode`.
 Use `Runner.diagnose(at:)` to resolve a mission and probe its configured adapters.
 Use `Configuration.writeNew(at:agent:)` to create a configuration file.
@@ -140,7 +140,7 @@ definition defaults when adopting those product fields.
 
 Mission library and finite sessions use the shared Runner. `Missions.all` and
 `Missions.named(_:)` expose compiled Markdown and optional completion criteria.
-Set `Configuration.missionName`, `completionCriteria`, or `harnesses` as needed.
+Set `configuration.mission.name`, `configuration.mission.completionCriteria`, or `configuration.harness.rotation` as needed.
 `Runner.execute(_:)` selects configured adapters;
 supply `harnesses:` for an explicit, ordered collection of adapters.
 `Record.succeeded`
@@ -171,15 +171,15 @@ point; it does not change parsing, mission selection, or runtime configuration.
 
 Execution methods accept an optional `reviewer: any HarnessAdapter` and
 `onEvent: (ExecutionEvent) -> Void` callback. Omitted reviewer adapters are selected
-from `Configuration.reviewerHarness`; custom review uses `reviewerCommand`.
+from `configuration.reviewer.harness`; custom review uses `configuration.reviewer.command`.
 Callbacks execute synchronously. Existing `onProgress` and trailing `onIteration`
 callbacks remain supported. `run` uses the same session machinery for one attempt.
 
 ```swift
 var configuration = Configuration()
 configuration.mode = .tasks
-configuration.maxIterations = 10
-configuration.reviewerHarness = "claude"
+configuration.limits.maxIterations = 10
+configuration.reviewer.harness = "claude"
 let result = try Runner().execute(
     RunRequest(directory: directory, configuration: configuration), onEvent: { event in print(event.type, event.sessionID) })
 ```

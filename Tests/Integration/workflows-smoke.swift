@@ -87,9 +87,10 @@ try require(
     inspected.output == "Workspace mission\n\n" && inspected.error.contains("[workspace]"),
     "Inspection mixed metadata with Markdown")
 var configuration: [String: Any] = [
-    "mode": "tasks", "missionName": "personal", "maxIterations": 4, "instructions": "PRIVATE_PROJECT_GUIDANCE",
-    "harness": "custom", "customCommand": [executor.path, "{prompt}"], "reviewerHarness": "custom",
-    "reviewerCommand": [reviewer.path, "{prompt}"], "baseline": [String](), "verification": ["test -s result.txt"],
+    "mode": "tasks", "mission": ["name": "personal"], "limits": ["maxIterations": 4],
+    "instructions": "PRIVATE_PROJECT_GUIDANCE", "harness": ["name": "custom", "customCommand": [executor.path, "{prompt}"]],
+    "reviewer": ["harness": "custom", "command": [reviewer.path, "{prompt}"]], "baseline": [String](),
+    "verification": ["test -s result.txt"],
 ]
 func saveConfiguration() throws {
     try JSONSerialization.data(withJSONObject: configuration).write(to: workspace.appendingPathComponent("swag.json"))
@@ -119,15 +120,31 @@ let empty = try events(run(["run", "--format", "jsonl"]).output)
 try require(empty.last?["outcome"] as? String == "tasks_empty", "Empty queue failed")
 try write("Produce result.txt\n", to: tasks.appendingPathComponent("003-third.md"))
 try write("#!/bin/sh\nprintf '{\"accepted\":false,\"reason\":\"Missing content\"}\\n'\n", to: reviewer)
-configuration["maxIterations"] = 1
+configuration["limits"] = ["maxIterations": 1]
 try saveConfiguration()
 let rejected = try events(run(["run", "--format", "jsonl"], status: 1).output)
 try require(rejected.contains { $0["outcome"] as? String == "review_rejected" }, "Rejection missing")
 try require(fm.fileExists(atPath: tasks.appendingPathComponent("wip/003-third.md").path), "Rejected task lost")
+let activeList = try run(["task", "list"]).output
+try require(activeList.contains("[active] tasks/wip/003-third.md"), "Active task missing from task list")
+try require(run(["task", "retry"]).output.contains("Moved 003-third.md back to tasks/"), "Task retry output mismatch")
+try require(fm.fileExists(atPath: tasks.appendingPathComponent("003-third.md").path), "Retried task not in pending")
+_ = try events(run(["run", "--format", "jsonl"], status: 1).output)
+try require(fm.fileExists(atPath: tasks.appendingPathComponent("wip/003-third.md").path), "Task not re-claimed")
 try write(acceptedReview, to: reviewer)
 let resumed = try events(run(["run", "--format", "jsonl"]).output)
 try require(resumed.contains { $0["type"] as? String == "task_resumed" }, "Task did not resume")
 try require(fm.fileExists(atPath: tasks.appendingPathComponent("done/003-third.md").path), "Resumed task did not finish")
+try write("Blocked task\n", to: tasks.appendingPathComponent("004-fourth.md"))
+try write("#!/bin/sh\nprintf '{\"accepted\":false,\"reason\":\"Blocked\"}\\n'\n", to: reviewer)
+_ = try events(run(["run", "--format", "jsonl"], status: 1).output)
+try require(run(["task", "skip"]).output.contains("Moved 004-fourth.md to tasks/skipped/"), "Task skip output mismatch")
+try require(fm.fileExists(atPath: tasks.appendingPathComponent("skipped/004-fourth.md").path), "Skipped task missing")
+try require(run(["task", "list"]).output.contains("[skipped] tasks/skipped/004-fourth.md"), "Skipped task missing from list")
+try require(
+    run(["task", "add", "Added via CLI", "--body", "Produce result.txt"]).output.contains("Created tasks/005-added-via-cli.md"),
+    "Task add output mismatch")
+try require(fm.fileExists(atPath: tasks.appendingPathComponent("005-added-via-cli.md").path), "Added task file missing")
 let failure = try events(run(["run", "--format", "jsonl", "--reviewer", "missing"], status: 1).output)
 try require(failure.first?["type"] as? String == "failure", "Startup failure not structured")
 print("Mission discovery, independent review, JSONL, and tasks CLI smoke checks passed")

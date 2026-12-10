@@ -106,8 +106,8 @@ extension PublicAPITests {
             let workspace = root.appendingPathComponent(name)
             try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
             var config = Configuration(agent: agent)
-            config.harness = "custom"
-            config.customCommand = ["/bin/sh", "-c", command, "{prompt}"]
+            config.harness.name = "custom"
+            config.harness.customCommand = ["/bin/sh", "-c", command, "{prompt}"]
             return Runner(agent: agent).start(
                 RunRequest(directory: workspace, configuration: config, dataDirectory: root.appendingPathComponent("state")))
         }
@@ -153,7 +153,7 @@ extension PublicAPITests {
         for name in ["a.md", "b.md"] { try Data("Write a report".utf8).write(to: queue.appendingPathComponent(name)) }
         var configuration = Configuration()
         configuration.mode = .tasks
-        configuration.maxIterations = 3
+        configuration.limits.maxIterations = 3
         configuration.verification = ["test -s report"]
         configuration.baseline = []
         let request = RunRequest(

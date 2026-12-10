@@ -29,16 +29,17 @@ models, paid APIs, installed agent CLIs, or Ollama server are needed.
 ## Library and CLI coverage
 
 `SwiftAgentTests` covers Git isolation, ref integrity, process termination, limits,
-checks, protected paths, prompts, configuration, history, recovery, scheduling,
-harness selection, and Ollama tools. `SwiftAgentPublicTests` imports only the
+checks, protected paths, prompts, grouped configuration and deep merging, history indexing and pruning,
+recovery, scheduling, harness selection, Ollama tools/streaming, and OpenAI-compatible tool loops. `SwiftAgentPublicTests` imports only the
 public engine to verify independent product integration. It runs concurrent workspaces,
 cancels a single session, consumes typed events and checks that rotating task executors
 receive independent review before their tasks move to the done directory.
 
 
 `HarnessSelectionTests` checks built-in argument mappings and detection in both
-permission modes, including Ollama configuration. `cli-commands-smoke.sh` tests
+permission modes, including Ollama and OpenAI configuration. `cli-commands-smoke.sh` tests
 actual process arguments, working directories, CLI/configuration precedence,
+`init --preset`, `history --limit`, `doctor --check`, `schedule add` run flags,
 validation, and operational commands. Regression checks cover configuration source
 paths and misspellings, XDG base-directory handling, doctor setup failures,
 scaffolding diagnostics on stderr, session summaries, and windows expiring during setup. `generic-cli-smoke.sh` covers explicit
@@ -152,7 +153,7 @@ queue locking, overwrite refusal, successful pushes, failed pushes, and final
 transition failures. Existing history/public API tests continue to run unchanged.
 
 `workflows-smoke.swift` verifies discovered mission origins, JSONL stdout and
-identifiers, review verdicts, task order, empty queues, rejection, resumption,
+identifiers, review verdicts, task order, empty queues, `task list|add|retry|skip`, rejection, resumption,
 and structured startup errors against the installed release executable.
 Reviewer fixtures use disposable workspaces; no live models or external services
 are used. Sequential mission composition is outside the current execution model;

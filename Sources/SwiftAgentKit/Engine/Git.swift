@@ -15,10 +15,10 @@ public struct Workspace {
             guard !result.outputTruncated, result.outputIsUTF8 else {
                 throw AgentError.message("Git output exceeds the 1 MiB limit or is not valid UTF-8")
             }
-            return result.output.hasSuffix("\n") ? String(result.output.dropLast()) : result.output
+            return result.stdout.hasSuffix("\n") ? String(result.stdout.dropLast()) : result.stdout
         }
         let probe = try commands.run("/usr/bin/env", ["git", "rev-parse", "--is-inside-work-tree"], cwd: directory)
-        isGit = probe.status == 0 && probe.output.trimmingCharacters(in: .whitespacesAndNewlines) == "true"
+        isGit = probe.status == 0 && probe.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "true"
         if !isGit {
             var isDirectory: ObjCBool = false
             guard FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory), isDirectory.boolValue
@@ -51,7 +51,7 @@ public struct Workspace {
         guard !result.outputTruncated, result.outputIsUTF8 else {
             throw AgentError.message("Git output exceeds the 1 MiB limit or is not valid UTF-8")
         }
-        return result.output.trimmingCharacters(in: .newlines)
+        return result.stdout.trimmingCharacters(in: .newlines)
     }
 
     func ref(_ name: String) -> String? { try? git(["rev-parse", "--verify", name + "^{commit}"]) }
@@ -64,21 +64,17 @@ public struct Workspace {
     /// Git can unregister a worktree even when removing its files fails (for
     /// example, when a compiler cache is written during deletion).
     func removeDisposableWorktree(at directory: URL) throws {
-        do {
-            try git(["worktree", "remove", "--force", directory.path])
-        } catch {
+        do { try git(["worktree", "remove", "--force", directory.path]) } catch {
             let originalError = error
             let target = directory.standardizedFileURL.resolvingSymlinksInPath().path
             let registered = try worktreeFields().contains { field in
                 guard field.hasPrefix("worktree ") else { return false }
-                return URL(fileURLWithPath: String(field.dropFirst(9)))
-                    .standardizedFileURL.resolvingSymlinksInPath().path == target
+                return URL(fileURLWithPath: String(field.dropFirst(9))).standardizedFileURL.resolvingSymlinksInPath().path
+                    == target
             }
             guard !registered else { throw originalError }
             // Only the caller's disposable checkout may be removed here.
-            if FileManager.default.fileExists(atPath: directory.path) {
-                try FileManager.default.removeItem(at: directory)
-            }
+            if FileManager.default.fileExists(atPath: directory.path) { try FileManager.default.removeItem(at: directory) }
         }
     }
 

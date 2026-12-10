@@ -7,8 +7,8 @@ import XCTest
 final class OllamaTests: RepositoryTestCase {
     func testAgentEditsThroughToolsAndRunnerVerifiesCommit() throws {
         var configuration = Configuration(agent: .testAgent)
-        configuration.ollamaModel = "fixture"
-        configuration.ollamaHost = "http://192.168.1.50:11434"
+        configuration.harness.ollama.model = "fixture"
+        configuration.harness.ollama.host = "http://192.168.1.50:11434"
         configuration.verification = ["test \"$(cat value.txt)\" = after"]
         var adapter = OllamaAdapter(configuration: configuration)
         var turn = 0
@@ -48,8 +48,7 @@ final class OllamaTests: RepositoryTestCase {
 
     func testToolsRejectTraversalSymlinksAndProtectedWrites() throws {
         let tools = OllamaTools(
-            root: checkout, protectedPaths: ["value.txt", "swag.json"],
-            deadline: ProcessInfo.processInfo.systemUptime + 10)
+            root: checkout, protectedPaths: ["value.txt", "swag.json"], deadline: ProcessInfo.processInfo.systemUptime + 10)
         let outside = temporary.appendingPathComponent("outside.txt")
         try Data("outside".utf8).write(to: outside)
         try FileManager.default.createSymbolicLink(at: checkout.appendingPathComponent("link"), withDestinationURL: temporary)
@@ -62,7 +61,6 @@ final class OllamaTests: RepositoryTestCase {
         }
         XCTAssertEqual(try String(contentsOf: outside, encoding: .utf8), "outside")
     }
-
 
     func testGitProtectionIsScopedToWorkspaceRoot() throws {
         let tools = OllamaTools(root: checkout, protectedPaths: [], deadline: ProcessInfo.processInfo.systemUptime + 10)
@@ -137,8 +135,8 @@ final class OllamaTests: RepositoryTestCase {
 
     func testModelErrorsTurnLimitAndMalformedMessagesCannotProduceCommit() throws {
         var configuration = Configuration(agent: .testAgent)
-        configuration.ollamaModel = "fixture"
-        configuration.ollamaMaxTurns = 1
+        configuration.harness.ollama.model = "fixture"
+        configuration.harness.ollama.maxTurns = 1
         var adapter = OllamaAdapter(configuration: configuration)
         adapter.request = { _, _, _ in ["capabilities": ["completion"]] }
         XCTAssertThrowsError(try adapter.detect(in: checkout))
@@ -153,8 +151,8 @@ final class OllamaTests: RepositoryTestCase {
 
     func testUnfinishedAgentCannotPublishPartialEdits() throws {
         var configuration = Configuration(agent: .testAgent)
-        configuration.ollamaModel = "fixture"
-        configuration.ollamaMaxTurns = 1
+        configuration.harness.ollama.model = "fixture"
+        configuration.harness.ollama.maxTurns = 1
         configuration.verification = []
         var adapter = OllamaAdapter(configuration: configuration)
         adapter.request = { endpoint, _, _ in
@@ -170,7 +168,7 @@ final class OllamaTests: RepositoryTestCase {
 
     func testToolErrorsAreReturnedToModelAndCanBeCorrected() throws {
         var configuration = Configuration(agent: .testAgent)
-        configuration.ollamaModel = "fixture"
+        configuration.harness.ollama.model = "fixture"
         var adapter = OllamaAdapter(configuration: configuration)
         var turn = 0
         adapter.request = { _, body, _ in
@@ -185,7 +183,7 @@ final class OllamaTests: RepositoryTestCase {
 
     func testTimeoutAndCancellationStopAgentTools() throws {
         var configuration = Configuration(agent: .testAgent)
-        configuration.ollamaModel = "fixture"
+        configuration.harness.ollama.model = "fixture"
         var adapter = OllamaAdapter(configuration: configuration)
         adapter.request = { _, _, _ in
             XCTFail("Should stop before HTTP request");
@@ -194,6 +192,98 @@ final class OllamaTests: RepositoryTestCase {
         XCTAssertTrue(try adapter.run(prompt: "test", cwd: checkout, timeout: -1).timedOut)
         CLISignals.requested = 1
         XCTAssertThrowsError(try adapter.run(prompt: "test", cwd: checkout, timeout: 10))
+    }
+
+    func testSearchSupportsRegexCaseInsensitivityAndFilePattern() throws {
+        let tools = OllamaTools(root: checkout, protectedPaths: [], deadline: ProcessInfo.processInfo.systemUptime + 10)
+        _ = try tools.execute("write_file", arguments: ["path": "Sources/App.swift", "content": "let Greeting = \"Hello\"\n"])
+        _ = try tools.execute("write_file", arguments: ["path": "README.md", "content": "greeting = hello\n"])
+        let insensitive = try tools.execute(
+            "search", arguments: ["query": "greeting", "case_insensitive": true, "file_pattern": "*.swift"])
+        XCTAssertTrue(insensitive.contains("Sources/App.swift:1:"))
+        XCTAssertFalse(insensitive.contains("README.md"))
+
+        let regex = try tools.execute("search", arguments: ["query": "Greeting\\s*=\\s*\"Hello\"", "regex": true])
+        XCTAssertTrue(regex.contains("Sources/App.swift:1:"))
+        XCTAssertFalse(regex.contains("README.md"))
+
+        XCTAssertThrowsError(try tools.execute("search", arguments: ["query": "[", "regex": true]))
+        XCTAssertThrowsError(try tools.execute("search", arguments: ["query": "x", "regex": "yes"]))
+    }
+
+    func testCompactMessagesPreservesSystemUserAndRecentTurns() {
+        var messages: [[String: Any]] = [
+            ["role": "system", "content": "system prompt"], ["role": "user", "content": "mission prompt"],
+        ]
+        for turn in 0..<8 {
+            messages.append(["role": "assistant", "content": "step \(turn)"])
+            messages.append(["role": "tool", "tool_name": "read_file", "content": String(repeating: "x", count: 2000)])
+        }
+        let compacted = OllamaAdapter.compactMessages(messages, contextLength: 4096)
+        XCTAssertEqual(compacted[0]["content"] as? String, "system prompt")
+        XCTAssertEqual(compacted[1]["content"] as? String, "mission prompt")
+        XCTAssertTrue((compacted[3]["content"] as? String)?.contains("[earlier tool output compacted]") == true)
+        XCTAssertEqual((compacted.last?["content"] as? String)?.count, 2000)
+    }
+
+    func testEditLinesToolReplacesInclusiveRangeAndValidatesBounds() throws {
+        let tools = OllamaTools(root: checkout, protectedPaths: [], deadline: ProcessInfo.processInfo.systemUptime + 10)
+        _ = try tools.execute("write_file", arguments: ["path": "lines.txt", "content": "one\ntwo\nthree\nfour\n"])
+        let result = try tools.execute(
+            "edit_lines", arguments: ["path": "lines.txt", "start_line": 2, "end_line": 3, "new_text": "TWO\nTHREE"])
+        XCTAssertEqual(result, "Lines 2-3 updated")
+        XCTAssertEqual(
+            try String(contentsOf: checkout.appendingPathComponent("lines.txt"), encoding: .utf8), "one\nTWO\nTHREE\nfour\n")
+        XCTAssertThrowsError(
+            try tools.execute("edit_lines", arguments: ["path": "lines.txt", "start_line": 0, "end_line": 1, "new_text": "x"]))
+        XCTAssertThrowsError(
+            try tools.execute("edit_lines", arguments: ["path": "lines.txt", "start_line": 2, "end_line": 20, "new_text": "x"]))
+    }
+
+    func testOpenAIAdapterExecutesToolLoopAndValidatesEndpointSettings() throws {
+        var config = Configuration(agent: .testAgent)
+        config.harness.name = "openai"
+        config.harness.openai.baseURL = "http://127.0.0.1:8080/v1"
+        config.harness.openai.model = "local-coder"
+        config.verification = ["test \"$(cat value.txt)\" = after"]
+
+        var adapter = OpenAIAdapter(configuration: config)
+        XCTAssertNoThrow(try adapter.detect(in: checkout))
+
+        var turn = 0
+        adapter.request = { endpoint, body, _ in
+            XCTAssertEqual(endpoint, "chat/completions")
+            XCTAssertEqual(body["model"] as? String, "local-coder")
+            turn += 1
+            if turn == 1 {
+                return [
+                    "choices": [
+                        [
+                            "message": [
+                                "role": "assistant",
+                                "tool_calls": [
+                                    [
+                                        "id": "call_1", "type": "function",
+                                        "function": [
+                                            "name": "replace_text",
+                                            "arguments": #"{"path":"value.txt","old_text":"before","new_text":"after"}"#,
+                                        ],
+                                    ]
+                                ],
+                            ]
+                        ]
+                    ]
+                ]
+            }
+            let messages = try XCTUnwrap(body["messages"] as? [[String: Any]])
+            XCTAssertEqual(messages.last?["tool_call_id"] as? String, "call_1")
+            return ["choices": [["message": ["role": "assistant", "content": "Updated value via OpenAI tool loop"]]]]
+        }
+
+        let record = try Runner(agent: .testAgent).run(
+            at: checkout, configuration: config, harness: adapter, dataDirectory: data)
+        XCTAssertEqual(record.outcome, "committed", record.detail ?? "")
+        XCTAssertEqual(try git(["show", record.branch + ":value.txt"]), "after")
     }
 
     private func call(_ name: String, _ arguments: [String: Any]) -> [String: Any] {

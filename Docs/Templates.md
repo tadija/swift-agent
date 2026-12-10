@@ -57,7 +57,7 @@ also validates programmatically supplied overrides.
 
 Named mission precedence is **workspace → user → product → library**. Product
 mission replacements retain structured summary and completion metadata from the
-catalog; runtime `completionCriteria` can override completion criteria. Mission
+catalog; runtime `mission.completionCriteria` can override completion criteria. Mission
 provenance reports product replacements as `product`. A queue-local
 `task-report-template.md` takes precedence over the product's `tasks.report`.
 Other templates have no implicit workspace or user filesystem discovery.

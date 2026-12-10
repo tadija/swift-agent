@@ -1,9 +1,15 @@
 {
   "mode": "io",
   "delivery": "local",
-  "missionName": "data-extraction",
-  "harnesses": ["codex", "claude"],
-  "maxIterations": 10,
+  "mission": {
+    "name": "data-extraction"
+  },
+  "harness": {
+    "rotation": ["codex", "claude"]
+  },
+  "limits": {
+    "maxIterations": 10
+  },
   "baseline": [],
   "verification": [
     "test -s output/records.json",

@@ -84,7 +84,7 @@ final class ReviewExecutionTests: RepositoryTestCase {
         try write(".gitignore", "input/\n")
         var config = Configuration(agent: .testAgent)
         config.mode = .io
-        config.missionName = "release-notes"
+        config.mission.name = "release-notes"
         config.baseline = []
         config.verification = ["test -s output/release-notes.md"]
         let record = try Runner(agent: .testAgent).run(
@@ -121,5 +121,38 @@ final class ReviewExecutionTests: RepositoryTestCase {
             })
         XCTAssertEqual(record.outcome, "review_failed")
         XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent("value.txt"), encoding: .utf8), "executor")
+    }
+
+    func testReviewerDecodesFencedAndProseWrappedVerdictsIgnoringStderr() throws {
+        let fenced = """
+            Here is my review:
+            ```json
+            {"accepted": true, "reason": "Verified fenced verdict"}
+            ```
+            """
+        let embedded = #"Note: everything checked. {"accepted":false,"reason":"Missing edge case"}"#
+        XCTAssertTrue(try Runner.decodeVerdict(from: fenced).accepted)
+        let decoded = try Runner.decodeVerdict(from: embedded)
+        XCTAssertFalse(decoded.accepted)
+        XCTAssertEqual(decoded.reason, "Missing edge case")
+
+        var config = Configuration(agent: .testAgent)
+        config.verification = []
+        let record = try Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("value.txt", "after\n", at: cwd)
+                return CommandResult(
+                    status: 0, output: "Update value\nwarning: stderr noise", stdout: "Update value\n",
+                    stderr: "warning: stderr noise", timedOut: false)
+            }, dataDirectory: data,
+            reviewer: FakeHarness { _ in
+                CommandResult(
+                    status: 0, output: fenced + "\ndeprecation warning on stderr\n", stdout: fenced,
+                    stderr: "deprecation warning on stderr\n", timedOut: false)
+            })
+        XCTAssertEqual(record.outcome, "committed", record.detail ?? "")
+        XCTAssertEqual(record.review?.reason, "Verified fenced verdict")
+        XCTAssertEqual(try git(["log", "-1", "--format=%s", record.branch]), "swag: Update value")
     }
 }
