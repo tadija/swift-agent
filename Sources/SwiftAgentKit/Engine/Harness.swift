@@ -89,6 +89,16 @@ public enum Harnesses {
             CommandAdapter(
                 name: "gemini", arguments: ["gemini", "--approval-mode", yolo ? "yolo" : "auto_edit", "--prompt", "{prompt}"],
                 requiredFlags: ["--approval-mode", "--prompt", yolo ? "yolo" : "auto_edit"]),
+            CommandAdapter(
+                name: "agy",
+                arguments: ["agy"] + (yolo ? ["--dangerously-skip-permissions"] : ["--mode", "accept-edits"]) + [
+                    "--print", "{prompt}",
+                ], requiredFlags: (yolo ? ["--dangerously-skip-permissions"] : ["--mode", "accept-edits"]) + ["--print"]),
+            CommandAdapter(
+                name: "copilot",
+                arguments: ["copilot", "--silent"] + (yolo ? ["--yolo"] : ["--allow-tool", "write"]) + [
+                    "--prompt", "{prompt}",
+                ], requiredFlags: ["--silent", yolo ? "--yolo" : "--allow-tool", "--prompt"]),
             OllamaAdapter(configuration: configuration),
         ]
     }
@@ -133,6 +143,8 @@ public enum Harnesses {
             return adapter
         }
         for adapter in adapters { if (try? adapter.detect(in: directory)) != nil { return adapter } }
-        throw AgentError.message("Install Codex, Claude Code, Pi, OpenCode or Gemini, or configure Ollama or a custom harness")
+        throw AgentError.message(
+            "Install Codex, Claude Code, Pi, OpenCode, Gemini, Antigravity or Copilot, or configure Ollama, OpenAI or a custom harness"
+        )
     }
 }

@@ -45,7 +45,7 @@ A minimal hand-written configuration also works:
 | `git.branch` | Working branch for local/commit/push, topic branch for PRs. Defaults to the current branch (application defaults may override commit/push); PRs generate a topic branch. Override with `--branch`. |
 | `git.base` | Starting revision for a new branch. In PR delivery, the target/base branch, defaulting to the branch from which the session starts. Override with `--base`. |
 | `git.identity` | Author and committer for SwiftAgent commits. Default: `Swift Agent <swag@localhost>`. Set `git` to use the configured Git identity, or supply `Name <email>`. Override with `--identity`. |
-| `harness.name` | Automatic discovery, or choose `codex`, `claude`, `pi`, `opencode`, `gemini`, `ollama`, `openai`, or `custom` (`--harness NAME`). |
+| `harness.name` | Automatic discovery, or choose `codex`, `claude`, `pi`, `opencode`, `gemini`, `agy`, `copilot`, `ollama`, `openai`, or `custom` (`--harness NAME`). |
 | `harness.rotation` | Optional ordered list of harness names to rotate across iterations (`--harnesses a,b`). Takes precedence over `harness.name`. |
 | `harness.customCommand` | For a custom harness, give the executable and arguments as an array, e.g. `["my-agent", "{prompt}"]`. Use `{cwd}` for the worktree path. Arguments are passed directly. |
 | `harness.ollama.model` | `null`; required when selecting Ollama. Name of an installed model with tool support. Override with `--ollama-model`. |
@@ -147,6 +147,8 @@ swag run --harness claude --yolo
 | Pi | Adds `--approve` | Trusts project-local resources for this invocation. Pi already runs tools without per-call approvals. |
 | OpenCode | Adds `--auto` | Auto-approves permissions that are not explicitly denied. Explicit denials still apply. |
 | Gemini | `--approval-mode yolo` instead of `--approval-mode auto_edit` | Auto-approves all tool calls instead of just edit tools. |
+| Antigravity (`agy`) | `--dangerously-skip-permissions` instead of `--mode accept-edits` | Auto-approves all tool permission requests without prompting. |
+| GitHub Copilot (`copilot`) | `--yolo` instead of `--allow-tool write` | Enables all tool, path, and URL permissions without prompting (runs with `--silent`). |
 | Ollama | No additional effect | Shell commands are available by default. File tools retain path restrictions. |
 | OpenAI | Rejected | Built-in CLI harnesses only; omit `--yolo` for `openai`. |
 

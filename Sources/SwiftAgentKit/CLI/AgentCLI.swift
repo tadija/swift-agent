@@ -41,7 +41,7 @@ public enum AgentCLI {
               --harnesses NAMES                 Rotate harnesses in the given comma-separated order
               --reviewer NAME                   Independently evaluate verified results (optional)
               --format FORMAT                   human (default) or jsonl lifecycle events
-              --harness NAME                    codex, claude, pi, opencode, gemini, ollama, openai, or custom
+              --harness NAME                    codex, claude, pi, opencode, gemini, agy, copilot, ollama, openai, or custom
               --ollama-model NAME               Installed Ollama model with tool support
               --ollama-host URL                 Ollama server URL
               --openai-model NAME               OpenAI-compatible chat model

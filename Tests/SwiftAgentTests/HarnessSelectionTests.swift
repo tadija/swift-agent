@@ -20,6 +20,16 @@ final class HarnessSelectionTests: XCTestCase {
                 ), ("pi", ["pi", "--print", "--no-session"] + (yolo ? ["--approve"] : []) + ["{prompt}"]),
                 ("opencode", ["opencode", "run"] + (yolo ? ["--auto"] : []) + ["{prompt}"]),
                 ("gemini", ["gemini", "--approval-mode", yolo ? "yolo" : "auto_edit", "--prompt", "{prompt}"]),
+                (
+                    "agy",
+                    ["agy"] + (yolo ? ["--dangerously-skip-permissions"] : ["--mode", "accept-edits"]) + [
+                        "--print", "{prompt}",
+                    ]
+                ),
+                (
+                    "copilot",
+                    ["copilot", "--silent"] + (yolo ? ["--yolo"] : ["--allow-tool", "write"]) + ["--prompt", "{prompt}"]
+                ),
             ]
             var configuration = Configuration(agent: .testAgent)
             configuration.harness.ollama.model = "fixture-model"

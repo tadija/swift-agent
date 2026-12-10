@@ -7,9 +7,9 @@ a Markdown mission: it runs bounded attempts, verifies results, and delivers
 accepted changes. Improve a project, refine artifacts, or process queued tasks in
 a Git repository or an ordinary directory.
 
-Choose Codex, Claude Code, Pi, OpenCode, Gemini,
-[native Ollama](Docs/Configuration.md#ollama),
-[OpenAI-compatible endpoints](Docs/Configuration.md#openai-compatible-endpoints), or a custom command.
+Choose Codex, Claude Code, Pi, OpenCode, Gemini, Antigravity (`agy`), GitHub Copilot,
+native [Ollama](Docs/Configuration.md#ollama),
+[OpenAI](Docs/Configuration.md#openai-compatible-endpoints)-compatible endpoints, or a custom command.
 The toolkit has no external Swift package dependencies.
 
 [Install SwiftAgent](Docs/Installation.md) with Homebrew, a binary download, or a source build.

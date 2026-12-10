@@ -177,7 +177,7 @@ grep -q 'A mission is required' "$fixture/default-prompt"
 rm repo-mission.md
 printf '%s\n' '{"prompt":"../default-mission.md","delivery":"git","git":{"action":"commit","branch":"swag/project"}}' > "$XDG_CONFIG_HOME/swag/config.json"
 cp "$fixture/prompt-config-backup" swag.json
-for harness in claude pi opencode gemini custom; do
+for harness in claude pi opencode gemini agy copilot custom; do
   cat > "$fixture/bin/$harness" <<'HARNESS'
 #!/bin/sh
 if [ "${0##*/}" = gemini ]; then
@@ -186,7 +186,7 @@ if [ "${0##*/}" = gemini ]; then
     exit 0;;
   esac
 fi
-case "$*" in *--help*) echo '--print --permission-mode --no-session --dangerously-skip-permissions --approve --auto'; exit 0;; esac
+case "$*" in *--help*) echo '--print --permission-mode --mode accept-edits --no-session --dangerously-skip-permissions --approve --auto --silent --allow-tool --yolo --prompt'; exit 0;; esac
 case "${0##*/}" in
   claude)
     if [ "${SWIFT_AGENT_TEST_YOLO:-0}" = 1 ]; then
@@ -206,6 +206,19 @@ case "${0##*/}" in
     else [ "$2" = auto_edit ] || exit 2; fi
     [ "$3" = --prompt ] && shift 3 || exit 2
     [ -f value.txt ] || exit 2;;
+  agy)
+    if [ "${SWIFT_AGENT_TEST_YOLO:-0}" = 1 ]; then
+      [ "$1 $2" = '--dangerously-skip-permissions --print' ] && shift 2 || exit 2
+    else
+      [ "$1 $2 $3" = '--mode accept-edits --print' ] && shift 3 || exit 2
+    fi;;
+  copilot)
+    [ "$1" = --silent ] || exit 2
+    if [ "${SWIFT_AGENT_TEST_YOLO:-0}" = 1 ]; then
+      [ "$2 $3" = '--yolo --prompt' ] && shift 3 || exit 2
+    else
+      [ "$2 $3 $4" = '--allow-tool write --prompt' ] && shift 4 || exit 2
+    fi;;
   custom) [ "$(cd "$1" && pwd -P)" = "$(pwd -P)" ] && shift || exit 2;;
 esac
 [ "$#" = 1 ] || exit 2
@@ -230,6 +243,8 @@ grep -q 'Install a compatible gemini CLI' "$fixture/old-gemini"
 if "$agent" harnesses > "$fixture/removed-harnesses" 2>&1; then exit 1; fi
 grep -q 'Unknown command: harnesses' "$fixture/removed-harnesses"
 grep -q 'gemini: available' "$fixture/harnesses"
+grep -q 'agy: available' "$fixture/harnesses"
+grep -q 'copilot: available' "$fixture/harnesses"
 SWIFT_AGENT_TEST_YOLO=1 "$agent" run --harness codex --yolo > "$fixture/codex-yolo"
 grep -q 'no_candidate on' "$fixture/codex-yolo"
 "$agent" history > "$fixture/history"
