@@ -66,7 +66,9 @@ struct ProductMetadata: Decodable {
                 !build.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
             else { throw GenerationError("build must be nonempty and contain no control characters") }
         }
-        if let delivery = metadata.delivery, !["local", "git"].contains(delivery) { throw GenerationError("delivery must be local or git") }
+        if let delivery = metadata.delivery, !["local", "git"].contains(delivery) {
+            throw GenerationError("delivery must be local or git")
+        }
         if let action = metadata.gitAction, !["commit", "push", "pr"].contains(action) {
             throw GenerationError("gitAction must be commit, push, or pr")
         }

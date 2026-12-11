@@ -1,17 +1,33 @@
 import XCTest
 @testable import SwiftAgentKit
 
-struct FakeHarness: HarnessAdapter {
+func assertThrowsAsync<T>(
+    _ expression: () async throws -> T, _ message: String = "", file: StaticString = #filePath, line: UInt = #line,
+    verify: (Error) -> Void = { _ in }
+) async {
+    do {
+        _ = try await expression()
+        XCTFail("Expected error" + (message.isEmpty ? "" : ": \(message)"), file: file, line: line)
+    } catch { verify(error) }
+}
+
+func assertNoThrowAsync<T>(
+    _ expression: () async throws -> T, _ message: String = "", file: StaticString = #filePath, line: UInt = #line
+) async {
+    do { _ = try await expression() } catch {
+        XCTFail("Unexpected error\(message.isEmpty ? "" : " (\(message))"): \(error)", file: file, line: line)
+    }
+}
+
+struct FakeHarness: HarnessAdapter, @unchecked Sendable {
     let name = "fake"
     var action: (URL) throws -> CommandResult
-    func detect(in directory: URL) throws {}
-    func run(prompt: String, cwd: URL, timeout: TimeInterval) throws -> CommandResult { try action(cwd) }
+    func detect(in directory: URL) async throws {}
+    func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult { try action(cwd) }
 }
 
 class RepositoryTestCase: XCTestCase {
-    override func invokeTest() {
-        ExecutionContext.$isRequested.withValue({ CLISignals.requested != 0 }) { super.invokeTest() }
-    }
+    override func invokeTest() { ExecutionContext.$isRequested.withValue({ CLISignals.requested != 0 }) { super.invokeTest() } }
     var temporary: URL!
     var checkout: URL!
     var data: URL!
@@ -43,8 +59,13 @@ class RepositoryTestCase: XCTestCase {
         guard result.status == 0 else { throw AgentError.message(result.output) }
         return result.output.trimmingCharacters(in: .whitespacesAndNewlines)
     }
-    func run(_ action: @escaping (URL) throws -> CommandResult) throws -> Record {
-        try Runner(agent: .testAgent).run(at: checkout, harness: FakeHarness(action: action), dataDirectory: data)
+    func run(_ action: @escaping (URL) throws -> CommandResult) async throws -> Record {
+        try await ExecutionContext.$isRequested.withValue({ CLISignals.requested != 0 }) {
+            try await Runner(agent: .testAgent).run(at: checkout, harness: FakeHarness(action: action), dataDirectory: data)
+        }
+    }
+    func withCLISignals<T>(_ body: () async throws -> T) async throws -> T {
+        try await ExecutionContext.$isRequested.withValue({ CLISignals.requested != 0 }) { try await body() }
     }
     func success() -> CommandResult { CommandResult(status: 0, output: "Correct the value fixture", timedOut: false) }
     func assertNoCommit() throws {
@@ -52,11 +73,10 @@ class RepositoryTestCase: XCTestCase {
         XCTAssertFalse(try git(["branch", "--list"]).contains("swag/"))
         XCTAssertEqual(try git(["worktree", "list", "--porcelain"]).components(separatedBy: "worktree ").count, 2)
     }
-
 }
 
 extension AgentDefinition {
     static let testAgent = AgentDefinition(
-        name: "Swift Agent", executableName: "swag", mission: "Improve one fixture with a verified change.",
-        delivery: .git, gitBranch: "swag/project")
+        name: "Swift Agent", executableName: "swag", mission: "Improve one fixture with a verified change.", delivery: .git,
+        gitBranch: "swag/project")
 }

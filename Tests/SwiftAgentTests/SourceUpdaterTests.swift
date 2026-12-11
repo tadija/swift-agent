@@ -3,9 +3,7 @@ import XCTest
 @testable import SwiftAgentKit
 
 final class SourceUpdaterTests: XCTestCase {
-    override func invokeTest() {
-        ExecutionContext.$isRequested.withValue({ CLISignals.requested != 0 }) { super.invokeTest() }
-    }
+    override func invokeTest() { ExecutionContext.$isRequested.withValue({ CLISignals.requested != 0 }) { super.invokeTest() } }
     let files = FileManager.default
     let agent = AgentDefinition(name: "Fixture Agent", executableName: "fixture")
     let sha = String(repeating: "a", count: 40)
@@ -200,9 +198,11 @@ final class SourceUpdaterTests: XCTestCase {
         }
     }
 
-    func testCLIWithoutSourceUpdates() throws {
-        XCTAssertEqual(AgentCLI.run(agent: agent, arguments: ["--help"]), 0)
-        XCTAssertEqual(AgentCLI.run(agent: agent, arguments: ["update"]), 1)
+    func testCLIWithoutSourceUpdates() async throws {
+        let helpStatus = await AgentCLI.run(agent: agent, arguments: ["--help"])
+        let updateStatus = await AgentCLI.run(agent: agent, arguments: ["update"])
+        XCTAssertEqual(helpStatus, 0)
+        XCTAssertEqual(updateStatus, 1)
     }
 
     /// Three clean release builds belong to the opt-in integration suite, alongside
@@ -216,7 +216,7 @@ final class SourceUpdaterTests: XCTestCase {
             try files.createDirectory(at: source.appendingPathComponent("Sources/fixture"), withIntermediateDirectories: true)
             try Data(
                 """
-                // swift-tools-version: 6.4
+                // swift-tools-version: 6.1
                 import PackageDescription
                 let package = Package(name: "fixture", targets: [.executableTarget(name: "fixture")])
                 """.utf8

@@ -65,7 +65,7 @@ for command in init update run config status history stop doctor harness task sc
   if [ "$command" = init ]; then
     grep -q 'init IDENTIFIER' "$fixture/command-help"
   else
-    grep -q 'config           Print' "$fixture/command-help"
+    grep -q "Usage: swag $command" "$fixture/command-help"
   fi
 done
 if "$agent" update extra > "$fixture/invalid-update" 2>&1; then exit 1; fi
@@ -94,7 +94,7 @@ rm -rf relative-config
 # The generic executable requires an explicit mission. Global paths still resolve at repo root.
 printf 'FIXTURE_MISSION: improve one fixture.\n' > "$fixture/default-mission.md"
 mkdir -p "$XDG_CONFIG_HOME/swag"
-printf '%s\n' '{"prompt":"../default-mission.md","delivery":"git","git":{"action":"commit","branch":"swag/project"}}' > "$XDG_CONFIG_HOME/swag/config.json"
+printf '%s\n' '{"mission":{"prompt":"../default-mission.md"},"workspace":{"delivery":"git"},"git":{"action":"commit","branch":"swag/project"}}' > "$XDG_CONFIG_HOME/swag/config.json"
 "$agent" config > "$fixture/config-instructions"
 grep -q 'CONFIG_INSTRUCTIONS_MUST_BE_OVERRIDDEN' "$fixture/config-instructions"
 "$agent" config --prompt > "$fixture/prompt-preview"
@@ -140,7 +140,7 @@ grep -q 'Stopped after 2 consecutive attempts without a candidate' "$fixture/emp
 [ "$(git rev-list --all --count)" = 2 ]
 # CLI paths resolve from the invocation directory and override repository missions.
 cp swag.json "$fixture/prompt-config-backup"
-printf '%s\n' '{"prompt":"missing-config-mission.md","verification":["test -s value.txt"]}' > swag.json
+printf '%s\n' '{"mission":{"prompt":"missing-config-mission.md"},"verification":["test -s value.txt"]}' > swag.json
 printf 'CLI_MISSION_MARKER\n' > "$fixture/mission.md"
 mkdir "$fixture/project/nested"
 export SWIFT_AGENT_TEST_PROMPT="$fixture/override-prompt"
@@ -151,8 +151,8 @@ if grep -q FIXTURE_MISSION "$SWIFT_AGENT_TEST_PROMPT"; then exit 1; fi
 # Option-looking values remain guidance, not mutually exclusive option names.
 "$agent" run --prompt "$fixture/mission.md" --instructions --mission > "$fixture/option-value-run"
 grep -Fxq -- '--mission' "$SWIFT_AGENT_TEST_PROMPT"
-"$agent" run --prompt "$fixture/mission.md" --harness codex --instructions --harnesses > "$fixture/harness-value-run"
-grep -Fxq -- '--harnesses' "$SWIFT_AGENT_TEST_PROMPT"
+"$agent" run --prompt "$fixture/mission.md" --harness codex --instructions --harness > "$fixture/harness-value-run"
+grep -Fxq -- '--harness' "$SWIFT_AGENT_TEST_PROMPT"
 for path in "$fixture/missing.md" "$fixture/empty.md"; do
   : > "$fixture/empty.md"
   if "$agent" run --prompt "$path" > "$fixture/bad-prompt" 2>&1; then exit 1; fi
@@ -162,20 +162,20 @@ if "$agent" run --prompt > "$fixture/missing-prompt-option" 2>&1; then exit 1; f
 unset SWIFT_AGENT_TEST_PROMPT
 # Configuration precedence and repository-relative resolution, including global paths.
 mkdir -p "$XDG_CONFIG_HOME/swag"
-printf '%s\n' '{"prompt":"../mission.md"}' > "$XDG_CONFIG_HOME/swag/config.json"
+printf '%s\n' '{"mission":{"prompt":"../mission.md"}}' > "$XDG_CONFIG_HOME/swag/config.json"
 printf '%s\n' '{}' > swag.json
 "$agent" config --prompt > "$fixture/global-prompt"
 grep -q CLI_MISSION_MARKER "$fixture/global-prompt"
 printf 'REPO_MISSION_MARKER\n' > repo-mission.md
-printf '%s\n' '{"prompt":"repo-mission.md"}' > swag.json
+printf '%s\n' '{"mission":{"prompt":"repo-mission.md"}}' > swag.json
 "$agent" config --prompt > "$fixture/repo-prompt"
 grep -q REPO_MISSION_MARKER "$fixture/repo-prompt"
 if grep -q CLI_MISSION_MARKER "$fixture/repo-prompt"; then exit 1; fi
-printf '%s\n' '{"prompt":null}' > swag.json
+printf '%s\n' '{"mission":{"prompt":null}}' > swag.json
 if "$agent" config --prompt > "$fixture/default-prompt" 2>&1; then exit 1; fi
 grep -q 'A mission is required' "$fixture/default-prompt"
 rm repo-mission.md
-printf '%s\n' '{"prompt":"../default-mission.md","delivery":"git","git":{"action":"commit","branch":"swag/project"}}' > "$XDG_CONFIG_HOME/swag/config.json"
+printf '%s\n' '{"mission":{"prompt":"../default-mission.md"},"workspace":{"delivery":"git"},"git":{"action":"commit","branch":"swag/project"}}' > "$XDG_CONFIG_HOME/swag/config.json"
 cp "$fixture/prompt-config-backup" swag.json
 for harness in claude pi opencode gemini agy copilot custom; do
   cat > "$fixture/bin/$harness" <<'HARNESS'
@@ -225,7 +225,7 @@ esac
 case "$1" in *FIXTURE_MISSION*) exit 0;; *) exit 2;; esac
 HARNESS
   chmod +x "$fixture/bin/$harness"
-  printf '%s\n' '{"harness":{"name":"codex","customCommand":["custom","{cwd}","{prompt}"]},"verification":["test -s value.txt"]}' > swag.json
+  printf '%s\n' '{"executor":"codex","tools":{"custom":["custom","{cwd}","{prompt}"]},"verification":["test -s value.txt"]}' > swag.json
   "$agent" run --harness "$harness" > "$fixture/$harness.out"
   grep -q 'no_candidate on' "$fixture/$harness.out"
   if [ "$harness" != custom ]; then
@@ -329,11 +329,11 @@ grep -q 'only one execution window' "$fixture/two-windows"
 if "$agent" run --until 23:59 --duration 1m > "$fixture/two-windows" 2>&1; then exit 1; fi
 grep -q 'only one execution window' "$fixture/two-windows"
 # CLI count, branch, base, identity, and harness override configured values without persisting.
-printf '%s\n' '{"delivery":"git","git":{"action":"push","branch":"swag/global","base":"missing-global-ref","identity":"Global Fixture <global@example.invalid>"},"prompt":"../default-mission.md","limits":{"maxIterations":5},"harness":{"name":"pi"},"instructions":"GLOBAL_GUIDANCE","baseline":["false"],"verification":["false"]}' > "$XDG_CONFIG_HOME/swag/config.json"
-printf '%s\n' '{"delivery":"local","limits":{"maxIterations":3},"git":{"branch":"swag/configured","base":"missing-configured-ref","identity":"Config Fixture <config@example.invalid>"},"harness":{"name":"claude"},"instructions":"REPO_GUIDANCE","baseline":[],"verification":[]}' > swag.json
+printf '%s\n' '{"workspace":{"delivery":"git"},"git":{"action":"push","branch":"swag/global","base":"missing-global-ref","identity":"Global Fixture <global@example.invalid>"},"mission":{"prompt":"../default-mission.md"},"limits":{"maxIterations":5},"executor":"pi","instructions":"GLOBAL_GUIDANCE","baseline":["false"],"verification":["false"]}' > "$XDG_CONFIG_HOME/swag/config.json"
+printf '%s\n' '{"workspace":{"delivery":"local"},"git":{"branch":"swag/configured","base":"missing-configured-ref","identity":"Config Fixture <config@example.invalid>"},"limits":{"maxIterations":3},"executor":"claude","instructions":"REPO_GUIDANCE","baseline":[],"verification":[]}' > swag.json
 "$agent" config > "$fixture/layered-config"
 grep -q '"maxIterations" : 3' "$fixture/layered-config"
-grep -q '"name" : "claude"' "$fixture/layered-config"
+grep -q '"executor" : "claude"' "$fixture/layered-config"
 grep -q 'Config Fixture' "$fixture/layered-config"
 if grep -Eq 'GLOBAL_GUIDANCE|missing-global-ref|Global Fixture|swag/global|"false"' "$fixture/layered-config"; then exit 1; fi
 export SWIFT_AGENT_TEST_PROMPT="$fixture/layered-prompt"

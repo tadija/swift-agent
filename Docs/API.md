@@ -7,7 +7,7 @@ your-agent / swag ─── SwiftAgentKit ─── ProcessSupport (C)
 `SwiftAgentKit` provides the engine and CLI APIs through one library product and
 one `import SwiftAgentKit`. The module contains the execution engine, product tooling and reusable CLI.
 
-The engine handles the workspace lifecycle, harnesses, native Ollama tool loop,
+The engine handles the workspace lifecycle, harnesses, native Ollama and OpenAI tool loops,
 processes, checks, commits, limits, history, recovery, and schedules. The CLI
 handles parsing, terminal output, signal installation and return codes. Executables own process exit. `AgentProductPlugin` provides embedded
 missions and typed product metadata. The library depends only on Foundation,
@@ -55,20 +55,20 @@ Implement `HarnessAdapter` for a custom harness, or use `Harnesses` for built-in
 CLI integrations and Ollama. `CommandRunner` and `CommandResult` provide bounded
 subprocess execution. Errors use `AgentError`.
 
-`Runner` is a synchronous, non-Sendable object. Keep it on its owning actor or thread.
-The Sendable session handle can be shared for observation and cancellation.
+`Runner` is a non-Sendable object whose execution methods (`run`, `execute`) are `async throws`. Keep an instance on its owning actor, or call `start(_:)` for a `Sendable` `RunSession` handle that can be shared for observation and cancellation.
 Each `start` creates a session with its own engine callbacks and cancellation state.
-Blocking process and harness work runs on a background queue. The single-reader
+Execution runs natively with Swift Concurrency (`async/await`, `URLSession.bytes`, and event-driven subprocess monitoring). The single-reader
 event stream buffers events until consumed and finishes on success or error.
 Setup errors propagate through the result and can occur before the first lifecycle event.
 The result distinguishes an empty task queue, deadline, cancellation, iteration and
 consecutive-stop limits, mission completion, timeout and terminal failure.
 Call `session.cancel()` to request cancellation, then await the result for cleanup.
-A custom harness can poll `ExecutionContext.isCancellationRequested` during synchronous work.
+A custom harness can observe `Task.isCancelled` or poll `ExecutionContext.isCancellationRequested`.
 Dropping the handle or ending event consumption leaves execution running.
 Repository locks serialize access by rejecting conflicting sessions.
-Synchronous clients can call `Runner.execute(_:harnesses:reviewer:onEvent:onHarnessesSelected:onProgress:onIteration:)`
-with the same request and optional custom adapters.
+Call `try await Runner.execute(_:harnesses:reviewer:onEvent:onHarnessesSelected:onProgress:onOutput:onIteration:)`
+directly with the same request, optional custom adapters, and live output callback.
+PR delivery can also be customized via the `PullRequestProvider` protocol.
 
 An explicit `dataDirectory` replaces the resolved state root. Supply distinct
 roots for distinct agents when overriding it.
@@ -125,9 +125,9 @@ mission text, completion criteria, and provenance together with
 `configuration.resolvedMission(workspace:agent:)`. The text-only `mission` method
 uses this same resolver.
 
-Set `configuration.delivery = .local` or `.git`, `configuration.git.action = .commit`,
-and `configuration.mode = .standard`, `.io`, or `.tasks` independently. IO path overrides
-are `configuration.io.inputPath` and `configuration.io.outputPath`. `AgentDefinition` accepts `gitAction` and
+Set `configuration.workspace.delivery = .local` or `.git`, `configuration.git.action = .commit`,
+and `configuration.workspace.mode = .standard`, `.io`, or `.tasks` independently. IO path overrides
+are `configuration.modes.io.inputDir` and `configuration.modes.io.outputDir`. `AgentDefinition` accepts `gitAction` and
 `mode`.
 Use `Runner.diagnose(at:)` to resolve a mission and probe its configured adapters.
 Use `Configuration.writeNew(at:agent:)` to create a configuration file.
@@ -140,22 +140,24 @@ definition defaults when adopting those product fields.
 
 Mission library and finite sessions use the shared Runner. `Missions.all` and
 `Missions.named(_:)` expose compiled Markdown and optional completion criteria.
-Set `configuration.mission.name`, `configuration.mission.completionCriteria`, or `configuration.harness.rotation` as needed.
+Set `configuration.mission.name`, `configuration.mission.completionCriteria`, or `configuration.executor` as needed.
 `Runner.execute(_:)` selects configured adapters;
 supply `harnesses:` for an explicit, ordered collection of adapters.
-`Record.succeeded`
-includes `completed`; consumers switching on outcome strings should handle it.
+`Record.outcome` is a typed `Record.Outcome` enum; `Record.succeeded`
+includes `.completed`, and `Record.usage` reports native `TokenUsage` (`inputTokens`, `outputTokens`, `turns`) when available.
 Completion does not set `terminal`, which continues to indicate an operational stop.
 
 ## Product CLI help
 
 Pass `help: CLIHelp(...)` to `AgentCLI.run` to give a product its own summary,
-example command lines, and documentation link. Commands, options, and defaults
-continue to come from the shared CLI. Existing callers retain the generic help.
+example command lines, optional custom overview, and documentation link. Top-level
+`--help` stays brief (single-screen), while `<command> --help` / `help <command>`
+prints focused per-command options and product defaults. Existing callers retain
+the generic help.
 
 ```swift
 exit(
-    AgentCLI.run(
+    await AgentCLI.run(
         agent: agent, version: product.displayVersion,
         help: CLIHelp(
             summary: "small, verified codebase improvements.", examples: ["my-agent run", "my-agent run --count 5"],
@@ -171,16 +173,16 @@ point; it does not change parsing, mission selection, or runtime configuration.
 
 Execution methods accept an optional `reviewer: any HarnessAdapter` and
 `onEvent: (ExecutionEvent) -> Void` callback. Omitted reviewer adapters are selected
-from `configuration.reviewer.harness`; custom review uses `configuration.reviewer.command`.
+from `configuration.reviewer` (built-in, provider, or `configuration.tools` entry).
 Callbacks execute synchronously. Existing `onProgress` and trailing `onIteration`
 callbacks remain supported. `run` uses the same session machinery for one attempt.
 
 ```swift
 var configuration = Configuration()
-configuration.mode = .tasks
+configuration.workspace.mode = .tasks
 configuration.limits.maxIterations = 10
-configuration.reviewer.harness = "claude"
-let result = try Runner().execute(
+configuration.reviewer = "claude"
+let result = try await Runner().execute(
     RunRequest(directory: directory, configuration: configuration), onEvent: { event in print(event.type, event.sessionID) })
 ```
 

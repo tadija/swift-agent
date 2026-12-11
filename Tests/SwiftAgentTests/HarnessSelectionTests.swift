@@ -2,7 +2,7 @@ import XCTest
 @testable import SwiftAgentKit
 
 final class HarnessSelectionTests: XCTestCase {
-    func testBuiltInArgumentMappingsAndDetectionContracts() throws {
+    func testBuiltInArgumentMappingsAndDetectionContracts() async throws {
         for yolo in [false, true] {
             let expected: [(String, [String])] = [
                 (
@@ -32,13 +32,13 @@ final class HarnessSelectionTests: XCTestCase {
                 ),
             ]
             var configuration = Configuration(agent: .testAgent)
-            configuration.harness.ollama.model = "fixture-model"
-            configuration.harness.ollama.host = "http://192.0.2.1:11434"
+            configuration.providers.ollama.model = "fixture-model"
+            configuration.providers.ollama.host = "http://192.0.2.1:11434"
             let adapters = Harnesses.builtins(yolo: yolo, configuration: configuration)
             XCTAssertEqual(adapters.map(\.name), expected.map(\.0) + ["ollama"])
             for (name, arguments) in expected {
-                configuration.harness.name = name
-                let selected = try Harnesses.select(
+                configuration.executor = [name]
+                let selected = try await Harnesses.select(
                     configuration: configuration, directory: FileManager.default.temporaryDirectory, yolo: yolo)
                 let adapter = try XCTUnwrap(selected as? CommandAdapter)
                 XCTAssertEqual(adapter.arguments, arguments, "\(name), yolo=\(yolo)")
@@ -49,43 +49,49 @@ final class HarnessSelectionTests: XCTestCase {
                     XCTAssertEqual(adapter.helpArguments, ["opencode", "run", "--help"])
                 }
             }
-            configuration.harness.name = "ollama"
-            let selected = try XCTUnwrap(
-                try Harnesses.select(
-                    configuration: configuration, directory: FileManager.default.temporaryDirectory, yolo: yolo)
-                    as? OllamaAdapter)
-            XCTAssertEqual(selected.configuration.harness.ollama.model, "fixture-model")
-            XCTAssertEqual(selected.configuration.harness.ollama.host, "http://192.0.2.1:11434")
+            configuration.executor = ["ollama"]
+            let rawOllama = try await Harnesses.select(
+                configuration: configuration, directory: FileManager.default.temporaryDirectory, yolo: yolo)
+            let selected = try XCTUnwrap(rawOllama as? OllamaAdapter)
+            XCTAssertEqual(selected.configuration.providers.ollama.model, "fixture-model")
+            XCTAssertEqual(selected.configuration.providers.ollama.host, "http://192.0.2.1:11434")
         }
     }
 
-    func testCustomSelectionAndInvalidCommandsDoNotLaunchProcesses() throws {
+    func testCustomSelectionAndInvalidCommandsDoNotLaunchProcesses() async throws {
         var configuration = Configuration(agent: .testAgent)
-        configuration.harness.name = "custom"
+        configuration.executor = ["my-tool"]
         let directory = FileManager.default.temporaryDirectory
         for command in [
             nil, [], [""], ["-flag", "{prompt}"], ["ENV=value", "{prompt}"], ["relative/tool", "{prompt}"],
             ["tool", "missing prompt"],
         ] as [[String]?] {
-            configuration.harness.customCommand = command
-            XCTAssertThrowsError(try Harnesses.select(configuration: configuration, directory: directory))
+            configuration.tools = command.map { ["my-tool": $0] } ?? [:]
+            await assertThrowsAsync { try await Harnesses.select(configuration: configuration, directory: directory) }
         }
         for executable in ["fixture-command", "/nonexistent/fixture-command"] {
-            configuration.harness.customCommand = [executable, "{cwd}", "prefix:{prompt}"]
-            let adapter = try XCTUnwrap(
-                try Harnesses.select(configuration: configuration, directory: directory) as? CommandAdapter)
-            XCTAssertEqual(adapter.arguments, configuration.harness.customCommand)
-            XCTAssertThrowsError(try adapter.detect(in: directory))
-            XCTAssertThrowsError(try Harnesses.select(configuration: configuration, directory: directory, yolo: true))
+            configuration.tools = ["my-tool": [executable, "{cwd}", "prefix:{prompt}"]]
+            let rawAdapter = try await Harnesses.select(configuration: configuration, directory: directory)
+            let adapter = try XCTUnwrap(rawAdapter as? CommandAdapter)
+            XCTAssertEqual(adapter.name, "my-tool")
+            XCTAssertEqual(adapter.arguments, configuration.tools["my-tool"])
+            await assertThrowsAsync { try await adapter.detect(in: directory) }
+            await assertThrowsAsync {
+                try await Harnesses.select(configuration: configuration, directory: directory, yolo: true)
+            }
         }
-        configuration.harness.name = "unknown-fixture"
-        XCTAssertThrowsError(try Harnesses.select(configuration: configuration, directory: directory))
+        XCTAssertTrue(Harnesses.inspectable(configuration: configuration).map(\.name).contains("my-tool"))
+        configuration.tools = [:]
+        configuration.executor = ["unknown-fixture"]
+        await assertThrowsAsync { try await Harnesses.select(configuration: configuration, directory: directory) }
 
-        configuration.harness.name = "openai"
-        configuration.harness.openai.model = "gpt-test"
-        configuration.harness.openai.baseURL = "http://127.0.0.1:8080/v1"
-        let openAI = try XCTUnwrap(try Harnesses.select(configuration: configuration, directory: directory) as? OpenAIAdapter)
-        XCTAssertEqual(openAI.configuration.harness.openai.model, "gpt-test")
-        XCTAssertThrowsError(try Harnesses.select(configuration: configuration, directory: directory, yolo: true))
+        configuration.executor = ["openai"]
+        configuration.providers.openai.model = "gpt-test"
+        configuration.providers.openai.baseURL = "http://127.0.0.1:8080/v1"
+        let rawOpenAI = try await Harnesses.select(configuration: configuration, directory: directory)
+        let openAI = try XCTUnwrap(rawOpenAI as? OpenAIAdapter)
+        XCTAssertEqual(openAI.configuration.providers.openai.model, "gpt-test")
+        await assertThrowsAsync { try await Harnesses.select(configuration: configuration, directory: directory, yolo: true) }
+        XCTAssertTrue(Harnesses.inspectable(configuration: configuration).map(\.name).contains("openai"))
     }
 }

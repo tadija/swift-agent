@@ -101,7 +101,7 @@ extension Configuration {
     /// Resolve text, criteria, and provenance together. Paths use the original workspace.
     public func resolvedMission(workspace: Workspace, agent: AgentDefinition = .generic) throws -> Mission {
         let selected: Mission
-        if let prompt {
+        if let prompt = mission.prompt {
             guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw AgentError.message("Prompt path must not be empty")
             }
@@ -115,7 +115,7 @@ extension Configuration {
             selected = Mission(
                 name: agent.executableName, summary: agent.name, markdown: markdown, completionCriteria: nil, origin: "embedded"
             )
-        } else if mode == .tasks, agent.mission == nil {
+        } else if self.workspace.mode == .tasks, agent.mission == nil {
             selected = Mission(
                 name: "tasks", summary: "Active task", markdown: "Fulfill the active task against this workspace.",
                 completionCriteria: nil, origin: "tasks")

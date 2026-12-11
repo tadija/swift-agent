@@ -4,7 +4,7 @@ A specialized repository agent built with SwiftAgent. Edit `{{source}}/prompt.md
 to define its objective, priorities, and constraints. Product identity and version
 live in `{{source}}/agent.json`.
 
-Requires Swift 6.4+, Git, and macOS 13+ or Linux. Building resolves the SwiftAgent dependency.
+Requires Swift 6.1+, Git, and macOS 13+ or Linux. Building resolves the SwiftAgent dependency.
 
 ```sh
 swift run {{identifier}} --help

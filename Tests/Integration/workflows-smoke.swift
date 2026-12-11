@@ -87,10 +87,10 @@ try require(
     inspected.output == "Workspace mission\n\n" && inspected.error.contains("[workspace]"),
     "Inspection mixed metadata with Markdown")
 var configuration: [String: Any] = [
-    "mode": "tasks", "mission": ["name": "personal"], "limits": ["maxIterations": 4],
-    "instructions": "PRIVATE_PROJECT_GUIDANCE", "harness": ["name": "custom", "customCommand": [executor.path, "{prompt}"]],
-    "reviewer": ["harness": "custom", "command": [reviewer.path, "{prompt}"]], "baseline": [String](),
-    "verification": ["test -s result.txt"],
+    "workspace": ["mode": "tasks"], "mission": ["name": "personal"], "limits": ["maxIterations": 4],
+    "instructions": "PRIVATE_PROJECT_GUIDANCE", "executor": "fixture-executor", "reviewer": "fixture-reviewer",
+    "tools": ["fixture-executor": [executor.path, "{prompt}"], "fixture-reviewer": [reviewer.path, "{prompt}"]],
+    "baseline": [String](), "verification": ["test -s result.txt"],
 ]
 func saveConfiguration() throws {
     try JSONSerialization.data(withJSONObject: configuration).write(to: workspace.appendingPathComponent("swag.json"))

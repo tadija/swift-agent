@@ -56,8 +56,8 @@ Check commands against the implementation. Preserve public behavior and the
 project's documentation style. Leave the workspace unchanged if no useful fix exists.
 ```
 
-To reuse it, set `"prompt": "mission.md"` in `swag.json`. See the
-[example prompts](Examples/prompts.md) and [runtime configuration](Examples/swag-standard.json).
+To reuse it, set `"mission": { "prompt": "mission.md" }` in `swag.json`. See the
+[example prompts](Examples/prompts.md) and [complete configuration example](Examples/swag-complete.json).
 To distribute it as a standalone executable, use
 `swag init my-agent` and edit `Sources/my-agent/prompt.md`; see
 [agent scaffolding](BuildTooling.md#agent-project-scaffolding).
@@ -72,9 +72,8 @@ swag run --prompt mission.md --mode io --count 10 \
   --completion-criteria "Every input document has a reviewed summary in output/."
 ```
 
-Configure artifact checks for stronger completion assurance. The
-[finite IO configuration](Examples/swag-io.json) demonstrates output existence
-checks; add content or schema validation appropriate to your assignment.
+Configure artifact checks (such as `test -s output/records.json`) for stronger completion assurance;
+add content or schema validation appropriate to your assignment.
 Continuous missions instead stop at execution limits or repeated empty attempts
 or failures. See [operations](Operations.md) for stopping and recovery.
 
@@ -123,7 +122,7 @@ Planning reuses an existing tasks directory variant, or creates `tasks/`, with o
 dependencies, acceptance criteria, and verification. It preserves existing work and
 plans without implementing. Supply the idea with `--instructions`. Mission selection
 does not change mode; execute the resulting queue with `--mode tasks`.
-Use `tasks.path` to select a different queue for execution. Each task receives a
+Use `modes.tasks.tasksDir` to select a different queue for execution. Each task receives a
 `<task-name>-report.md`; `tasks-report.md` tracks the directory's overall progress.
 See [tasks mode](Workflows.md#tasks-mode) for reporting and delivery details.
 

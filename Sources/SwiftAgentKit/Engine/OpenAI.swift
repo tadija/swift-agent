@@ -4,110 +4,82 @@ import Foundation
 struct OpenAIAdapter: HarnessAdapter {
     let name = "openai"
     let configuration: Configuration
-    var request: (String, [String: Any], TimeInterval) throws -> [String: Any]
+    var request: @Sendable (String, [String: Any], TimeInterval) async throws -> [String: Any]
 
     init(configuration: Configuration) {
         self.configuration = configuration
         self.request = { endpoint, body, timeout in
             var headers: [String: String] = [:]
-            if let key = ProcessInfo.processInfo.environment[configuration.harness.openai.apiKeyEnv],
+            if let key = ProcessInfo.processInfo.environment[configuration.providers.openai.apiKeyEnv],
                 !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             {
                 headers["Authorization"] = "Bearer " + key
             }
-            return try OllamaHTTP.post(
-                host: configuration.harness.openai.baseURL, endpoint: endpoint, body: body, timeout: timeout, headers: headers)
+            var streamingBody = body
+            streamingBody["stream"] = true
+            streamingBody["stream_options"] = ["include_usage": true]
+            return try await HTTPTransport.postOpenAISSEStream(
+                provider: "OpenAI", host: configuration.providers.openai.baseURL, endpoint: endpoint, body: streamingBody,
+                timeout: timeout, headers: headers)
         }
     }
 
-    func detect(in directory: URL) throws {
-        guard let model = configuration.harness.openai.model, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    func detect(in directory: URL) async throws {
+        guard let model = configuration.providers.openai.model, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { throw AgentError.message("Set harness.openai.model in configuration or pass --openai-model NAME") }
-        let host = URLComponents(string: configuration.harness.openai.baseURL)?.host?.lowercased() ?? ""
+        let host = URLComponents(string: configuration.providers.openai.baseURL)?.host?.lowercased() ?? ""
         let isLoopback = ["127.0.0.1", "localhost", "::1"].contains(host)
-        let key = ProcessInfo.processInfo.environment[configuration.harness.openai.apiKeyEnv]?.trimmingCharacters(
+        let key = ProcessInfo.processInfo.environment[configuration.providers.openai.apiKeyEnv]?.trimmingCharacters(
             in: .whitespacesAndNewlines)
         if !isLoopback && (key == nil || key!.isEmpty) {
-            throw AgentError.message("Set \(configuration.harness.openai.apiKeyEnv) in the environment for OpenAI harness")
+            throw AgentError.message("Set \(configuration.providers.openai.apiKeyEnv) in the environment for OpenAI harness")
         }
     }
 
-    func run(prompt: String, cwd: URL, timeout: TimeInterval) throws -> CommandResult {
-        guard let model = configuration.harness.openai.model, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult {
+        guard let model = configuration.providers.openai.model, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { throw AgentError.message("Set harness.openai.model or --openai-model NAME") }
-        let deadline = ProcessInfo.processInfo.systemUptime + timeout
-        let tools = OllamaTools(
-            root: cwd, protectedPaths: configuration.protectedPaths, deadline: deadline, mode: configuration.mode)
-        var messages: [[String: Any]] = [
-            [
-                "role": "system",
-                "content":
-                    "You are a workspace agent in a tool-calling loop. Follow the supplied execution contract and mission. Use the supplied tools to inspect and edit the workspace. Tool errors are recoverable: correct the arguments and retry. Finish with a concise explanation after completing your work. Use run_command for Git inspection, builds, and tests. The orchestrator also runs baseline and final verification independently.",
-            ], ["role": "user", "content": prompt],
-        ]
-        do {
-            for _ in 0..<configuration.harness.openai.maxTurns {
-                try tools.checkBudget()
-                let payloadMessages = OllamaAdapter.compactMessages(
-                    messages, contextLength: configuration.harness.openai.contextLength)
-                let response = try request(
-                    "chat/completions", ["model": model, "messages": payloadMessages, "tools": tools.schemas],
-                    max(0.001, deadline - ProcessInfo.processInfo.systemUptime))
-                try tools.checkBudget()
+        return try await NativeToolLoop.run(
+            provider: "OpenAI", prompt: prompt, cwd: cwd, timeout: timeout, maxTurns: configuration.providers.openai.maxTurns,
+            contextLength: configuration.providers.openai.contextLength, configuration: configuration,
+            sendTurn: { payloadMessages, toolSchemas, remaining in
+                let response = try await request(
+                    "chat/completions", ["model": model, "messages": payloadMessages, "tools": toolSchemas], remaining)
                 guard let choices = response["choices"] as? [[String: Any]], let first = choices.first,
                     let message = first["message"] as? [String: Any], message["role"] as? String == "assistant"
                 else { throw AgentError.message("OpenAI endpoint returned an incomplete or invalid chat response") }
-                messages.append(message)
                 if let rawCalls = message["tool_calls"], !(rawCalls is [[String: Any]]) {
                     throw AgentError.message("OpenAI endpoint returned invalid tool calls")
                 }
-                let calls = message["tool_calls"] as? [[String: Any]] ?? []
-                if calls.isEmpty {
-                    guard let content = message["content"] as? String,
-                        !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    else { throw AgentError.message("OpenAI endpoint returned neither tool calls nor a final response") }
-                    return CommandResult(status: 0, output: content, timedOut: false)
-                }
-                guard calls.count <= 16 else { throw AgentError.message("Model requested more than 16 tools in one turn") }
-                for call in calls {
-                    try tools.checkBudget()
+                let rawCalls = message["tool_calls"] as? [[String: Any]] ?? []
+                let calls: [NativeToolLoop.ToolCall] = try rawCalls.map { call in
                     guard let function = call["function"] as? [String: Any], let name = function["name"] as? String else {
                         throw AgentError.message("OpenAI endpoint returned a malformed tool call")
                     }
-                    let arguments: [String: Any]
+                    let callID = call["id"] as? String
+                    let arguments: NativeToolLoop.ToolCall.Arguments
                     if let rawDict = function["arguments"] as? [String: Any] {
-                        arguments = rawDict
+                        arguments = .valid(rawDict)
                     } else if let rawJSON = function["arguments"] as? String {
-                        guard let parsed = try? JSONSerialization.jsonObject(with: Data(rawJSON.utf8)) as? [String: Any] else {
-                            let callID = call["id"] as? String ?? name
-                            messages.append([
-                                "role": "tool", "tool_call_id": callID, "content": "Tool error: Invalid JSON tool arguments",
-                            ])
-                            continue
+                        if let parsed = try? JSONSerialization.jsonObject(with: Data(rawJSON.utf8)) as? [String: Any] {
+                            arguments = .valid(parsed)
+                        } else {
+                            arguments = .invalid("Invalid JSON tool arguments")
                         }
-                        arguments = parsed
                     } else {
                         throw AgentError.message("OpenAI endpoint returned malformed tool arguments")
                     }
-                    let output: String
-                    do { output = try tools.execute(name, arguments: arguments) } catch {
-                        try tools.checkBudget()
-                        output = "Tool error: \(error)"
-                    }
-                    var toolMessage: [String: Any] = ["role": "tool", "content": OllamaTools.bounded(output)]
-                    if let callID = call["id"] as? String { toolMessage["tool_call_id"] = callID }
-                    messages.append(toolMessage)
+                    return NativeToolLoop.ToolCall(id: callID ?? name, name: name, arguments: arguments)
                 }
-            }
-            return CommandResult(
-                status: 1,
-                output: "OpenAI harness exceeded max turns (\(configuration.harness.openai.maxTurns)) without finishing",
-                timedOut: false)
-        } catch {
-            if ProcessInfo.processInfo.systemUptime >= deadline {
-                return CommandResult(status: 1, output: "OpenAI iteration timed out", timedOut: true)
-            }
-            throw error
-        }
+                let usage = response["usage"] as? [String: Any]
+                return NativeToolLoop.TurnResponse(
+                    assistantMessage: message, content: message["content"] as? String, toolCalls: calls,
+                    inputTokens: usage?["prompt_tokens"] as? Int, outputTokens: usage?["completion_tokens"] as? Int)
+            },
+            formatToolMessage: { call, output in
+                var message: [String: Any] = ["role": "tool", "content": output]
+                if let callID = call.id { message["tool_call_id"] = callID }
+                return message
+            })
     }
 }

@@ -175,7 +175,7 @@ struct TaskQueue {
         let checks = attempts.flatMap(\.checks).map { "- `\($0.command)`: exit \($0.status)" }.joined(separator: "\n")
         let commits = attempts.compactMap(\.commit).map { "- `\($0)`" }.joined(separator: "\n")
         let body = reportTemplate.render([
-            "task_id": name, "outcome": latest.outcome, "attempts": String(attempts.count), "summary": explanation,
+            "task_id": name, "outcome": latest.outcome.rawValue, "attempts": String(attempts.count), "summary": explanation,
             "verification": checks.isEmpty ? "No verification commands ran." : checks,
             "git_message_kind": attempts.contains(where: { $0.commit != nil }) ? "" : " proposal", "git_message": message,
             "commits": commits.isEmpty ? "No commit created in these attempts." : commits,

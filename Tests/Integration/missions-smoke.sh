@@ -30,14 +30,14 @@ printf 'Processed person.txt; extracted Ada with its source; no missing values o
 printf 'Review extracted records\nSWIFT_AGENT_MISSION_COMPLETE\n'
 HARNESS
 chmod +x "$fixture/bin/extract" "$fixture/bin/claude"
-printf '%s\n' '{"prompt":"missing-overridden.md","harness":{"rotation":["custom","claude"],"customCommand":["extract","{prompt}"]},"baseline":[],"verification":["test -s output/records.json"]}' > swag.json
+printf '%s\n' '{"mission":{"prompt":"missing-overridden.md"},"executor":["extract-tool","claude"],"tools":{"extract-tool":["extract","{prompt}"]},"baseline":[],"verification":["test -s output/records.json"]}' > swag.json
 if "$agent" run --mission data-extraction --prompt missing.md > "$fixture/conflict" 2>&1; then exit 1; fi
 grep -q 'Choose --mission or --prompt' "$fixture/conflict"
 "$agent" run --mission data-extraction --mode io --count 5 > "$fixture/finite"
 grep -q '2 iteration(s): 2 change(s), 0 failure(s)' "$fixture/finite"
 grep -q 'Mission completed' "$fixture/finite"
 "$agent" history > "$fixture/history"
-grep -q '\[custom\]' "$fixture/history"
+grep -q '\[extract-tool\]' "$fixture/history"
 grep -q '\[claude\]' "$fixture/history"
 cat > "$fixture/bin/document" <<'HARNESS'
 #!/bin/sh
@@ -45,19 +45,19 @@ case "$1" in *'Documentation improvement'*) ;; *) exit 2;; esac
 printf 'Document usage\nSWIFT_AGENT_MISSION_COMPLETE\n'
 HARNESS
 chmod +x "$fixture/bin/document"
-printf '%s\n' '{"harness":{"name":"custom","customCommand":["document","{prompt}"]}}' > swag.json
+printf '%s\n' '{"executor":"doc-tool","tools":{"doc-tool":["document","{prompt}"]}}' > swag.json
 "$agent" run --mission documentation --count 5 > "$fixture/continuous"
 grep -q '2 consecutive attempts without a candidate' "$fixture/continuous"
 if grep -q 'Mission completed' "$fixture/continuous"; then exit 1; fi
 printf 'Mission library, rotation, finite IO, and continuous CLI smoke test passed\n'
 
 # A CLI single-harness choice overrides a configured rotation before detection.
-printf '%s\n' '{"harness":{"rotation":["unavailable"],"customCommand":["document","{prompt}"]}}' > swag.json
-"$agent" run --mission documentation --harness custom > "$fixture/single"
-grep -q 'Harnesses: custom.' "$fixture/single"
+printf '%s\n' '{"executor":["unavailable"],"tools":{"doc-tool":["document","{prompt}"]}}' > swag.json
+"$agent" run --mission documentation --harness doc-tool > "$fixture/single"
+grep -q 'Harnesses: doc-tool.' "$fixture/single"
 
 # Explicit criteria turn this unchanged continuous assignment into finite completion.
-"$agent" run --mission documentation --harness custom --count 5 --completion-criteria 'The documentation was reviewed' > "$fixture/completion"
+"$agent" run --mission documentation --harness doc-tool --count 5 --completion-criteria 'The documentation was reviewed' > "$fixture/completion"
 grep -q 'Mission completed' "$fixture/completion"
 grep -q '1 iteration(s): 0 change(s), 0 failure(s)' "$fixture/completion"
 printf 'CLI harness precedence and explicit completion smoke checks passed\n'

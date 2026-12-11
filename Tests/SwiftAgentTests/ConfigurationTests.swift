@@ -3,12 +3,13 @@ import XCTest
 
 final class ConfigurationTests: XCTestCase {
     func testTaskReportsDefaultsAndRoundTrip() throws {
-        XCTAssertTrue(Configuration().tasks.reports)
-        XCTAssertTrue(try JSONDecoder().decode(Configuration.self, from: Data("{}".utf8)).tasks.reports)
-        let disabled = try JSONDecoder().decode(Configuration.self, from: Data(#"{"tasks":{"reports":false}}"#.utf8))
-        XCTAssertFalse(disabled.tasks.reports)
+        XCTAssertTrue(Configuration().modes.tasks.generateReports)
+        XCTAssertTrue(try JSONDecoder().decode(Configuration.self, from: Data("{}".utf8)).modes.tasks.generateReports)
+        let disabled = try JSONDecoder().decode(
+            Configuration.self, from: Data(#"{"modes":{"tasks":{"generateReports":false}}}"#.utf8))
+        XCTAssertFalse(disabled.modes.tasks.generateReports)
         let roundTrip = try JSONDecoder().decode(Configuration.self, from: JSONEncoder().encode(disabled))
-        XCTAssertFalse(roundTrip.tasks.reports)
+        XCTAssertFalse(roundTrip.modes.tasks.generateReports)
     }
 
     func testRuntimeGitKeysRoundTrip() throws {
@@ -26,16 +27,16 @@ final class ConfigurationTests: XCTestCase {
         for path in ["", ".", "./", "a/..", "/tmp", "a//b", "a/./b", "a/", ".GiT/objects", "a\0b"] {
             for mode in [ExecutionMode.io, .tasks] {
                 var configuration = Configuration()
-                configuration.mode = mode
-                configuration.io.inputPath = path
-                configuration.tasks.path = path
+                configuration.workspace.mode = mode
+                configuration.modes.io.inputDir = path
+                configuration.modes.tasks.tasksDir = path
                 XCTAssertThrowsError(try configuration.validate(), "Accepted \(mode): \(path)")
             }
         }
         for path in ["input", "assets/source", "source files"] {
             var configuration = Configuration()
-            configuration.mode = .io
-            configuration.io.inputPath = path
+            configuration.workspace.mode = .io
+            configuration.modes.io.inputDir = path
             XCTAssertNoThrow(try configuration.validate())
         }
     }
@@ -55,28 +56,31 @@ final class ConfigurationTests: XCTestCase {
         let agent = AgentDefinition(name: "Scout", executableName: "scout", delivery: .git, gitBranch: "example-agent")
         let repository = try Workspace(at: fixture)
         let defaults = try Configuration.load(workspace: repository, agent: agent)
-        XCTAssertEqual(defaults.delivery, .git)
+        XCTAssertEqual(defaults.workspace.delivery, .git)
         XCTAssertEqual(defaults.git.action, .commit)
         XCTAssertNil(defaults.git.branch)
         XCTAssertEqual(defaults.effective(agent: agent).git.branch, "example-agent")
         let path = fixture.appendingPathComponent("scout.json")
         for (json, delivery, action) in [
-            (#"{"delivery":"local","git":{"branch":"develop"}}"#, Delivery.local, GitAction.commit),
-            (#"{"delivery":"git","git":{"action":"pr","branch":"develop"}}"#, .git, .pr),
+            (#"{"workspace":{"delivery":"local"},"git":{"branch":"develop"}}"#, Delivery.local, GitAction.commit),
+            (#"{"workspace":{"delivery":"git"},"git":{"action":"pr","branch":"develop"}}"#, .git, .pr),
             (#"{"git":{"action":"push","branch":"develop"}}"#, .git, .push),
         ] {
             try Data(json.utf8).write(to: path)
             let configuration = try Configuration.load(workspace: repository, agent: agent)
-            XCTAssertEqual(configuration.delivery, delivery)
+            XCTAssertEqual(configuration.workspace.delivery, delivery)
             XCTAssertEqual(configuration.git.action, action)
             XCTAssertEqual(configuration.git.branch, "develop")
             XCTAssertEqual(configuration.effective(agent: agent).git.branch, "develop")
         }
-        for json in [#"{"delivery":"local"}"#, #"{"delivery":"git","git":{"action":"pr"}}"#] {
+        for json in [#"{"workspace":{"delivery":"local"}}"#, #"{"workspace":{"delivery":"git"},"git":{"action":"pr"}}"#] {
             try Data(json.utf8).write(to: path)
             XCTAssertNil(try Configuration.load(workspace: repository, agent: agent).effective(agent: agent).git.branch)
         }
-        for json in [#"{"delivery":"branch"}"#, #"{"delivery":42}"#, #"{"git":{"branch":""}}"#, #"{"git":null}"#] {
+        for json in [
+            #"{"workspace":{"delivery":"branch"}}"#, #"{"workspace":{"delivery":42}}"#, #"{"git":{"branch":""}}"#,
+            #"{"git":null}"#,
+        ] {
             try Data(json.utf8).write(to: path)
             XCTAssertThrowsError(try Configuration.load(workspace: repository, agent: agent))
         }
@@ -94,11 +98,11 @@ final class ConfigurationTests: XCTestCase {
 
         let agent = AgentDefinition(name: "DeepMerge", executableName: executable)
         try Data(
-            #"{"git":{"identity":"Global <global@example.invalid>","branch":"global-branch"},"harness":{"name":"ollama","ollama":{"model":"qwen2.5-coder","host":"http://192.168.1.50:11434"}},"limits":{"maxIterations":5,"failureLimit":4}}"#
+            #"{"git":{"identity":"Global <global@example.invalid>","branch":"global-branch"},"executor":"ollama","providers":{"ollama":{"model":"qwen2.5-coder","host":"http://192.168.1.50:11434"}},"tools":{"global-tool":["global-tool","{prompt}"]},"limits":{"maxIterations":5,"failureLimit":4}}"#
                 .utf8
         ).write(to: userDir.appendingPathComponent("config.json"))
         try Data(
-            #"{"git":{"action":"push"},"harness":{"ollama":{"host":"http://127.0.0.1:11434","maxTurns":25}},"limits":{"maxIterations":2}}"#
+            #"{"git":{"action":"push"},"providers":{"ollama":{"host":"http://127.0.0.1:11434","maxTurns":25}},"tools":{"local-tool":["local-tool","{prompt}"]},"limits":{"maxIterations":2}}"#
                 .utf8
         ).write(to: workspaceDir.appendingPathComponent(executable + ".json"))
 
@@ -107,10 +111,12 @@ final class ConfigurationTests: XCTestCase {
         XCTAssertEqual(configuration.git.identity, "Global <global@example.invalid>")
         XCTAssertEqual(configuration.git.branch, "global-branch")
         XCTAssertEqual(configuration.git.action, .push)
-        XCTAssertEqual(configuration.harness.name, "ollama")
-        XCTAssertEqual(configuration.harness.ollama.model, "qwen2.5-coder")
-        XCTAssertEqual(configuration.harness.ollama.host, "http://127.0.0.1:11434")
-        XCTAssertEqual(configuration.harness.ollama.maxTurns, 25)
+        XCTAssertEqual(configuration.executor, ["ollama"])
+        XCTAssertEqual(configuration.providers.ollama.model, "qwen2.5-coder")
+        XCTAssertEqual(configuration.providers.ollama.host, "http://127.0.0.1:11434")
+        XCTAssertEqual(configuration.providers.ollama.maxTurns, 25)
+        XCTAssertEqual(configuration.tools["global-tool"], ["global-tool", "{prompt}"])
+        XCTAssertEqual(configuration.tools["local-tool"], ["local-tool", "{prompt}"])
         XCTAssertEqual(configuration.limits.maxIterations, 2)
         XCTAssertEqual(configuration.limits.failureLimit, 4)
     }
@@ -127,7 +133,7 @@ final class ConfigurationTests: XCTestCase {
             #"{"delivery":"commit"}"#, #"{"delivery":"push"}"#, #"{"delivery":"pr"}"#, #"{"push":true}"#, #"{"push":false}"#,
             "[]", "{", #"{"limits":{"maxIterations":"three"}}"#, #"{"limits":{"maxIterations":0}}"#,
             #"{"verificaton":[],"maxIteration":3}"#, #"{"limits":{"maxIter":3}}"#,
-            #"{"harness":{"ollama":{"hosts":"http://127.0.0.1:11434"}}}"#,
+            #"{"providers":{"ollama":{"hosts":"http://127.0.0.1:11434"}}}"#, #"{"workspace":{"extra":true}}"#,
         ] {
             try Data(json.utf8).write(to: path)
             XCTAssertThrowsError(try Configuration.load(workspace: repository, agent: agent)) { error in
@@ -139,7 +145,10 @@ final class ConfigurationTests: XCTestCase {
                     XCTAssertTrue(String(describing: error).contains("Unknown settings: limits.maxIter"), "\(error)")
                 }
                 if json.contains("\"hosts\"") {
-                    XCTAssertTrue(String(describing: error).contains("Unknown settings: harness.ollama.hosts"), "\(error)")
+                    XCTAssertTrue(String(describing: error).contains("Unknown settings: providers.ollama.hosts"), "\(error)")
+                }
+                if json.contains("\"extra\"") {
+                    XCTAssertTrue(String(describing: error).contains("Unknown settings: workspace.extra"), "\(error)")
                 }
             }
         }
@@ -148,28 +157,40 @@ final class ConfigurationTests: XCTestCase {
     func testDefaultEncodingIncludesAutomaticSettingsAsNull() throws {
         let data = try JSONEncoder().encode(Configuration(agent: .testAgent))
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        for key in ["prompt", "baseline", "verification", "inventorySkips"] {
+        for key in ["executor", "reviewer", "baseline", "verification"] {
             XCTAssertTrue(object[key] is NSNull, "Expected null default for \(key)")
         }
-        let tasks = try XCTUnwrap(object["tasks"] as? [String: Any])
-        XCTAssertEqual(tasks["reports"] as? Bool, true)
-        let reviewer = try XCTUnwrap(object["reviewer"] as? [String: Any])
-        XCTAssertTrue(reviewer["harness"] is NSNull)
-        XCTAssertTrue(reviewer["command"] is NSNull)
+        let workspace = try XCTUnwrap(object["workspace"] as? [String: Any])
+        XCTAssertTrue(workspace["inventorySkips"] is NSNull)
+        let modes = try XCTUnwrap(object["modes"] as? [String: Any])
+        let standard = try XCTUnwrap(modes["standard"] as? [String: Any])
+        XCTAssertTrue(standard.isEmpty)
+        let tasks = try XCTUnwrap(modes["tasks"] as? [String: Any])
+        XCTAssertEqual(tasks["generateReports"] as? Bool, true)
         let mission = try XCTUnwrap(object["mission"] as? [String: Any])
         XCTAssertTrue(mission["name"] is NSNull)
+        XCTAssertTrue(mission["prompt"] is NSNull)
         XCTAssertTrue(mission["completionCriteria"] is NSNull)
         let git = try XCTUnwrap(object["git"] as? [String: Any])
         XCTAssertTrue(git["branch"] is NSNull)
         XCTAssertTrue(git["base"] is NSNull)
-        let harness = try XCTUnwrap(object["harness"] as? [String: Any])
-        XCTAssertTrue(harness["name"] is NSNull)
-        XCTAssertTrue(harness["rotation"] is NSNull)
-        XCTAssertTrue(harness["customCommand"] is NSNull)
-        let ollama = try XCTUnwrap(harness["ollama"] as? [String: Any])
+        let providers = try XCTUnwrap(object["providers"] as? [String: Any])
+        let ollama = try XCTUnwrap(providers["ollama"] as? [String: Any])
         XCTAssertTrue(ollama["model"] is NSNull)
-        let openai = try XCTUnwrap(harness["openai"] as? [String: Any])
+        let openai = try XCTUnwrap(providers["openai"] as? [String: Any])
         XCTAssertTrue(openai["model"] is NSNull)
+        let tools = try XCTUnwrap(object["tools"] as? [String: Any])
+        XCTAssertTrue(tools.isEmpty)
+
+        // Verify executor encodes as string for 1 item and array for multiple.
+        var single = Configuration()
+        single.executor = ["codex"]
+        let singleObj = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(single)) as? [String: Any])
+        XCTAssertEqual(singleObj["executor"] as? String, "codex")
+        var rotated = Configuration()
+        rotated.executor = ["codex", "claude"]
+        let rotatedObj = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(rotated)) as? [String: Any])
+        XCTAssertEqual(rotatedObj["executor"] as? [String], ["codex", "claude"])
 
         let decoded = try JSONDecoder().decode(Configuration.self, from: data)
         try decoded.validate()
@@ -177,35 +198,35 @@ final class ConfigurationTests: XCTestCase {
         XCTAssertEqual(decoded.limits.failureLimit, 3)
         XCTAssertEqual(decoded.limits.saturationLimit, 2)
         XCTAssertEqual(decoded.instructions, "")
-        XCTAssertEqual(decoded.protectedPaths, [])
+        XCTAssertEqual(decoded.workspace.protectedPaths, [])
         XCTAssertEqual(decoded.limits.timeoutSeconds, 1800)
         XCTAssertEqual(decoded.limits.maxChangedFiles, 12)
         XCTAssertEqual(decoded.limits.maxPatchBytes, 100_000)
-        XCTAssertEqual(decoded.harness.ollama.host, "http://127.0.0.1:11434")
-        XCTAssertEqual(decoded.harness.ollama.maxTurns, 40)
-        XCTAssertEqual(decoded.harness.ollama.contextLength, 32768)
-        XCTAssertEqual(decoded.harness.openai.baseURL, "https://api.openai.com/v1")
-        XCTAssertEqual(decoded.harness.openai.apiKeyEnv, "OPENAI_API_KEY")
+        XCTAssertEqual(decoded.providers.ollama.host, "http://127.0.0.1:11434")
+        XCTAssertEqual(decoded.providers.ollama.maxTurns, 40)
+        XCTAssertEqual(decoded.providers.ollama.contextLength, 32768)
+        XCTAssertEqual(decoded.providers.openai.baseURL, "https://api.openai.com/v1")
+        XCTAssertEqual(decoded.providers.openai.apiKeyEnv, "OPENAI_API_KEY")
         XCTAssertEqual(decoded.git.identity, Configuration(agent: .testAgent).git.identity)
     }
 
     func testOllamaSettingsAcceptLANHostAndRejectInvalidValues() throws {
         var configuration = Configuration(agent: .testAgent)
-        configuration.harness.ollama.host = "http://192.168.1.50:11434"
-        configuration.harness.ollama.model = "local-model:latest"
+        configuration.providers.ollama.host = "http://192.168.1.50:11434"
+        configuration.providers.ollama.model = "local-model:latest"
         XCTAssertNoThrow(try configuration.validate())
         for host in [
             "localhost:11434", "file:///tmp/ollama", "http://", "http://user:secret@localhost:11434",
             "http://localhost:11434?model=x",
         ] {
-            configuration.harness.ollama.host = host
+            configuration.providers.ollama.host = host
             XCTAssertThrowsError(try configuration.validate(), host)
         }
-        configuration.harness.ollama.host = Configuration(agent: .testAgent).harness.ollama.host
-        configuration.harness.ollama.maxTurns = 0
+        configuration.providers.ollama.host = Configuration(agent: .testAgent).providers.ollama.host
+        configuration.providers.ollama.maxTurns = 0
         XCTAssertThrowsError(try configuration.validate())
-        configuration.harness.ollama.maxTurns = 40
-        configuration.harness.ollama.contextLength = 0
+        configuration.providers.ollama.maxTurns = 40
+        configuration.providers.ollama.contextLength = 0
         XCTAssertThrowsError(try configuration.validate())
     }
 
@@ -235,9 +256,9 @@ final class ConfigurationTests: XCTestCase {
         configuration.limits.maxPatchBytes = 999
         XCTAssertThrowsError(try configuration.validate())
         configuration.limits.maxPatchBytes = 250_000
-        configuration.inventorySkips = ["DerivedData", "vendor/*"]
+        configuration.workspace.inventorySkips = ["DerivedData", "vendor/*"]
         XCTAssertNoThrow(try configuration.validate())
-        configuration.inventorySkips = [" "]
+        configuration.workspace.inventorySkips = [" "]
         XCTAssertThrowsError(try configuration.validate())
 
         let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -251,10 +272,61 @@ final class ConfigurationTests: XCTestCase {
 
         let autoRust = try Configuration.preset("auto", at: fixture, agent: .testAgent)
         XCTAssertEqual(autoRust.verification, ["cargo test"])
-        XCTAssertEqual(autoRust.inventorySkips, ["target"])
+        XCTAssertEqual(autoRust.workspace.inventorySkips, ["target"])
         let python = try Configuration.preset("python", at: fixture, agent: .testAgent)
         XCTAssertEqual(python.verification, ["pytest"])
-        XCTAssertEqual(python.inventorySkips, [".venv", "venv", "__pycache__", ".pytest_cache"])
+        XCTAssertEqual(python.workspace.inventorySkips, [".venv", "venv", "__pycache__", ".pytest_cache"])
         XCTAssertThrowsError(try Configuration.preset("cobol", at: fixture, agent: .testAgent))
+    }
+
+    func testExampleConfigurationsDecodeAndCompleteCoversAllKeys() throws {
+        let packageRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let examples = packageRoot.appendingPathComponent("Docs/Examples")
+        let files = ["swag-defaults.json", "swag-complete.json"]
+        for name in files {
+            let raw = try Data(contentsOf: examples.appendingPathComponent(name))
+            let data = name == "swag-complete.json" ? Configuration.stripJSONComments(raw) : raw
+            let decoded = try JSONDecoder().decode(Configuration.self, from: data)
+            try decoded.validate()
+        }
+
+        // Verify swag-defaults.json matches Configuration() defaults exactly (strict JSON without comments).
+        let defaultsData = try Data(contentsOf: examples.appendingPathComponent("swag-defaults.json"))
+        let decodedDefaults = try JSONDecoder().decode(Configuration.self, from: defaultsData)
+        XCTAssertEqual(decodedDefaults, Configuration())
+
+        // Verify swag-defaults.json and swag-complete.json include every schema key (ignoring user-defined tools entries).
+        func keyPaths(in object: Any, prefix: String = "") -> Set<String> {
+            guard let dict = object as? [String: Any] else { return [] }
+            var paths: Set<String> = []
+            for (key, value) in dict {
+                let path = prefix.isEmpty ? key : "\(prefix).\(key)"
+                paths.insert(path)
+                if path != "tools", value is [String: Any] { paths.formUnion(keyPaths(in: value, prefix: path)) }
+            }
+            return paths
+        }
+        let encodedDefault = try JSONEncoder().encode(Configuration())
+        let expectedKeys = keyPaths(in: try JSONSerialization.jsonObject(with: encodedDefault))
+        for name in ["swag-defaults.json", "swag-complete.json"] {
+            let raw = try Data(contentsOf: examples.appendingPathComponent(name))
+            let data = Configuration.stripJSONComments(raw)
+            let actualKeys = keyPaths(in: try JSONSerialization.jsonObject(with: data))
+            XCTAssertEqual(actualKeys, expectedKeys, name)
+        }
+
+        // Verify Configuration.load accepts // and /* */ comments while preserving URLs and globs in strings.
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        try Data(contentsOf: examples.appendingPathComponent("swag-complete.json")).write(
+            to: fixture.appendingPathComponent("comment-agent.json"))
+        let agent = AgentDefinition(name: "Comment", executableName: "comment-agent")
+        let loaded = try Configuration.load(workspace: try Workspace(at: fixture), agent: agent)
+        XCTAssertEqual(loaded.reviewer, "gemini")
+        XCTAssertEqual(loaded.baseline, ["swift build"])
+        XCTAssertEqual(loaded.providers.ollama.host, "http://127.0.0.1:11434")
+        XCTAssertEqual(loaded.workspace.protectedPaths, ["vendor/*"])
     }
 }

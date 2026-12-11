@@ -54,7 +54,7 @@ final class MissionDiscoveryTests: RepositoryTestCase {
         let product = AgentDefinition(name: "Other Agent", executableName: "other-agent")
         XCTAssertEqual(try Missions.named("translation", workspace: workspace, agent: product).origin, "workspace")
         try write("explicit.md", "Explicit mission")
-        config.prompt = "explicit.md"
+        config.mission.prompt = "explicit.md"
         XCTAssertEqual(try config.mission(workspace: workspace), "Explicit mission")
     }
 
@@ -79,7 +79,7 @@ final class MissionDiscoveryTests: RepositoryTestCase {
         config.mission.name = "release-notes"
         XCTAssertNotNil(try config.resolvedMission(workspace: workspace, agent: agent).completionCriteria)
         try write("custom.md", "Custom finite assignment")
-        config.prompt = "custom.md"
+        config.mission.prompt = "custom.md"
         let custom = try config.resolvedMission(workspace: workspace, agent: agent)
         XCTAssertEqual(custom.origin, "prompt")
         XCTAssertNil(custom.completionCriteria)

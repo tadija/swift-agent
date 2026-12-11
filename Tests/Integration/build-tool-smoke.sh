@@ -8,7 +8,7 @@ mkdir "$fixture/Tooling"
 (cd "$source_directory" && tar --exclude=.build --exclude=.git -cf - .) | (cd "$fixture/Tooling" && tar --no-same-owner -xf -)
 mkdir -p "$fixture/Consumer/Sources/WithMission" "$fixture/Consumer/Sources/MetadataOnly"
 cat > "$fixture/Consumer/Package.swift" <<'PACKAGE'
-// swift-tools-version: 6.4
+// swift-tools-version: 6.1
 import PackageDescription
 let package = Package(name: "PluginConsumer", platforms: [.macOS(.v13)], dependencies: [
     .package(name: "swift-agent", path: "../Tooling")

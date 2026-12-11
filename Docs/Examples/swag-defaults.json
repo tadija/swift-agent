@@ -1,0 +1,62 @@
+{
+  "executor": null,
+  "reviewer": null,
+  "instructions": "",
+  "baseline": null,
+  "verification": null,
+  "mission": {
+    "name": null,
+    "prompt": null,
+    "completionCriteria": null
+  },
+  "workspace": {
+    "mode": "standard",
+    "delivery": "local",
+    "sandbox": "off",
+    "protectedPaths": [],
+    "inventorySkips": null
+  },
+  "modes": {
+    "standard": {},
+    "io": {
+      "inputDir": "input",
+      "outputDir": "output"
+    },
+    "tasks": {
+      "tasksDir": "tasks",
+      "generateReports": true
+    }
+  },
+  "git": {
+    "action": "commit",
+    "forge": "auto",
+    "branch": null,
+    "base": null,
+    "identity": "Swift Agent <swag@localhost>"
+  },
+  "providers": {
+    "ollama": {
+      "model": null,
+      "host": "http://127.0.0.1:11434",
+      "maxTurns": 40,
+      "contextLength": 32768
+    },
+    "openai": {
+      "model": null,
+      "baseURL": "https://api.openai.com/v1",
+      "apiKeyEnv": "OPENAI_API_KEY",
+      "maxTurns": 40,
+      "contextLength": 32768
+    }
+  },
+  "tools": {},
+  "limits": {
+    "maxIterations": 1,
+    "failureLimit": 3,
+    "saturationLimit": 2,
+    "timeoutSeconds": 1800,
+    "maxChangedFiles": 12,
+    "maxPatchBytes": 100000,
+    "strictVerificationGuard": true
+  }
+}

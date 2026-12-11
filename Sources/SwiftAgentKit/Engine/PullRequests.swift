@@ -1,48 +1,124 @@
 import Foundation
 
-/// The GitHub CLI supplies host selection and authentication independently of Git authorship.
+/// Abstraction over remote forge CLIs (GitHub `gh`, GitLab `glab`, or custom integrations).
+public protocol PullRequestProvider: Sendable {
+    func check(repository: Workspace, timeout: TimeInterval) async throws
+    func publish(
+        repository: Workspace, branch: String, base: String, title: String, bodyFile: URL, timeout: TimeInterval
+    ) async throws -> String
+}
+
+/// Multi-forge pull/merge request facade supporting GitHub (`gh`), GitLab (`glab`), and custom providers.
 struct PullRequests {
-    var command: ([String], URL, TimeInterval) throws -> CommandResult = { arguments, directory, timeout in
-        try CommandRunner().run(
-            "/usr/bin/env", ["gh"] + arguments, cwd: directory, timeout: timeout,
-            environment: ["GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"])
+    var command: (([String], URL, TimeInterval) async throws -> CommandResult)?
+    var provider: (any PullRequestProvider)?
+
+    static func resolveForge(_ configured: GitForge, repository: Workspace) -> GitForge {
+        guard configured == .auto else { return configured }
+        if let remote = try? repository.git(["remote", "get-url", "origin"]), remote.lowercased().contains("gitlab") {
+            return .gitlab
+        }
+        return .github
     }
 
-    private func run(_ arguments: [String], repository: Workspace, timeout: TimeInterval) throws -> String {
+    private func runCLI(
+        executable: String, environment: [String: String], arguments: [String], repository: Workspace, timeout: TimeInterval
+    ) async throws -> String {
         if ExecutionContext.isCancellationRequested { throw AgentError.cancelled }
         guard timeout > 0 else { throw AgentError.timedOut }
-        let result = try command(arguments, repository.root, timeout)
+        let result: CommandResult
+        if let command {
+            result = try await command(arguments, repository.root, timeout)
+        } else {
+            result = try await CommandRunner().runAsync(
+                "/usr/bin/env", [executable] + arguments, cwd: repository.root, timeout: timeout, environment: environment)
+        }
         if result.timedOut { throw AgentError.timedOut }
         guard result.status == 0, !result.outputTruncated, result.outputIsUTF8 else {
-            throw AgentError.message("GitHub CLI failed: \(result.output)")
+            throw AgentError.message("\(executable) CLI failed: \(result.output)")
         }
         return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    func check(repository: Workspace, timeout: TimeInterval) throws {
-        _ = try run(["auth", "status"], repository: repository, timeout: timeout)
+    func check(repository: Workspace, forge: GitForge = .auto, timeout: TimeInterval) async throws {
+        if let provider {
+            try await provider.check(repository: repository, timeout: timeout)
+            return
+        }
+        switch Self.resolveForge(forge, repository: repository) {
+        case .gitlab:
+            _ = try await runCLI(
+                executable: "glab", environment: ["GIT_TERMINAL_PROMPT": "0", "NO_PROMPT": "1"], arguments: ["auth", "status"],
+                repository: repository, timeout: timeout)
+        case .github, .auto:
+            _ = try await runCLI(
+                executable: "gh", environment: ["GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"],
+                arguments: ["auth", "status"], repository: repository, timeout: timeout)
+        }
     }
 
     func publish(
-        repository: Workspace, branch: String, base: String, title: String, bodyFile: URL, timeout: TimeInterval
-    ) throws -> String {
+        repository: Workspace, branch: String, base: String, title: String, bodyFile: URL, forge: GitForge = .auto,
+        timeout: TimeInterval
+    ) async throws -> String {
+        if let provider {
+            return try await provider.publish(
+                repository: repository, branch: branch, base: base, title: title, bodyFile: bodyFile, timeout: timeout)
+        }
+        let resolved = Self.resolveForge(forge, repository: repository)
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
-        let output = try run(
-            ["pr", "list", "--state", "open", "--head", branch, "--base", base, "--json", "url", "--limit", "1"],
-            repository: repository, timeout: timeout)
-        struct Existing: Decodable { let url: String }
-        let existing = try JSONDecoder().decode([Existing].self, from: Data(output.utf8))
         let url: String
-        if let existing = existing.first {
-            url = existing.url
-        } else {
-            url = try run(
-                ["pr", "create", "--head", branch, "--base", base, "--title", title, "--body-file", bodyFile.path],
-                repository: repository, timeout: deadline - ProcessInfo.processInfo.systemUptime)
+        switch resolved {
+        case .gitlab:
+            let env = ["GIT_TERMINAL_PROMPT": "0", "NO_PROMPT": "1"]
+            let output = try await runCLI(
+                executable: "glab", environment: env,
+                arguments: ["mr", "list", "--source-branch", branch, "--target-branch", base, "--output", "json"],
+                repository: repository, timeout: timeout)
+            struct ExistingMR: Decodable { let web_url: String }
+            let existing = (try? JSONDecoder().decode([ExistingMR].self, from: Data(output.utf8))) ?? []
+            if let first = existing.first {
+                url = first.web_url
+            } else {
+                let description = (try? String(contentsOf: bodyFile, encoding: .utf8)) ?? title
+                let created = try await runCLI(
+                    executable: "glab", environment: env,
+                    arguments: [
+                        "mr", "create", "--source-branch", branch, "--target-branch", base, "--title", title, "--description",
+                        description, "--yes",
+                    ], repository: repository, timeout: deadline - ProcessInfo.processInfo.systemUptime)
+                url = Self.extractHTTPSURL(from: created) ?? created
+            }
+        case .github, .auto:
+            let env = ["GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"]
+            let output = try await runCLI(
+                executable: "gh", environment: env,
+                arguments: [
+                    "pr", "list", "--state", "open", "--head", branch, "--base", base, "--json", "url", "--limit", "1",
+                ], repository: repository, timeout: timeout)
+            struct ExistingPR: Decodable { let url: String }
+            let existing = try JSONDecoder().decode([ExistingPR].self, from: Data(output.utf8))
+            if let first = existing.first {
+                url = first.url
+            } else {
+                url = try await runCLI(
+                    executable: "gh", environment: env,
+                    arguments: [
+                        "pr", "create", "--head", branch, "--base", base, "--title", title, "--body-file", bodyFile.path,
+                    ], repository: repository, timeout: deadline - ProcessInfo.processInfo.systemUptime)
+            }
         }
         guard let parsed = URL(string: url), parsed.scheme == "https", parsed.host != nil else {
-            throw AgentError.message("GitHub CLI did not return a pull request URL: \(url)")
+            throw AgentError.message("Forge CLI did not return a pull/merge request URL: \(url)")
         }
         return url
+    }
+
+    private static func extractHTTPSURL(from output: String) -> String? {
+        for token in output.split(whereSeparator: \.isWhitespace).reversed() {
+            let text = String(token)
+            if text.hasPrefix("https://"), let parsed = URL(string: text), parsed.host != nil { return text }
+        }
+        return nil
     }
 }

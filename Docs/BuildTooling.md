@@ -13,10 +13,10 @@ Sources/doc-agent/
 
 ## Complete package
 
-Requires Swift 6.4+, macOS 13+ or Linux:
+Requires Swift 6.1+, macOS 13+ or Linux:
 
 ```swift
-// swift-tools-version: 6.4
+// swift-tools-version: 6.1
 import PackageDescription
 
 let package = Package(
@@ -76,7 +76,7 @@ let agent = AgentDefinition(
     gitBranch: product.gitBranch, gitAction: product.gitAction.flatMap(GitAction.init(rawValue:)) ?? .commit,
     mode: product.mode.flatMap(ExecutionMode.init(rawValue:)) ?? .standard)
 let update = try product.update.map { try SourceUpdateConfiguration(repository: $0.repository, reference: $0.reference) }
-exit(AgentCLI.run(agent: agent, version: product.displayVersion, sourceUpdate: update))
+exit(await AgentCLI.run(agent: agent, version: product.displayVersion, sourceUpdate: update))
 ```
 
 The entry point maps plain generated metadata into CLI configuration. Adding or
@@ -272,7 +272,7 @@ in its generated `agent.json` and describe completion in its prompt and runtime 
 
 Tasks mode is supported by product metadata and the generated entry point's
 existing `ExecutionMode` conversion. Reviewer selection, personal mission paths,
-and `tasks.path` belong in runtime configuration. The shared CLI exposes review
+and `modes.tasks.tasksDir` belong in runtime configuration. The shared CLI exposes review
 and JSONL events to existing products without new entry-point arguments.
 
 See [embedded Markdown templates](Templates.md) for the catalog layout, product overrides,

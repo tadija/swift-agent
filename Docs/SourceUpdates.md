@@ -26,7 +26,7 @@ To rebuild an existing source installation from the configured repository's `mai
 swag update
 ```
 
-This requires Git and Swift 6.4+; it builds from source rather than downloading a
+This requires Git and Swift 6.1+; it builds from source rather than downloading a
 release binary. For Homebrew installations, use `brew update && brew upgrade swift-agent`.
 For manual binary installations, replace the executable with a newer verified archive.
 
@@ -58,7 +58,7 @@ Without the plugin, configure the CLI directly:
 ```swift
 let agent = AgentDefinition(name: "Documentation Agent", executableName: "doc-agent")
 let update = try SourceUpdateConfiguration(repository: "https://github.com/your-organization/doc-agent", reference: "main")
-let status = AgentCLI.run(agent: agent, version: "Documentation Agent 1.0.0", sourceUpdate: update)
+let status = await AgentCLI.run(agent: agent, version: "Documentation Agent 1.0.0", sourceUpdate: update)
 ```
 
 Or call `SourceUpdater(configuration: update, agent: agent).update(executable: url)`

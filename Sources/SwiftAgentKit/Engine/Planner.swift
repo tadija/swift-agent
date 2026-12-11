@@ -32,17 +32,18 @@ struct Planner {
         let history = recent.map {
             "Outcome: \($0.outcome). Task: \(($0.task ?? "none").prefix(400)). Detail: \(($0.detail ?? "none").prefix(200))"
         }.joined(separator: "\n")
-        let mode = configuration?.mode ?? .standard
+        let mode = configuration?.workspace.mode ?? .standard
         let modeContract: String
         switch mode {
         case .standard: modeContract = templates.renderKnown("planner.standard")
         case .io: modeContract = templates.renderKnown("planner.io")
         case .tasks:
-            modeContract = templates.renderKnown("planner.tasks", values: ["tasks_path": configuration?.tasks.path ?? "tasks"])
+            modeContract = templates.renderKnown(
+                "planner.tasks", values: ["tasks_path": configuration?.modes.tasks.tasksDir ?? "tasks"])
         }
         let delivery =
             configuration.map {
-                $0.delivery == .local
+                $0.workspace.delivery == .local
                     ? "Delivery: local filesystem changes; SwiftAgent does not commit."
                     : "Delivery: Git \($0.git.action.rawValue), handled by SwiftAgent."
             } ?? ""

@@ -1,0 +1,96 @@
+{
+  // Executor harness: null (auto-detect), a single name, or an array to rotate.
+  // Built-ins: codex, claude, pi, opencode, gemini, agy, copilot, ollama, openai, or any key in "tools".
+  "executor": ["codex", "claude"],
+  // Optional independent reviewer: null (disabled), a built-in/provider name, or a key in "tools".
+  "reviewer": "gemini",
+  "instructions": "Keep workspace changes focused on the mission. Check affected examples and references against the implementation.",
+  // Shell commands run before the harness (null = same as verification; [] = skip).
+  "baseline": [
+    "swift build"
+  ],
+  // Shell commands run to validate changes (null = auto `swift test` for Swift packages; [] = skip).
+  "verification": [
+    "swift test"
+  ],
+  "mission": {
+    // Workspace, user, or bundled mission: tasks, planning, documentation, code-review, release-notes, translation, data-extraction.
+    "name": "documentation",
+    // Path to a custom mission Markdown file (takes precedence over mission.name when non-null).
+    "prompt": "mission.md",
+    // Optional completion criteria for finite missions (null = continuous until limits).
+    "completionCriteria": "All public examples match the implementation and verification passes."
+  },
+  "workspace": {
+    // Execution mode: "standard" | "io" | "tasks".
+    "mode": "standard",
+    // How accepted changes are saved: "local" | "git".
+    "delivery": "git",
+    // OS write sandbox around harnesses and checks: "off" | "workspace" (sandbox-exec on macOS, bwrap on Linux).
+    "sandbox": "workspace",
+    // Extra glob patterns that cannot be modified by the agent.
+    "protectedPaths": [
+      "vendor/*"
+    ],
+    // Extra directories/globs skipped during ordinary-directory scans.
+    "inventorySkips": [
+      "dist",
+      ".cache"
+    ]
+  },
+  "modes": {
+    // Reserved section for standard-mode settings.
+    "standard": {},
+    "io": {
+      "inputDir": "input",
+      "outputDir": "output"
+    },
+    "tasks": {
+      "tasksDir": "tasks",
+      // Write per-task Markdown reports and done/ summary reports when tasks complete.
+      "generateReports": true
+    }
+  },
+  "git": {
+    // Git delivery action: "commit" | "push" | "pr".
+    "action": "pr",
+    // Pull/merge request forge: "auto" | "github" (gh) | "gitlab" (glab).
+    "forge": "auto",
+    // Target branch (null = current branch, or generated topic branch for PRs).
+    "branch": "improvements/docs",
+    // Starting revision for new branches, or PR target/base branch (null = current branch).
+    "base": "main",
+    // Commit author/committer: "Name <email>" or "git" (use repository's configured Git identity).
+    "identity": "Swift Agent <swag@localhost>"
+  },
+  "providers": {
+    "ollama": {
+      "model": "qwen2.5-coder",
+      "host": "http://127.0.0.1:11434",
+      "maxTurns": 40,
+      "contextLength": 32768
+    },
+    "openai": {
+      "model": "gpt-4.1",
+      "baseURL": "https://api.openai.com/v1",
+      "apiKeyEnv": "OPENAI_API_KEY",
+      "maxTurns": 40,
+      "contextLength": 32768
+    }
+  },
+  // Named custom CLI tools usable in "executor" or "reviewer" (argv array, no shell; must include "{prompt}", optional "{cwd}").
+  "tools": {
+    "my-agent": ["my-agent", "--cwd", "{cwd}", "{prompt}"],
+    "my-reviewer": ["my-reviewer", "--read-only", "{prompt}"]
+  },
+  "limits": {
+    "maxIterations": 10,
+    "failureLimit": 3,
+    "saturationLimit": 2,
+    "timeoutSeconds": 1800,
+    "maxChangedFiles": 12,
+    "maxPatchBytes": 100000,
+    // Reject net removals of test assertions or additions of skipped tests (true | false).
+    "strictVerificationGuard": true
+  }
+}

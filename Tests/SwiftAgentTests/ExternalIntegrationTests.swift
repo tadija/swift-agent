@@ -10,12 +10,12 @@ final class ExternalIntegrationTests: RepositoryTestCase {
         try super.setUpWithError()
     }
 
-    func testZeroConfigSwiftPackageDetectsAndRunsTests() throws {
+    func testZeroConfigSwiftPackageDetectsAndRunsTests() async throws {
         try FileManager.default.removeItem(at: checkout.appendingPathComponent("swag.json"))
         try write(
             "Package.swift",
             """
-            // swift-tools-version: 6.4
+            // swift-tools-version: 6.1
             import PackageDescription
             let package = Package(name: "Fixture", targets: [
                 .target(name: "Fixture"), .testTarget(name: "FixtureTests", dependencies: ["Fixture"])
@@ -37,11 +37,11 @@ final class ExternalIntegrationTests: RepositoryTestCase {
             """)
         try git(["add", "--all"])
         try git(["commit", "-m", "Swift package with failing test"])
-        let record = try run { cwd in
+        let record = try await run { cwd in
             try self.write("Sources/Fixture/Value.swift", "public func value() -> Int { 2 }\n", at: cwd)
             return self.success()
         }
-        XCTAssertEqual(record.outcome, "committed", (record.detail ?? "") + "\n" + (record.checks.first?.output ?? ""))
+        XCTAssertEqual(record.outcome, .committed, (record.detail ?? "") + "\n" + (record.checks.first?.output ?? ""))
         XCTAssertNotEqual(record.baselineChecks.first?.status, 0)
         XCTAssertEqual(record.checks.first?.status, 0)
         XCTAssertEqual(record.paths, ["Sources/Fixture/Value.swift"])

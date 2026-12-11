@@ -7,13 +7,11 @@ public struct ReviewResult: Codable, Sendable {
 }
 
 extension Harnesses {
-    public static func selectReviewer(configuration: Configuration, directory: URL) throws -> (any HarnessAdapter)? {
-        guard let name = configuration.reviewer.harness else { return nil }
+    public static func selectReviewer(configuration: Configuration, directory: URL) async throws -> (any HarnessAdapter)? {
+        guard let name = configuration.reviewer else { return nil }
         var single = configuration
-        single.harness.rotation = nil
-        single.harness.name = name
-        if name == "custom" { single.harness.customCommand = configuration.reviewer.command }
-        return try select(configuration: single, directory: directory)
+        single.executor = [name]
+        return try await select(configuration: single, directory: directory)
     }
 }
 
@@ -93,15 +91,15 @@ extension Runner {
     func review(
         _ reviewer: any HarnessAdapter, record: inout Record, mission: String, workspace: URL, staging: URL,
         configuration: Configuration, sourceRoot: URL, changes: String, deadline: TimeInterval, observer: RunObserver
-    ) throws {
+    ) async throws {
         let directory = staging.appendingPathComponent("review-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         do {
             try WorkspaceFiles.copyForReview(workspace, to: directory)
-            if configuration.mode == .io {
-                let input = sourceRoot.appendingPathComponent(configuration.io.inputPath)
+            if configuration.workspace.mode == .io {
+                let input = sourceRoot.appendingPathComponent(configuration.modes.io.inputDir)
                 try WorkspaceFiles.validatePath(input, within: sourceRoot)
-                let target = directory.appendingPathComponent(configuration.io.inputPath)
+                let target = directory.appendingPathComponent(configuration.modes.io.inputDir)
                 if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
                 try FileManager.default.createDirectory(
                     at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -114,12 +112,12 @@ extension Runner {
                 "reviewer.prompt",
                 values: [
                     "mission": mission, "instructions": configuration.instructions, "delivery": record.delivery.rawValue,
-                    "mode": record.mode.rawValue, "input_path": configuration.io.inputPath,
-                    "output_path": configuration.io.outputPath, "harness": record.harness,
+                    "mode": record.mode.rawValue, "input_path": configuration.modes.io.inputDir,
+                    "output_path": configuration.modes.io.outputDir, "harness": record.harness,
                     "task_path": record.taskPath ?? "none", "executor_report": record.task ?? "none", "changes": changes,
                     "checks": checks,
                 ])
-            let response = try reviewer.run(
+            let response = try await reviewer.run(
                 prompt: prompt, cwd: directory, timeout: ExecutionContext.remaining(until: deadline))
             _ = try ExecutionContext.remaining(until: deadline)
             guard !response.timedOut else { throw AgentError.timedOut }
@@ -136,14 +134,20 @@ extension Runner {
                 reason: String(verdict.reason.prefix(8192)))
             observer.emit(.reviewFinished, record: record, outcome: record.review?.outcome)
             if !verdict.accepted {
-                record.outcome = "review_rejected"
+                record.outcome = .reviewRejected
                 throw AgentError.message("Independent review rejected the candidate: " + verdict.reason)
             }
         } catch {
             if record.review == nil {
                 let reason = String(describing: error)
                 record.review = ReviewResult(harness: reviewer.name, outcome: "failed", reason: String(reason.prefix(8192)))
-                record.outcome = ["cancelled", "timed_out"].contains(reason) ? reason : "review_failed"
+                if reason == Record.Outcome.cancelled.rawValue {
+                    record.outcome = .cancelled
+                } else if reason == Record.Outcome.timedOut.rawValue {
+                    record.outcome = .timedOut
+                } else {
+                    record.outcome = .reviewFailed
+                }
                 observer.emit(.reviewFinished, record: record, outcome: "failed")
             }
             throw error

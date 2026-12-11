@@ -1,15 +1,15 @@
 import XCTest
 @testable import SwiftAgentKit
 
-private struct NamedHarness: HarnessAdapter {
+private struct NamedHarness: HarnessAdapter, @unchecked Sendable {
     let name: String
     let action: (String, URL) throws -> CommandResult
-    func detect(in directory: URL) throws {}
-    func run(prompt: String, cwd: URL, timeout: TimeInterval) throws -> CommandResult { try action(prompt, cwd) }
+    func detect(in directory: URL) async throws {}
+    func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult { try action(prompt, cwd) }
 }
 
 final class MissionExecutionTests: RepositoryTestCase {
-    func testDiscoveryResolutionAndCriteria() throws {
+    func testDiscoveryResolutionAndCriteria() async throws {
         XCTAssertThrowsError(try Missions.named("unknown"))
         XCTAssertNotNil(try Missions.named("planning").completionCriteria)
         var config = Configuration()
@@ -19,7 +19,7 @@ final class MissionExecutionTests: RepositoryTestCase {
         XCTAssertEqual(try config.mission(workspace: Workspace(at: checkout)), try Missions.named("translation").markdown)
         XCTAssertNotNil(try config.resolvedMission(workspace: Workspace(at: checkout)).completionCriteria)
         try write("custom.md", "Custom assignment")
-        config.prompt = "custom.md"
+        config.mission.prompt = "custom.md"
         XCTAssertEqual(try config.mission(workspace: Workspace(at: checkout), agent: .testAgent), "Custom assignment")
         XCTAssertNil(try config.resolvedMission(workspace: Workspace(at: checkout)).completionCriteria)
         config.mission.completionCriteria = "Reviewed"
@@ -28,11 +28,11 @@ final class MissionExecutionTests: RepositoryTestCase {
         XCTAssertEqual(decoded.mission.completionCriteria, "Reviewed")
     }
 
-    func testRotationFiniteIOAndNewSessionReset() throws {
+    func testRotationFiniteIOAndNewSessionReset() async throws {
         try FileManager.default.removeItem(at: checkout.appendingPathComponent(".git"))
         var config = Configuration()
         config.mission.name = "data-extraction"
-        config.mode = .io
+        config.workspace.mode = .io
         config.limits.maxIterations = 5
         config.baseline = []
         config.verification = ["test -s output/records.json"]
@@ -51,85 +51,85 @@ final class MissionExecutionTests: RepositoryTestCase {
             }
         }
         let runner = Runner()
-        let records = try runner.execute(
+        let records = try await runner.execute(
             RunRequest(directory: checkout, configuration: config, dataDirectory: data), harnesses: adapters
         ).records
         XCTAssertEqual(records.map(\.harness), ["first", "second"])
-        XCTAssertEqual(records.map(\.outcome), ["changed", "completed"])
+        XCTAssertEqual(records.map(\.outcome), [.changed, .completed])
         XCTAssertTrue(records.last!.paths.isEmpty)
-        let resumed = try runner.execute(
+        let resumed = try await runner.execute(
             RunRequest(directory: checkout, configuration: config, dataDirectory: data), harnesses: adapters
         ).records
         XCTAssertEqual(resumed.map(\.harness), ["first"])
-        XCTAssertEqual(resumed.first?.outcome, "completed")
+        XCTAssertEqual(resumed.first?.outcome, .completed)
     }
 
-    func testGitCompletionVerifiesWithoutCreatingCommit() throws {
+    func testGitCompletionVerifiesWithoutCreatingCommit() async throws {
         var config = Configuration(agent: .testAgent)
         config.mission.completionCriteria = "Value is present"
         config.verification = ["test -s value.txt"]
-        let record = try Runner(agent: .testAgent).run(
+        let record = try await Runner(agent: .testAgent).run(
             at: checkout, configuration: config,
             harness: FakeHarness { _ in
                 CommandResult(status: 0, output: "Review value\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
             }, dataDirectory: data)
-        XCTAssertEqual(record.outcome, "completed", record.detail ?? "")
+        XCTAssertEqual(record.outcome, .completed, record.detail ?? "")
         XCTAssertEqual(record.checks.count, 1)
         XCTAssertNil(record.commit)
         try assertNoCommit()
         config.verification = ["false"]
-        let failed = try Runner(agent: .testAgent).run(
+        let failed = try await Runner(agent: .testAgent).run(
             at: checkout, configuration: config,
             harness: FakeHarness { _ in
                 CommandResult(status: 0, output: "Review value\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
             }, dataDirectory: data)
-        XCTAssertEqual(failed.outcome, "verification_failed")
+        XCTAssertEqual(failed.outcome, .verificationFailed)
     }
 
-    func testUnchangedCompletionRejectsConcurrentLocalEdits() throws {
+    func testUnchangedCompletionRejectsConcurrentLocalEdits() async throws {
         var config = Configuration(agent: .testAgent)
-        config.delivery = .local
+        config.workspace.delivery = .local
         config.mission.completionCriteria = "Value is present"
         config.verification = []
-        let record = try Runner(agent: .testAgent).run(
+        let record = try await Runner(agent: .testAgent).run(
             at: checkout, configuration: config,
             harness: FakeHarness { _ in
                 try self.write("value.txt", "Concurrent user edit")
                 return CommandResult(status: 0, output: "Review value\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
             }, dataDirectory: data)
-        XCTAssertEqual(record.outcome, "rejected")
+        XCTAssertEqual(record.outcome, .rejected)
         XCTAssertTrue(record.detail?.contains("completion was not accepted") == true)
         XCTAssertEqual(
             try String(contentsOf: checkout.appendingPathComponent("value.txt"), encoding: .utf8), "Concurrent user edit")
     }
 
-    func testAcceptedCompletionAcrossGitDeliveryAndInputRejection() throws {
+    func testAcceptedCompletionAcrossGitDeliveryAndInputRejection() async throws {
         for delivery in [Delivery.local, .git] {
             var config = Configuration(agent: .testAgent)
-            config.delivery = delivery
+            config.workspace.delivery = delivery
             config.git.branch = "main"
-            config.mode = .io
+            config.workspace.mode = .io
             config.mission.name = "release-notes"
             config.verification = ["test -s output/release-notes.md"]
             config.baseline = []
-            let record = try Runner(agent: .testAgent).run(
+            let record = try await Runner(agent: .testAgent).run(
                 at: checkout, configuration: config,
                 harness: FakeHarness { cwd in
                     try self.write("output/release-notes.md", delivery.rawValue, at: cwd)
                     return CommandResult(
                         status: 0, output: "Write release notes\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
                 }, dataDirectory: data)
-            XCTAssertEqual(record.outcome, "completed", record.detail ?? "")
+            XCTAssertEqual(record.outcome, .completed, record.detail ?? "")
             XCTAssertFalse(record.paths.isEmpty)
             XCTAssertEqual(record.commit != nil, delivery == .git)
-            let rejected = try Runner(agent: .testAgent).run(
+            let rejected = try await Runner(agent: .testAgent).run(
                 at: checkout, configuration: config,
                 harness: FakeHarness { cwd in
                     try self.write("input/tampered.txt", "bad", at: cwd)
                     return CommandResult(status: 0, output: "Complete\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
                 }, dataDirectory: data)
             XCTAssertFalse(rejected.succeeded)
-            XCTAssertNotEqual(rejected.outcome, "completed")
+            XCTAssertNotEqual(rejected.outcome, .completed)
             // Accept local output into the fixture before switching delivery to Git;
             // Git publication correctly refuses to overwrite untracked local artifacts.
             if delivery == .local {
@@ -139,10 +139,10 @@ final class MissionExecutionTests: RepositoryTestCase {
         }
     }
 
-    func testContinuousIgnoresCompletionAndRotatesAfterFailure() throws {
+    func testContinuousIgnoresCompletionAndRotatesAfterFailure() async throws {
         try FileManager.default.removeItem(at: checkout.appendingPathComponent(".git"))
         var config = Configuration(agent: .testAgent)
-        config.delivery = .local
+        config.workspace.delivery = .local
         config.limits.maxIterations = 5
         config.limits.saturationLimit = 2
         config.verification = []
@@ -150,16 +150,18 @@ final class MissionExecutionTests: RepositoryTestCase {
         let second = NamedHarness(name: "continuous") { _, _ in
             CommandResult(status: 0, output: "Review\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
         }
-        let records = try Runner(agent: .testAgent).execute(
+        let records = try await Runner(agent: .testAgent).execute(
             RunRequest(directory: checkout, configuration: config, dataDirectory: data), harnesses: [first, second]
         ).records
         XCTAssertEqual(records.map(\.harness), ["failure", "continuous", "failure", "continuous", "failure"])
-        XCTAssertFalse(records.contains { $0.outcome == "completed" })
-        XCTAssertThrowsError(
-            try Runner().execute(RunRequest(directory: checkout, configuration: config, dataDirectory: data), harnesses: []))
-        config.harness.rotation = []
+        XCTAssertFalse(records.contains { $0.outcome == .completed })
+        await assertThrowsAsync {
+            try await Runner().execute(
+                RunRequest(directory: checkout, configuration: config, dataDirectory: data), harnesses: [])
+        }
+        config.executor = []
         XCTAssertThrowsError(try config.validate())
-        config.harness.rotation = ["unknown"]
-        XCTAssertThrowsError(try Harnesses.selectAll(configuration: config, directory: checkout))
+        config.executor = ["unknown"]
+        await assertThrowsAsync { try await Harnesses.selectAll(configuration: config, directory: checkout) }
     }
 }

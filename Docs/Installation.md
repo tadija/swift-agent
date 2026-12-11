@@ -21,7 +21,7 @@ and runtime requirements.
 
 ## Build from source
 
-Requires Swift 6.4+ and macOS 13+ or Linux:
+Requires Swift 6.1+ and macOS 13+ or Linux:
 
 ```sh
 git clone https://github.com/tadija/swift-agent.git

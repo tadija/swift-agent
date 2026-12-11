@@ -2,9 +2,9 @@
 
 ## Inspect a run
 
-Use `swag status` for the latest outcome, branch, commit candidate and diagnostics. Per-iteration JSON records live under `$XDG_DATA_HOME/swag` (default `~/.local/share/swag`). After an interrupted publication, inspect the record and Git branch before attempting recovery.
+Use `swag status` for the latest outcome, branch, commit candidate, token usage, and diagnostic log path. Per-iteration JSON records and full per-iteration `.log` transcripts (`Record.logPath`) live under `$XDG_DATA_HOME/swag` (default `~/.local/share/swag`). Pass `--format json` to `status`, `history`, `doctor`, `harness`, `mission list`, `task list`, or `schedule list` for machine-readable output, and `--verbose` to `swag run` to stream live harness output to stderr. After an interrupted publication, inspect the record and Git branch before attempting recovery.
 
-Worktrees isolate proposed edits. Harnesses and verification commands still run with your account's permissions. Use trusted projects and commands, or run SwiftAgent in an OS sandbox.
+Worktrees isolate proposed edits. Harnesses and verification commands run with your account's permissions by default; pass `--sandbox workspace` (or set `"workspace": { "sandbox": "workspace" }`) to enable opt-in OS write sandboxing (`sandbox-exec` on macOS, `bwrap` on Linux) scoped to the active worktree and temp directories.
 
 Each iteration starts a fresh agent with recent tasks, failures and changed paths from the target branch. SwiftAgent stops after two consecutive empty attempts, three consecutive failures, cancellation, timeout, or an error that needs attention. Running again uses the selected delivery and branch; local delivery defaults to the current branch. Specialized products may choose a default commit branch. To use a different target, pass `--branch`; see recovery below for branch ownership checks.
 
@@ -45,17 +45,22 @@ Cost budgets are unavailable because the adapters do not expose reliable normali
 swag schedule add --at 00:00 --duration 4h
 swag schedule add --at 02:00 --duration 2h --mission documentation --count 5 --delivery git
 swag schedule list
+swag schedule install ID
+swag schedule uninstall ID
 ```
 
 Definitions and executable wrappers live in `$XDG_DATA_HOME/swag/schedules`.
 Creation prepares files without enabling a service. `schedule add` accepts optional
-`--mission`, `--count`, `--mode`, `--delivery`, and `--harness` flags (and forwards
-available provider API environment variables into the wrapper). The wrapper captures the
+`--mission`, `--count`, `--mode`, `--delivery`, `--harness`, and `--env-file` flags.
+API keys are never embedded in generated wrapper scripts; instead, wrappers source `--env-file`
+(or `$XDG_CONFIG_HOME/swag/env` if present) at execution time. The wrapper captures the
 repository and executable paths, honors the configured `limits.maxIterations` (default 1) and uses the current
 repository configuration at execution time. Keep the installed SwiftAgent executable at
 a stable absolute path. Native services need the harness executable on their PATH
 and existing noninteractive authentication. Test the generated `.sh` manually
 before enabling overnight execution.
+
+Use `swag schedule install ID` to install and activate the native `launchd` (macOS) or `systemd --user` (Linux) timer, and `swag schedule uninstall ID` to deactivate and unload it before removing the schedule. You can also manage the generated files manually:
 
 On macOS, enable the generated plist with:
 
@@ -115,8 +120,8 @@ Normal rejected attempts discard their isolated
 changes after saving bounded diagnostics, as required by the verification contract.
 
 History JSON records retain bounded harness summaries and check outputs, IDs,
-SHAs, paths and timings, indexed in `index.json` for fast `recent` and `history --limit N`
-queries. Records are retained until pruned with `swag history --prune N` (which preserves
+SHAs, paths, token usage, timings, and a pointer to the per-iteration `.log` file (`logPath`), indexed in `index.json` (updated on iteration creation, finalization, and pruning) for fast `recent` and `history --limit N`
+queries. Records and their `.log` files are retained until pruned with `swag history --prune N` (which preserves
 the latest record and any active `"running"` record); native
 schedule output logs should be rotated by the operator. They may contain sensitive
 repository output. Older records remain readable without rewriting stored files:

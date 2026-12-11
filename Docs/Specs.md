@@ -67,7 +67,7 @@ the candidate patch; it leaves the user's index untouched. Other local branches
 use existing or retained worktrees. Git delivery excludes existing edits from the
 candidate and fast-forward checked-out targets only when Git can preserve them.
 Explicit push and PR actions use non-forced pushes to origin; PR delivery creates or
-reuses a GitHub PR through authenticated `gh`. `--force` never resets history or
+reuses a GitHub PR (`gh`) or GitLab MR (`glab`) selected via `git.forge` (`auto`, `github`, `gitlab`). `--force` never resets history or
 bypasses concurrent-ref/checkout guards.
 
 ## Sessions and operations
@@ -96,14 +96,15 @@ mission; blank/invalid files fail.
 The engine contract cannot be overridden by mission or project instructions.
 
 Worktrees isolate Git contents, not account privileges. Harnesses, native Ollama/OpenAI shell
-tools, and checks can execute arbitrary commands. Use trusted projects or an OS
-sandbox. Protected paths and diff heuristics are conservative mechanical checks,
-not proof of semantic correctness or a filesystem sandbox.
+tools, and checks can execute arbitrary commands. Pass `--sandbox workspace` (or configure
+`"workspace": { "sandbox": "workspace" }`) for opt-in OS write sandboxing (`sandbox-exec` on macOS, `bwrap` on Linux),
+or run inside an external container/VM. Protected paths and diff heuristics are conservative mechanical checks,
+not proof of semantic correctness.
 
 ## Public surface and implementation constraints
 
-[API](API.md) defines typed run requests, independent session handles, asynchronous
-events, cooperative cancellation and synchronous adapter integration. RunResult carries the
+[API](API.md) defines typed run requests, independent session handles, native `async/await`
+execution and adapters, asynchronous events, and cooperative cancellation. RunResult carries the
 session identifier, records and a typed stop reason, including when no iteration started. Concurrent
 sessions use independent workspaces and retain repository and task queue locks.
 [Configuration](Configuration.md) owns the shared schema and harness mappings.
@@ -124,7 +125,7 @@ are explicitly opted into through typed CLI configuration; optional product meta
 repository/reference data. The core runtime and the build plugin
 perform no updates. See [source update specification](SourceUpdates.md).
 
-macOS 13+ and Linux use Swift 6.4+ with no external package dependencies. No hosted
+macOS 13+ and Linux use Swift 6.1+ with no external package dependencies. No hosted
 services, universal workflow framework, multi-agent orchestration, or GUI are part
 of this package. Generic improvements and regressions belong here; specialized
 missions and product-specific behavior belong to their downstream repositories.

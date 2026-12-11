@@ -31,7 +31,8 @@ an agent product, or integrate the engine.
 Build-time changes require rebuilding the product. Runtime CLI options override
 repository settings, user settings, and application defaults. Generic SwiftAgent
 uses `swag.json`; select a mission or use tasks mode. See the
-[example missions](Examples/prompts.md) and [example configuration](Examples/swag-standard.json).
+[example missions](Examples/prompts.md), [built-in defaults](Examples/swag-defaults.json),
+and [complete configuration example](Examples/swag-complete.json).
 
 ## Using an agent product
 

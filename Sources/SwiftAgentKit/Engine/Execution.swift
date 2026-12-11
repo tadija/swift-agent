@@ -9,10 +9,11 @@ public struct RunRequest: Sendable {
     public var force: Bool
     public var skipChecks: Bool
     public var yolo: Bool
+    public var verbose: Bool
 
     public init(
         directory: URL, configuration: Configuration? = nil, dataDirectory: URL? = nil, deadline: Date? = nil,
-        force: Bool = false, skipChecks: Bool = false, yolo: Bool = false
+        force: Bool = false, skipChecks: Bool = false, yolo: Bool = false, verbose: Bool = false
     ) {
         self.directory = directory
         self.configuration = configuration
@@ -21,6 +22,7 @@ public struct RunRequest: Sendable {
         self.force = force
         self.skipChecks = skipChecks
         self.yolo = yolo
+        self.verbose = verbose
     }
 }
 
@@ -43,37 +45,16 @@ public struct RunSession: Sendable {
     public func cancel() { result.cancel() }
 }
 
-private final class RunCancellation: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelled = false
-    func cancel() { lock.withLock { cancelled = true } }
-    var requested: Bool { lock.withLock { cancelled } }
-}
-
 extension Runner {
     public func start(
-        _ request: RunRequest, harnesses: [any HarnessAdapter & Sendable]? = nil,
-        reviewer: (any HarnessAdapter & Sendable)? = nil
+        _ request: RunRequest, harnesses: [any HarnessAdapter]? = nil, reviewer: (any HarnessAdapter)? = nil,
+        onOutput: (@Sendable (String) -> Void)? = nil
     ) -> RunSession {
         let (events, continuation) = AsyncStream<ExecutionEvent>.makeStream()
-        let cancellation = RunCancellation()
         let result = Task<RunResult, Error> { [agent] in
-            try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { completion in
-                    DispatchQueue.global(qos: .utility).async {
-                        defer { continuation.finish() }
-                        completion.resume(
-                            with: Result {
-                                try ExecutionContext.$isRequested.withValue({ cancellation.requested }) {
-                                    try Runner(agent: agent).execute(
-                                        request, harnesses: harnesses, reviewer: reviewer, onEvent: { continuation.yield($0) })
-                                }
-                            })
-                    }
-                }
-            } onCancel: {
-                cancellation.cancel()
-            }
+            defer { continuation.finish() }
+            return try await Runner(agent: agent).execute(
+                request, harnesses: harnesses, reviewer: reviewer, onEvent: { continuation.yield($0) }, onOutput: onOutput)
         }
         return RunSession(events: events, result: result)
     }

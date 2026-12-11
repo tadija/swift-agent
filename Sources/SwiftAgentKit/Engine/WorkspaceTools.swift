@@ -5,7 +5,8 @@ import Foundation
     import Darwin
 #endif
 
-struct OllamaTools {
+/// Workspace file and command tools exposed to native HTTP model harnesses (Ollama and OpenAI).
+struct WorkspaceTools {
     let root: URL
     let protectedPaths: [String]
     let deadline: TimeInterval
@@ -27,10 +28,10 @@ struct OllamaTools {
         let path: [String: String] = ["type": "string", "description": "Path relative to the workspace root"]
         let text: [String: String] = ["type": "string"]
         let boolean: [String: String] = ["type": "boolean"]
-        let result = [
+        return [
             tool(
                 "list_files",
-                "List workspace files, optionally below a directory. Output is capped; use a narrower directory when truncated.",
+                "List workspace files, optionally below a directory. Respects .gitignore in Git worktrees. Output is capped; use a narrower directory when truncated.",
                 ["path": path], []),
             tool(
                 "read_file",
@@ -54,18 +55,24 @@ struct OllamaTools {
                 "edit_lines", "Replace an inclusive 1-based line range in a UTF-8 file with new_text. Read the file first.",
                 ["path": path, "start_line": ["type": "integer"], "end_line": ["type": "integer"], "new_text": text],
                 ["path", "start_line", "end_line", "new_text"]),
-        ]
-        return result + [
+            tool(
+                "delete_file",
+                "Delete a regular file inside the workspace. Refuses directories, symlinks, and protected paths.",
+                ["path": path], ["path"]),
+            tool(
+                "move_file",
+                "Move or rename a regular file inside the workspace. Refuses overwriting existing targets, symlinks, and protected paths.",
+                ["from": path, "to": path], ["from", "to"]),
             tool(
                 "run_command",
                 "Execute a shell command in the worktree for Git inspection, builds, and tests. No filesystem sandbox; engine constraints still apply.",
-                ["command": text], ["command"])
+                ["command": text], ["command"]),
         ]
     }
 
     func checkBudget() throws {
-        guard !ExecutionContext.isCancellationRequested else { throw AgentError.message("Ollama iteration cancelled") }
-        guard ProcessInfo.processInfo.systemUptime < deadline else { throw AgentError.message("Ollama iteration timed out") }
+        guard !ExecutionContext.isCancellationRequested else { throw AgentError.message("Agent iteration cancelled") }
+        guard ProcessInfo.processInfo.systemUptime < deadline else { throw AgentError.message("Agent iteration timed out") }
     }
 
     static func bounded(_ text: String) -> String {
@@ -73,7 +80,7 @@ struct OllamaTools {
         return data.count <= 32_768 ? text : String(decoding: data.prefix(32_768), as: UTF8.self) + "\n[truncated]"
     }
 
-    func execute(_ name: String, arguments: [String: Any]) throws -> String {
+    func execute(_ name: String, arguments: [String: Any]) async throws -> String {
         try checkBudget()
         func string(_ key: String) throws -> String {
             guard let value = arguments[key] as? String else { throw AgentError.message("Missing string argument: \(key)") }
@@ -169,9 +176,38 @@ struct OllamaTools {
             lines.replaceSubrange((start - 1)...(end - 1), with: replacement)
             try write(path: path, content: lines.joined(separator: "\n"))
             return "Lines \(start)-\(end) updated"
+        case "delete_file":
+            let path = try string("path")
+            let url = try resolve(path, writing: true)
+            let fm = FileManager.default
+            let attributes = try fm.attributesOfItem(atPath: url.path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular else {
+                throw AgentError.message("Can only delete regular files: \(path)")
+            }
+            try fm.removeItem(at: url)
+            return "File deleted"
+        case "move_file":
+            let fromPath = try string("from")
+            let toPath = try string("to")
+            let source = try resolve(fromPath, writing: true)
+            let destination = try resolve(toPath, writing: true)
+            let fm = FileManager.default
+            let attributes = try fm.attributesOfItem(atPath: source.path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular else {
+                throw AgentError.message("Can only move regular files: \(fromPath)")
+            }
+            guard !fm.fileExists(atPath: destination.path) else {
+                throw AgentError.message("Destination already exists: \(toPath)")
+            }
+            try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.moveItem(at: source, to: destination)
+            return "File moved"
         case "run_command":
-            let result = try commands.run(
-                "/bin/sh", ["-c", try string("command")], cwd: root,
+            let wrapped = try Sandbox.wrap(
+                executable: "/bin/sh", arguments: ["-c", try string("command")], mode: ExecutionContext.sandboxMode,
+                workspace: root)
+            let result = try await commands.runAsync(
+                wrapped.executable, wrapped.arguments, cwd: root,
                 timeout: max(0.001, deadline - ProcessInfo.processInfo.systemUptime))
             try checkBudget()
             return "Exit status: \(result.status)\n" + Self.bounded(result.output)
@@ -210,9 +246,41 @@ struct OllamaTools {
         return url
     }
 
+    private func gitListedFiles(below directory: URL, base: URL) throws -> [String]? {
+        guard mode != .io, FileManager.default.fileExists(atPath: base.appendingPathComponent(".git").path) else { return nil }
+        let subpath = directory.path == base.path ? "." : String(directory.path.dropFirst(base.path.count + 1))
+        let result = try commands.run(
+            "/usr/bin/env",
+            [
+                "git", "-c", "core.hooksPath=/dev/null", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--",
+                subpath,
+            ], cwd: base, timeout: max(0.001, min(15, deadline - ProcessInfo.processInfo.systemUptime)),
+            environment: ["GIT_TERMINAL_PROMPT": "0"])
+        guard result.status == 0, !result.outputTruncated, result.outputIsUTF8 else { return nil }
+        let fm = FileManager.default
+        let skippedDirs: Set<String> = [".git", ".build", "node_modules", "dist", "build"]
+        var seen: Set<String> = []
+        var paths: [String] = []
+        for raw in result.stdout.split(separator: "\0") {
+            try checkBudget()
+            let relative = String(raw)
+            guard !relative.isEmpty, seen.insert(relative).inserted else { continue }
+            if relative.split(separator: "/").contains(where: { skippedDirs.contains(String($0)) }) { continue }
+            guard let resolved = try? resolve(relative) else { continue }
+            guard (try? resolved.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+            guard fm.fileExists(atPath: resolved.path) else { continue }
+            paths.append(relative)
+            guard paths.count <= 10000 else {
+                throw AgentError.message("File listing exceeds 10000 entries; select a subdirectory")
+            }
+        }
+        return paths.sorted()
+    }
+
     private func files(below path: String) throws -> [String] {
         let directory = try resolve(path)
         let base = root.standardizedFileURL.resolvingSymlinksInPath()
+        if let listed = try gitListedFiles(below: directory, base: base) { return listed }
         let fm = FileManager.default
         guard let entries = fm.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         else { return [] }
@@ -220,12 +288,12 @@ struct OllamaTools {
         for case let url as URL in entries {
             try checkBudget()
             if mode != .io && [".git", ".build", "node_modules", "dist", "build"].contains(url.lastPathComponent) {
-                entries.skipDescendants();
+                entries.skipDescendants()
                 continue
             }
             let relative = String(url.standardizedFileURL.resolvingSymlinksInPath().path.dropFirst(base.path.count + 1))
             guard (try? resolve(relative)) != nil else {
-                entries.skipDescendants();
+                entries.skipDescendants()
                 continue
             }
             if try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true { paths.append(relative) }

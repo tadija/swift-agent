@@ -9,7 +9,7 @@ a Git repository or an ordinary directory.
 
 Choose Codex, Claude Code, Pi, OpenCode, Gemini, Antigravity (`agy`), GitHub Copilot,
 native [Ollama](Docs/Configuration.md#ollama),
-[OpenAI](Docs/Configuration.md#openai-compatible-endpoints)-compatible endpoints, or a custom command.
+[OpenAI](Docs/Configuration.md#openai-compatible-endpoints)-compatible endpoints, or custom tools.
 The toolkit has no external Swift package dependencies.
 
 [Install SwiftAgent](Docs/Installation.md) with Homebrew, a binary download, or a source build.
@@ -25,15 +25,19 @@ swag mission documentation
 swag run --mission documentation --count 3
 
 swag status
-swag history --limit 20
+swag history --limit 20 --format json
 swag doctor --check
 ```
 
-Changes stay local by default. Git workspaces use isolated worktrees; ordinary
-standard/tasks runs edit directly and may retain edits after failure. Set
-`verification` commands in `swag.json` for your project. See
-[configuration](Docs/Configuration.md) for checks and delivery, and
-[operations](Docs/Operations.md) for monitoring and recovery.
+Run `swag <command> --help` for full options on any command. Changes stay local
+by default. Git workspaces use isolated worktrees; ordinary standard/tasks runs
+edit directly and may retain edits after failure. Pass `--sandbox workspace` for
+opt-in OS write sandboxing (`sandbox-exec` on macOS, `bwrap` on Linux), or
+`--verbose` to stream live harness output. Set `verification` commands in
+`swag.json` for your project. See [configuration](Docs/Configuration.md)
+(or [swag-complete.json](Docs/Examples/swag-complete.json)) for checks and
+delivery, and [operations](Docs/Operations.md) for monitoring, schedules, and
+recovery.
 
 ## Guide the mission
 
@@ -73,13 +77,17 @@ swag task add "Fix parser edge case" --body "Handle empty lines cleanly."
 swag task list
 swag run --mode tasks --count 10
 
-# Commit to a chosen branch or open a pull request (requires gh).
+# Commit to a chosen branch or open a pull/merge request (GitHub via gh, GitLab via glab).
 swag run --mission documentation --delivery git --branch improvements/docs --identity git
-swag run --mission documentation --delivery git --action pr
+swag run --mission documentation --delivery git --action pr --forge auto
 
-# Rotate executors, review changes, or stream lifecycle events.
-swag run --mission documentation --count 6 --harnesses codex,claude --reviewer claude
-swag run --mission code-review --format jsonl
+# Rotate executors, review changes, isolate writes, or stream lifecycle events.
+swag run --mission documentation --count 6 --harness codex,claude --reviewer gemini
+swag run --mission code-review --sandbox workspace --format jsonl
+
+# Schedule daily runs with native launchd/systemd timers.
+swag schedule add --at 02:00 --duration 2h --mission documentation --count 5
+swag schedule install <schedule-id>
 ```
 
 See [workflows](Docs/Workflows.md) for IO directories, task queues, independent

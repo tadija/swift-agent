@@ -2,7 +2,7 @@ import XCTest
 @testable import SwiftAgentKit
 
 final class ReviewExecutionTests: RepositoryTestCase {
-    func testAcceptanceUsesVerifiedCandidateAndRecordsReview() throws {
+    func testAcceptanceUsesVerifiedCandidateAndRecordsReview() async throws {
         var config = Configuration(agent: .testAgent)
         config.verification = ["test \"$(cat value.txt)\" = after"]
         config.baseline = []
@@ -13,13 +13,13 @@ final class ReviewExecutionTests: RepositoryTestCase {
             return CommandResult(
                 status: 0, output: #"{"accepted":true,"reason":"The fix meets the mission and checks pass."}"#, timedOut: false)
         }
-        let record = try Runner(agent: .testAgent).run(
+        let record = try await Runner(agent: .testAgent).run(
             at: checkout, configuration: config,
             harness: FakeHarness { cwd in
                 try self.write("value.txt", "after\n", at: cwd)
                 return self.success()
             }, dataDirectory: data, reviewer: reviewer, onEvent: { events.append($0) })
-        XCTAssertEqual(record.outcome, "committed", record.detail ?? "")
+        XCTAssertEqual(record.outcome, .committed, record.detail ?? "")
         XCTAssertEqual(record.review?.outcome, "accepted")
         XCTAssertEqual(record.checks.count, 1)
         let types = events.map(\.type)
@@ -34,7 +34,7 @@ final class ReviewExecutionTests: RepositoryTestCase {
         XCTAssertEqual(history.first?.review?.outcome, "accepted")
     }
 
-    func testRejectionFailureAndReviewerEditsNeverDeliver() throws {
+    func testRejectionFailureAndReviewerEditsNeverDeliver() async throws {
         for kind in ["reject", "exit", "malformed", "edits", "timeout", "cancel"] {
             var config = Configuration(agent: .testAgent)
             config.verification = []
@@ -44,15 +44,17 @@ final class ReviewExecutionTests: RepositoryTestCase {
                 let output = kind == "malformed" ? "looks good" : "{\"accepted\":\(kind != "reject"),\"reason\":\"Reviewed\"}"
                 return CommandResult(status: kind == "exit" ? 1 : 0, output: output, timedOut: kind == "timeout")
             }
-            let record = try Runner(agent: .testAgent).run(
-                at: checkout, configuration: config,
-                harness: FakeHarness { cwd in
-                    try self.write("value.txt", "candidate", at: cwd)
-                    return self.success()
-                }, dataDirectory: data, reviewer: reviewer)
-            let expected =
+            let record = try await withCLISignals {
+                try await Runner(agent: .testAgent).run(
+                    at: checkout, configuration: config,
+                    harness: FakeHarness { cwd in
+                        try self.write("value.txt", "candidate", at: cwd)
+                        return self.success()
+                    }, dataDirectory: data, reviewer: reviewer)
+            }
+            let expected: Record.Outcome =
                 kind == "reject"
-                ? "review_rejected" : (kind == "timeout" ? "timed_out" : (kind == "cancel" ? "cancelled" : "review_failed"))
+                ? .reviewRejected : (kind == "timeout" ? .timedOut : (kind == "cancel" ? .cancelled : .reviewFailed))
             XCTAssertEqual(record.outcome, expected, record.detail ?? "")
             XCTAssertNil(record.commit)
             XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent("value.txt"), encoding: .utf8), "before\n")
@@ -61,10 +63,10 @@ final class ReviewExecutionTests: RepositoryTestCase {
         }
     }
 
-    func testVerificationFailureDoesNotInvokeReviewer() throws {
+    func testVerificationFailureDoesNotInvokeReviewer() async throws {
         var config = Configuration(agent: .testAgent)
         config.verification = ["false"]
-        let record = try Runner(agent: .testAgent).run(
+        let record = try await Runner(agent: .testAgent).run(
             at: checkout, configuration: config,
             harness: FakeHarness { cwd in
                 try self.write("value.txt", "candidate", at: cwd)
@@ -74,20 +76,20 @@ final class ReviewExecutionTests: RepositoryTestCase {
                 XCTFail("Reviewer must not bypass failed verification")
                 return self.success()
             })
-        XCTAssertEqual(record.outcome, "verification_failed")
+        XCTAssertEqual(record.outcome, .verificationFailed)
         XCTAssertNil(record.review)
     }
 
-    func testIOReviewerReceivesIgnoredSourceMaterial() throws {
+    func testIOReviewerReceivesIgnoredSourceMaterial() async throws {
         try FileManager.default.createDirectory(at: checkout.appendingPathComponent("input"), withIntermediateDirectories: true)
         try write("input/source.txt", "Original source")
         try write(".gitignore", "input/\n")
         var config = Configuration(agent: .testAgent)
-        config.mode = .io
+        config.workspace.mode = .io
         config.mission.name = "release-notes"
         config.baseline = []
         config.verification = ["test -s output/release-notes.md"]
-        let record = try Runner(agent: .testAgent).run(
+        let record = try await Runner(agent: .testAgent).run(
             at: checkout, configuration: config,
             harness: FakeHarness { cwd in
                 try self.write("output/release-notes.md", "Release notes", at: cwd)
@@ -101,15 +103,15 @@ final class ReviewExecutionTests: RepositoryTestCase {
                     "Release notes")
                 return CommandResult(status: 0, output: #"{"accepted":true,"reason":"Matches source"}"#, timedOut: false)
             })
-        XCTAssertEqual(record.outcome, "committed", record.detail ?? "")
+        XCTAssertEqual(record.outcome, .committed, record.detail ?? "")
     }
 
-    func testOrdinaryRejectionLeavesExecutorEditsButNotReviewerEdits() throws {
+    func testOrdinaryRejectionLeavesExecutorEditsButNotReviewerEdits() async throws {
         try FileManager.default.removeItem(at: checkout.appendingPathComponent(".git"))
         var config = Configuration(agent: .testAgent)
-        config.delivery = .local
+        config.workspace.delivery = .local
         config.verification = []
-        let record = try Runner(agent: .testAgent).run(
+        let record = try await Runner(agent: .testAgent).run(
             at: checkout, configuration: config,
             harness: FakeHarness { cwd in
                 try self.write("value.txt", "executor", at: cwd)
@@ -119,11 +121,11 @@ final class ReviewExecutionTests: RepositoryTestCase {
                 try self.write("value.txt", "reviewer", at: cwd)
                 return CommandResult(status: 0, output: #"{"accepted":true,"reason":"Good"}"#, timedOut: false)
             })
-        XCTAssertEqual(record.outcome, "review_failed")
+        XCTAssertEqual(record.outcome, .reviewFailed)
         XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent("value.txt"), encoding: .utf8), "executor")
     }
 
-    func testReviewerDecodesFencedAndProseWrappedVerdictsIgnoringStderr() throws {
+    func testReviewerDecodesFencedAndProseWrappedVerdictsIgnoringStderr() async throws {
         let fenced = """
             Here is my review:
             ```json
@@ -138,7 +140,7 @@ final class ReviewExecutionTests: RepositoryTestCase {
 
         var config = Configuration(agent: .testAgent)
         config.verification = []
-        let record = try Runner(agent: .testAgent).run(
+        let record = try await Runner(agent: .testAgent).run(
             at: checkout, configuration: config,
             harness: FakeHarness { cwd in
                 try self.write("value.txt", "after\n", at: cwd)
@@ -151,7 +153,7 @@ final class ReviewExecutionTests: RepositoryTestCase {
                     status: 0, output: fenced + "\ndeprecation warning on stderr\n", stdout: fenced,
                     stderr: "deprecation warning on stderr\n", timedOut: false)
             })
-        XCTAssertEqual(record.outcome, "committed", record.detail ?? "")
+        XCTAssertEqual(record.outcome, .committed, record.detail ?? "")
         XCTAssertEqual(record.review?.reason, "Verified fenced verdict")
         XCTAssertEqual(try git(["log", "-1", "--format=%s", record.branch]), "swag: Update value")
     }

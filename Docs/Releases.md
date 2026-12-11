@@ -39,7 +39,7 @@ would also remove glibc/system-library dependencies, but requires musl compatibi
 changes in the shared code. These builds use `--static-swift-stdlib` instead.
 Metadata and missions remain embedded; no checkout or resource bundles are needed.
 Agent sessions still require Git where applicable, a configured coding harness or
-Ollama, and project verification tools. PR delivery needs `gh`.
+Ollama/OpenAI endpoint, and project verification tools. PR delivery needs `gh` (GitHub) or `glab` (GitLab).
 
 ## Automation
 
@@ -62,7 +62,7 @@ script also supports consuming agent products.
 ## Updates and package managers
 
 For direct downloads, replace the executable with a newer verified archive.
-`swag update` remains a source rebuild from `main`, requiring Git and Swift 6.4+;
+`swag update` remains a source rebuild from `main`, requiring Git and Swift 6.1+;
 it does not download binaries or preserve the release version/channel.
 Use Homebrew/Mise to upgrade managed installations. The updater rejects known
 Homebrew paths, but custom prefixes and Mise paths are not exhaustively detected.

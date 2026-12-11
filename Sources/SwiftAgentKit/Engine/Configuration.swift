@@ -4,33 +4,30 @@ import Foundation
 public enum Delivery: String, Codable, Sendable, CaseIterable { case local, git }
 
 public enum GitAction: String, Codable, Sendable, CaseIterable { case commit, push, pr }
+public enum GitForge: String, Codable, Sendable, CaseIterable { case auto, github, gitlab }
 public enum ExecutionMode: String, Codable, Sendable, CaseIterable { case standard, io, tasks }
 
 public struct Configuration: Codable, Sendable, Equatable {
-    public var delivery: Delivery = .local
-    public var mode: ExecutionMode = .standard
+    public var executor: [String]?
+    public var reviewer: String?
     public var instructions: String = ""
-    public var prompt: String?
-    public var protectedPaths: [String] = []
-    public var inventorySkips: [String]?
     public var baseline: [String]?
     public var verification: [String]?
     public var mission: MissionConfiguration = .init()
+    public var workspace: WorkspaceConfiguration = .init()
+    public var modes: ModesConfiguration = .init()
     public var git: GitConfiguration = .init()
-    public var harness: HarnessConfiguration = .init()
-    public var reviewer: ReviewerConfiguration = .init()
+    public var providers: ProvidersConfiguration = .init()
+    public var tools: [String: [String]] = [:]
     public var limits: LimitsConfiguration = .init()
-    public var io: IOConfiguration = .init()
-    public var tasks: TasksConfiguration = .init()
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case delivery, mode, instructions, prompt, protectedPaths, inventorySkips, baseline, verification
-        case mission, git, harness, reviewer, limits, io, tasks
+        case executor, reviewer, instructions, baseline, verification
+        case mission, workspace, modes, git, providers, tools, limits
     }
 
     public init(agent: AgentDefinition = .generic) {
-        delivery = agent.delivery
-        mode = agent.mode
+        workspace = WorkspaceConfiguration(mode: agent.mode, delivery: agent.delivery)
         git = GitConfiguration(action: agent.gitAction, identity: agent.gitIdentity)
         mission = MissionConfiguration(completionCriteria: agent.completionCriteria)
         limits = LimitsConfiguration(saturationLimit: agent.saturationLimit)
@@ -40,41 +37,52 @@ public struct Configuration: Codable, Sendable, Equatable {
         try rejectUnknownConfigurationKeys(in: decoder, allowed: CodingKeys.self)
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = Configuration()
-        delivery = try values.decodeIfPresent(Delivery.self, forKey: .delivery) ?? defaults.delivery
-        mode = try values.decodeIfPresent(ExecutionMode.self, forKey: .mode) ?? defaults.mode
+        if values.contains(.executor), !(try values.decodeNil(forKey: .executor)) {
+            if let single = try? values.decode(String.self, forKey: .executor) {
+                executor = [single]
+            } else {
+                executor = try values.decode([String].self, forKey: .executor)
+            }
+        }
+        reviewer = try values.decodeIfPresent(String.self, forKey: .reviewer)
         instructions = try values.decodeIfPresent(String.self, forKey: .instructions) ?? defaults.instructions
-        prompt = try values.decodeIfPresent(String.self, forKey: .prompt)
-        protectedPaths = try values.decodeIfPresent([String].self, forKey: .protectedPaths) ?? defaults.protectedPaths
-        inventorySkips = try values.decodeIfPresent([String].self, forKey: .inventorySkips)
         baseline = try values.decodeIfPresent([String].self, forKey: .baseline)
         verification = try values.decodeIfPresent([String].self, forKey: .verification)
         mission = values.contains(.mission) ? try values.decode(MissionConfiguration.self, forKey: .mission) : defaults.mission
+        workspace =
+            values.contains(.workspace)
+            ? try values.decode(WorkspaceConfiguration.self, forKey: .workspace) : defaults.workspace
+        modes = values.contains(.modes) ? try values.decode(ModesConfiguration.self, forKey: .modes) : defaults.modes
         git = values.contains(.git) ? try values.decode(GitConfiguration.self, forKey: .git) : defaults.git
-        harness = values.contains(.harness) ? try values.decode(HarnessConfiguration.self, forKey: .harness) : defaults.harness
-        reviewer =
-            values.contains(.reviewer) ? try values.decode(ReviewerConfiguration.self, forKey: .reviewer) : defaults.reviewer
+        providers =
+            values.contains(.providers)
+            ? try values.decode(ProvidersConfiguration.self, forKey: .providers) : defaults.providers
+        tools = try values.decodeIfPresent([String: [String]].self, forKey: .tools) ?? defaults.tools
         limits = values.contains(.limits) ? try values.decode(LimitsConfiguration.self, forKey: .limits) : defaults.limits
-        io = values.contains(.io) ? try values.decode(IOConfiguration.self, forKey: .io) : defaults.io
-        tasks = values.contains(.tasks) ? try values.decode(TasksConfiguration.self, forKey: .tasks) : defaults.tasks
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(delivery, forKey: .delivery)
-        try container.encode(mode, forKey: .mode)
+        if let executor {
+            if executor.count == 1 {
+                try container.encode(executor[0], forKey: .executor)
+            } else {
+                try container.encode(executor, forKey: .executor)
+            }
+        } else {
+            try container.encodeNil(forKey: .executor)
+        }
+        try container.encode(reviewer, forKey: .reviewer)
         try container.encode(instructions, forKey: .instructions)
-        try container.encode(prompt, forKey: .prompt)
-        try container.encode(protectedPaths, forKey: .protectedPaths)
-        try container.encode(inventorySkips, forKey: .inventorySkips)
         try container.encode(baseline, forKey: .baseline)
         try container.encode(verification, forKey: .verification)
         try container.encode(mission, forKey: .mission)
+        try container.encode(workspace, forKey: .workspace)
+        try container.encode(modes, forKey: .modes)
         try container.encode(git, forKey: .git)
-        try container.encode(harness, forKey: .harness)
-        try container.encode(reviewer, forKey: .reviewer)
+        try container.encode(providers, forKey: .providers)
+        try container.encode(tools, forKey: .tools)
         try container.encode(limits, forKey: .limits)
-        try container.encode(io, forKey: .io)
-        try container.encode(tasks, forKey: .tasks)
     }
 
     /// Shared by runtime settings and personal mission discovery.
@@ -117,16 +125,16 @@ public struct Configuration: Codable, Sendable, Equatable {
         case "swift": config.verification = ["swift test"]
         case "rust":
             config.verification = ["cargo test"]
-            config.inventorySkips = ["target"]
+            config.workspace.inventorySkips = ["target"]
         case "go":
             config.verification = ["go test ./..."]
-            config.inventorySkips = ["vendor"]
+            config.workspace.inventorySkips = ["vendor"]
         case "python":
             config.verification = ["pytest"]
-            config.inventorySkips = [".venv", "venv", "__pycache__", ".pytest_cache"]
+            config.workspace.inventorySkips = [".venv", "venv", "__pycache__", ".pytest_cache"]
         case "node":
             config.verification = ["npm test"]
-            config.inventorySkips = ["node_modules", "dist", ".next"]
+            config.workspace.inventorySkips = ["node_modules", "dist", ".next"]
         default: throw AgentError.message("Unknown preset: \(name). Choose auto, swift, rust, go, python, or node.")
         }
         return config
@@ -144,6 +152,50 @@ public struct Configuration: Codable, Sendable, Equatable {
         return result
     }
 
+    /// Strip `//` line comments and `/* ... */` block comments outside JSON string literals.
+    static func stripJSONComments(_ data: Data) -> Data {
+        let bytes = Array(data)
+        var output: [UInt8] = []
+        output.reserveCapacity(bytes.count)
+        var index = 0
+        var inString = false
+        var escaped = false
+        while index < bytes.count {
+            let byte = bytes[index]
+            if inString {
+                output.append(byte)
+                if escaped {
+                    escaped = false
+                } else if byte == 0x5C {  // '\'
+                    escaped = true
+                } else if byte == 0x22 {  // '"'
+                    inString = false
+                }
+                index += 1
+                continue
+            }
+            if byte == 0x22 {  // '"'
+                inString = true
+                output.append(byte)
+                index += 1
+            } else if byte == 0x2F, index + 1 < bytes.count, bytes[index + 1] == 0x2F {  // '//'
+                index += 2
+                while index < bytes.count && bytes[index] != 0x0A { index += 1 }
+            } else if byte == 0x2F, index + 1 < bytes.count, bytes[index + 1] == 0x2A {  // '/*'
+                index += 2
+                while index + 1 < bytes.count && !(bytes[index] == 0x2A && bytes[index + 1] == 0x2F) {
+                    if bytes[index] == 0x0A { output.append(0x0A) }
+                    index += 1
+                }
+                index = min(index + 2, bytes.count)
+            } else {
+                output.append(byte)
+                index += 1
+            }
+        }
+        return Data(output)
+    }
+
     public static func load(
         workspace: Workspace, agent: AgentDefinition = .generic, userDirectory: URL? = nil
     ) throws -> Configuration {
@@ -156,7 +208,7 @@ public struct Configuration: Codable, Sendable, Equatable {
         for url in urls where FileManager.default.fileExists(atPath: url.path) {
             let values: [String: Any]
             do {
-                let data = try Data(contentsOf: url)
+                let data = stripJSONComments(try Data(contentsOf: url))
                 guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                     throw AgentError.message("Expected a JSON object")
                 }
@@ -181,13 +233,14 @@ public struct Configuration: Codable, Sendable, Equatable {
     /// commit/push branch; nil remains the current branch or a generated PR topic branch.
     public func effective(agent: AgentDefinition) -> Configuration {
         var configuration = self
-        if git.branch == nil, delivery == .git, git.action != .pr { configuration.git.branch = agent.gitBranch }
+        if git.branch == nil, workspace.delivery == .git, git.action != .pr { configuration.git.branch = agent.gitBranch }
         return configuration
     }
 
     public func verificationCommands(at directory: URL) -> [String] {
         if let verification { return verification }
-        if mode != .io, FileManager.default.fileExists(atPath: directory.appendingPathComponent("Package.swift").path) {
+        if workspace.mode != .io, FileManager.default.fileExists(atPath: directory.appendingPathComponent("Package.swift").path)
+        {
             return ["swift test"]
         }
         return []
@@ -209,29 +262,50 @@ public struct Configuration: Codable, Sendable, Equatable {
 
     func commitEnvironment() throws -> [String: String] { try git.commitEnvironment() }
 
-    public func validate(workspace: Workspace) throws {
+    public func validate(workspace repo: Workspace) throws {
         try validate()
-        guard workspace.isGit || delivery == .local else {
+        guard repo.isGit || workspace.delivery == .local else {
             throw AgentError.message(
                 "Git delivery requires a Git repository with an initial commit. Use --delivery local for an ordinary directory."
             )
         }
-        guard workspace.isGit || (git.branch == nil && git.base == nil) else {
+        guard repo.isGit || (git.branch == nil && git.base == nil) else {
             throw AgentError.message(
                 "Branch and base settings require a Git workspace; remove --branch/--base for an ordinary directory.")
         }
     }
 
+    static func validateToolCommand(_ command: [String], name: String) throws {
+        guard name.range(of: "^[A-Za-z0-9][A-Za-z0-9_-]*$", options: .regularExpression) != nil else {
+            throw AgentError.message("Invalid tool name: \(name)")
+        }
+        guard !["ollama", "openai"].contains(name) else {
+            throw AgentError.message("tools.\(name) cannot override native HTTP provider '\(name)'")
+        }
+        guard let executable = command.first, !executable.isEmpty, !executable.hasPrefix("-"), !executable.contains("="),
+            (executable.hasPrefix("/") || !executable.contains("/")),
+            command.dropFirst().contains(where: { $0.contains("{prompt}") })
+        else { throw AgentError.message("tools.\(name) requires an executable and {prompt} argument") }
+    }
+
     func validate() throws {
+        if let executor {
+            guard !executor.isEmpty, executor.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+                throw AgentError.message("executor must contain at least one nonempty harness name")
+            }
+        }
+        if let reviewer, reviewer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw AgentError.message("reviewer must not be empty")
+        }
+        for (name, command) in tools { try Self.validateToolCommand(command, name: name) }
         try mission.validate()
+        try workspace.validate()
+        if workspace.mode == .tasks { try modes.tasks.validate() }
+        if workspace.mode == .io { try modes.io.validate() }
         try git.validate()
-        try harness.validate()
-        try reviewer.validate()
+        try providers.validate()
         try limits.validate()
-        if mode == .tasks { try tasks.validate() }
-        if mode == .io { try io.validate() }
-        guard inventorySkips?.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? true,
-            baseline?.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? true,
+        guard baseline?.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? true,
             verification?.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? true
         else { throw AgentError.message("Invalid empty command or inventory skip in repository configuration") }
     }

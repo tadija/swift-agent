@@ -1,6 +1,6 @@
 # Testing SwiftAgent
 
-Requires Swift 6.4+, Git, and macOS or Linux.
+Requires Swift 6.1+, Git, and macOS or Linux.
 
 ```sh
 SWIFT_AGENT_INTEGRATION_TESTS=1 swift test --parallel --num-workers 4
@@ -181,6 +181,12 @@ limit configured in `.swift-format`. Format and check Swift files with:
 ```sh
 swift format format --in-place --recursive Package.swift Sources Tests Plugins
 swift format lint --strict --recursive Package.swift Sources Tests Plugins
+```
+
+To enforce formatting locally before committing, enable the repository's pre-commit hook:
+
+```sh
+git config core.hooksPath .githooks
 ```
 
 ## Continuous integration

@@ -28,12 +28,14 @@ private func isValidHTTPBaseURL(_ raw: String) -> Bool {
 
 public struct MissionConfiguration: Codable, Sendable, Equatable {
     public var name: String?
+    public var prompt: String?
     public var completionCriteria: String?
 
-    private enum CodingKeys: String, CodingKey, CaseIterable { case name, completionCriteria }
+    private enum CodingKeys: String, CodingKey, CaseIterable { case name, prompt, completionCriteria }
 
-    public init(name: String? = nil, completionCriteria: String? = nil) {
+    public init(name: String? = nil, prompt: String? = nil, completionCriteria: String? = nil) {
         self.name = name
+        self.prompt = prompt
         self.completionCriteria = completionCriteria
     }
 
@@ -41,12 +43,14 @@ public struct MissionConfiguration: Codable, Sendable, Equatable {
         try rejectUnknownConfigurationKeys(in: decoder, allowed: CodingKeys.self)
         let values = try decoder.container(keyedBy: CodingKeys.self)
         name = try values.decodeIfPresent(String.self, forKey: .name)
+        prompt = try values.decodeIfPresent(String.self, forKey: .prompt)
         completionCriteria = try values.decodeIfPresent(String.self, forKey: .completionCriteria)
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(name, forKey: .name)
+        try container.encode(prompt, forKey: .prompt)
         try container.encode(completionCriteria, forKey: .completionCriteria)
     }
 
@@ -60,17 +64,19 @@ public struct MissionConfiguration: Codable, Sendable, Equatable {
 
 public struct GitConfiguration: Codable, Sendable, Equatable {
     public var action: GitAction = .commit
+    public var forge: GitForge = .auto
     public var branch: String?
     public var base: String?
     public var identity: String = AgentDefinition.generic.gitIdentity
 
-    private enum CodingKeys: String, CodingKey, CaseIterable { case action, branch, base, identity }
+    private enum CodingKeys: String, CodingKey, CaseIterable { case action, forge, branch, base, identity }
 
     public init(
-        action: GitAction = .commit, branch: String? = nil, base: String? = nil,
+        action: GitAction = .commit, forge: GitForge = .auto, branch: String? = nil, base: String? = nil,
         identity: String = AgentDefinition.generic.gitIdentity
     ) {
         self.action = action
+        self.forge = forge
         self.branch = branch
         self.base = base
         self.identity = identity
@@ -81,6 +87,7 @@ public struct GitConfiguration: Codable, Sendable, Equatable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = GitConfiguration()
         action = try values.decodeIfPresent(GitAction.self, forKey: .action) ?? defaults.action
+        forge = try values.decodeIfPresent(GitForge.self, forKey: .forge) ?? defaults.forge
         branch = try values.decodeIfPresent(String.self, forKey: .branch)
         base = try values.decodeIfPresent(String.self, forKey: .base)
         identity = try values.decodeIfPresent(String.self, forKey: .identity) ?? defaults.identity
@@ -89,6 +96,7 @@ public struct GitConfiguration: Codable, Sendable, Equatable {
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(action, forKey: .action)
+        try container.encode(forge, forKey: .forge)
         try container.encode(branch, forKey: .branch)
         try container.encode(base, forKey: .base)
         try container.encode(identity, forKey: .identity)
@@ -211,22 +219,13 @@ public struct OpenAIConfiguration: Codable, Sendable, Equatable {
     }
 }
 
-public struct HarnessConfiguration: Codable, Sendable, Equatable {
-    public var name: String?
-    public var rotation: [String]?
-    public var customCommand: [String]?
+public struct ProvidersConfiguration: Codable, Sendable, Equatable {
     public var ollama: OllamaConfiguration = .init()
     public var openai: OpenAIConfiguration = .init()
 
-    private enum CodingKeys: String, CodingKey, CaseIterable { case name, rotation, customCommand, ollama, openai }
+    private enum CodingKeys: String, CodingKey, CaseIterable { case ollama, openai }
 
-    public init(
-        name: String? = nil, rotation: [String]? = nil, customCommand: [String]? = nil, ollama: OllamaConfiguration = .init(),
-        openai: OpenAIConfiguration = .init()
-    ) {
-        self.name = name
-        self.rotation = rotation
-        self.customCommand = customCommand
+    public init(ollama: OllamaConfiguration = .init(), openai: OpenAIConfiguration = .init()) {
         self.ollama = ollama
         self.openai = openai
     }
@@ -234,61 +233,118 @@ public struct HarnessConfiguration: Codable, Sendable, Equatable {
     public init(from decoder: Decoder) throws {
         try rejectUnknownConfigurationKeys(in: decoder, allowed: CodingKeys.self)
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        let defaults = HarnessConfiguration()
-        name = try values.decodeIfPresent(String.self, forKey: .name)
-        rotation = try values.decodeIfPresent([String].self, forKey: .rotation)
-        customCommand = try values.decodeIfPresent([String].self, forKey: .customCommand)
+        let defaults = ProvidersConfiguration()
         ollama = values.contains(.ollama) ? try values.decode(OllamaConfiguration.self, forKey: .ollama) : defaults.ollama
         openai = values.contains(.openai) ? try values.decode(OpenAIConfiguration.self, forKey: .openai) : defaults.openai
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(name, forKey: .name)
-        try container.encode(rotation, forKey: .rotation)
-        try container.encode(customCommand, forKey: .customCommand)
         try container.encode(ollama, forKey: .ollama)
         try container.encode(openai, forKey: .openai)
     }
 
     func validate() throws {
-        if let rotation, rotation.isEmpty || rotation.contains(where: { $0.isEmpty }) {
-            throw AgentError.message("harness.rotation must contain at least one nonempty harness name")
-        }
-        guard customCommand.map({ !$0.isEmpty && !$0[0].isEmpty }) ?? true else {
-            throw AgentError.message("harness.customCommand must contain a nonempty executable")
-        }
         try ollama.validate()
         try openai.validate()
     }
 }
 
-public struct ReviewerConfiguration: Codable, Sendable, Equatable {
-    public var harness: String?
-    public var command: [String]?
+public struct WorkspaceConfiguration: Codable, Sendable, Equatable {
+    public var mode: ExecutionMode = .standard
+    public var delivery: Delivery = .local
+    public var sandbox: SandboxMode = .off
+    public var protectedPaths: [String] = []
+    public var inventorySkips: [String]?
 
-    private enum CodingKeys: String, CodingKey, CaseIterable { case harness, command }
+    private enum CodingKeys: String, CodingKey, CaseIterable { case mode, delivery, sandbox, protectedPaths, inventorySkips }
 
-    public init(harness: String? = nil, command: [String]? = nil) {
-        self.harness = harness
-        self.command = command
+    public init(
+        mode: ExecutionMode = .standard, delivery: Delivery = .local, sandbox: SandboxMode = .off,
+        protectedPaths: [String] = [], inventorySkips: [String]? = nil
+    ) {
+        self.mode = mode
+        self.delivery = delivery
+        self.sandbox = sandbox
+        self.protectedPaths = protectedPaths
+        self.inventorySkips = inventorySkips
     }
 
     public init(from decoder: Decoder) throws {
         try rejectUnknownConfigurationKeys(in: decoder, allowed: CodingKeys.self)
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        harness = try values.decodeIfPresent(String.self, forKey: .harness)
-        command = try values.decodeIfPresent([String].self, forKey: .command)
+        let defaults = WorkspaceConfiguration()
+        mode = try values.decodeIfPresent(ExecutionMode.self, forKey: .mode) ?? defaults.mode
+        delivery = try values.decodeIfPresent(Delivery.self, forKey: .delivery) ?? defaults.delivery
+        sandbox = try values.decodeIfPresent(SandboxMode.self, forKey: .sandbox) ?? defaults.sandbox
+        protectedPaths = try values.decodeIfPresent([String].self, forKey: .protectedPaths) ?? defaults.protectedPaths
+        inventorySkips = try values.decodeIfPresent([String].self, forKey: .inventorySkips)
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(harness, forKey: .harness)
-        try container.encode(command, forKey: .command)
+        try container.encode(mode, forKey: .mode)
+        try container.encode(delivery, forKey: .delivery)
+        try container.encode(sandbox, forKey: .sandbox)
+        try container.encode(protectedPaths, forKey: .protectedPaths)
+        try container.encode(inventorySkips, forKey: .inventorySkips)
     }
 
     func validate() throws {
-        if let harness, harness.isEmpty { throw AgentError.message("reviewer.harness must not be empty") }
+        guard inventorySkips?.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? true else {
+            throw AgentError.message("Invalid empty command or inventory skip in repository configuration")
+        }
+    }
+}
+
+public struct StandardModeConfiguration: Codable, Sendable, Equatable {
+    public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let keys = try decoder.container(keyedBy: DynamicCodingKey.self).allKeys.map(\.stringValue).sorted()
+        guard keys.isEmpty else {
+            let prefix = decoder.codingPath.map(\.stringValue).joined(separator: ".")
+            let qualified = prefix.isEmpty ? keys : keys.map { "\(prefix).\($0)" }
+            throw DecodingError.dataCorrupted(
+                .init(
+                    codingPath: decoder.codingPath, debugDescription: "Unknown settings: " + qualified.joined(separator: ", ")))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws { _ = encoder.container(keyedBy: DynamicCodingKey.self) }
+}
+
+public struct ModesConfiguration: Codable, Sendable, Equatable {
+    public var standard: StandardModeConfiguration = .init()
+    public var io: IOConfiguration = .init()
+    public var tasks: TasksConfiguration = .init()
+
+    private enum CodingKeys: String, CodingKey, CaseIterable { case standard, io, tasks }
+
+    public init(
+        standard: StandardModeConfiguration = .init(), io: IOConfiguration = .init(), tasks: TasksConfiguration = .init()
+    ) {
+        self.standard = standard
+        self.io = io
+        self.tasks = tasks
+    }
+
+    public init(from decoder: Decoder) throws {
+        try rejectUnknownConfigurationKeys(in: decoder, allowed: CodingKeys.self)
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = ModesConfiguration()
+        standard =
+            values.contains(.standard)
+            ? try values.decode(StandardModeConfiguration.self, forKey: .standard) : defaults.standard
+        io = values.contains(.io) ? try values.decode(IOConfiguration.self, forKey: .io) : defaults.io
+        tasks = values.contains(.tasks) ? try values.decode(TasksConfiguration.self, forKey: .tasks) : defaults.tasks
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(standard, forKey: .standard)
+        try container.encode(io, forKey: .io)
+        try container.encode(tasks, forKey: .tasks)
     }
 }
 
@@ -299,14 +355,17 @@ public struct LimitsConfiguration: Codable, Sendable, Equatable {
     public var timeoutSeconds: Double = 1800
     public var maxChangedFiles: Int = 12
     public var maxPatchBytes: Int = 100_000
+    public var strictVerificationGuard: Bool = true
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case maxIterations, failureLimit, saturationLimit, timeoutSeconds, maxChangedFiles, maxPatchBytes
+        case maxIterations, failureLimit, saturationLimit, timeoutSeconds, maxChangedFiles, maxPatchBytes,
+            strictVerificationGuard
     }
 
     public init(
         maxIterations: Int = 1, failureLimit: Int = 3, saturationLimit: Int = AgentDefinition.generic.saturationLimit,
-        timeoutSeconds: Double = 1800, maxChangedFiles: Int = 12, maxPatchBytes: Int = 100_000
+        timeoutSeconds: Double = 1800, maxChangedFiles: Int = 12, maxPatchBytes: Int = 100_000,
+        strictVerificationGuard: Bool = true
     ) {
         self.maxIterations = maxIterations
         self.failureLimit = failureLimit
@@ -314,6 +373,7 @@ public struct LimitsConfiguration: Codable, Sendable, Equatable {
         self.timeoutSeconds = timeoutSeconds
         self.maxChangedFiles = maxChangedFiles
         self.maxPatchBytes = maxPatchBytes
+        self.strictVerificationGuard = strictVerificationGuard
     }
 
     public init(from decoder: Decoder) throws {
@@ -326,6 +386,8 @@ public struct LimitsConfiguration: Codable, Sendable, Equatable {
         timeoutSeconds = try values.decodeIfPresent(Double.self, forKey: .timeoutSeconds) ?? defaults.timeoutSeconds
         maxChangedFiles = try values.decodeIfPresent(Int.self, forKey: .maxChangedFiles) ?? defaults.maxChangedFiles
         maxPatchBytes = try values.decodeIfPresent(Int.self, forKey: .maxPatchBytes) ?? defaults.maxPatchBytes
+        strictVerificationGuard =
+            try values.decodeIfPresent(Bool.self, forKey: .strictVerificationGuard) ?? defaults.strictVerificationGuard
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -336,6 +398,7 @@ public struct LimitsConfiguration: Codable, Sendable, Equatable {
         try container.encode(timeoutSeconds, forKey: .timeoutSeconds)
         try container.encode(maxChangedFiles, forKey: .maxChangedFiles)
         try container.encode(maxPatchBytes, forKey: .maxPatchBytes)
+        try container.encode(strictVerificationGuard, forKey: .strictVerificationGuard)
     }
 
     func validate() throws {
@@ -347,34 +410,34 @@ public struct LimitsConfiguration: Codable, Sendable, Equatable {
 }
 
 public struct IOConfiguration: Codable, Sendable, Equatable {
-    public var inputPath: String = "input"
-    public var outputPath: String = "output"
+    public var inputDir: String = "input"
+    public var outputDir: String = "output"
 
-    private enum CodingKeys: String, CodingKey, CaseIterable { case inputPath, outputPath }
+    private enum CodingKeys: String, CodingKey, CaseIterable { case inputDir, outputDir }
 
-    public init(inputPath: String = "input", outputPath: String = "output") {
-        self.inputPath = inputPath
-        self.outputPath = outputPath
+    public init(inputDir: String = "input", outputDir: String = "output") {
+        self.inputDir = inputDir
+        self.outputDir = outputDir
     }
 
     public init(from decoder: Decoder) throws {
         try rejectUnknownConfigurationKeys(in: decoder, allowed: CodingKeys.self)
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = IOConfiguration()
-        inputPath = try values.decodeIfPresent(String.self, forKey: .inputPath) ?? defaults.inputPath
-        outputPath = try values.decodeIfPresent(String.self, forKey: .outputPath) ?? defaults.outputPath
+        inputDir = try values.decodeIfPresent(String.self, forKey: .inputDir) ?? defaults.inputDir
+        outputDir = try values.decodeIfPresent(String.self, forKey: .outputDir) ?? defaults.outputDir
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(inputPath, forKey: .inputPath)
-        try container.encode(outputPath, forKey: .outputPath)
+        try container.encode(inputDir, forKey: .inputDir)
+        try container.encode(outputDir, forKey: .outputDir)
     }
 
     func validate() throws {
-        for path in [inputPath, outputPath] { try WorkspaceFiles.validateRelativeDirectory(path) }
-        let input = URL(fileURLWithPath: "/").appendingPathComponent(inputPath).standardizedFileURL.path
-        let output = URL(fileURLWithPath: "/").appendingPathComponent(outputPath).standardizedFileURL.path
+        for path in [inputDir, outputDir] { try WorkspaceFiles.validateRelativeDirectory(path) }
+        let input = URL(fileURLWithPath: "/").appendingPathComponent(inputDir).standardizedFileURL.path
+        let output = URL(fileURLWithPath: "/").appendingPathComponent(outputDir).standardizedFileURL.path
         guard input != output, !input.hasPrefix(output + "/"), !output.hasPrefix(input + "/") else {
             throw AgentError.message("Input and output paths must not overlap")
         }
@@ -382,29 +445,29 @@ public struct IOConfiguration: Codable, Sendable, Equatable {
 }
 
 public struct TasksConfiguration: Codable, Sendable, Equatable {
-    public var path: String = "tasks"
-    public var reports: Bool = true
+    public var tasksDir: String = "tasks"
+    public var generateReports: Bool = true
 
-    private enum CodingKeys: String, CodingKey, CaseIterable { case path, reports }
+    private enum CodingKeys: String, CodingKey, CaseIterable { case tasksDir, generateReports }
 
-    public init(path: String = "tasks", reports: Bool = true) {
-        self.path = path
-        self.reports = reports
+    public init(tasksDir: String = "tasks", generateReports: Bool = true) {
+        self.tasksDir = tasksDir
+        self.generateReports = generateReports
     }
 
     public init(from decoder: Decoder) throws {
         try rejectUnknownConfigurationKeys(in: decoder, allowed: CodingKeys.self)
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = TasksConfiguration()
-        path = try values.decodeIfPresent(String.self, forKey: .path) ?? defaults.path
-        reports = try values.decodeIfPresent(Bool.self, forKey: .reports) ?? defaults.reports
+        tasksDir = try values.decodeIfPresent(String.self, forKey: .tasksDir) ?? defaults.tasksDir
+        generateReports = try values.decodeIfPresent(Bool.self, forKey: .generateReports) ?? defaults.generateReports
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(path, forKey: .path)
-        try container.encode(reports, forKey: .reports)
+        try container.encode(tasksDir, forKey: .tasksDir)
+        try container.encode(generateReports, forKey: .generateReports)
     }
 
-    func validate() throws { try WorkspaceFiles.validateRelativeDirectory(path) }
+    func validate() throws { try WorkspaceFiles.validateRelativeDirectory(tasksDir) }
 }

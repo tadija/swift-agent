@@ -1,9 +1,9 @@
 import Foundation
 
-public protocol HarnessAdapter {
+public protocol HarnessAdapter: Sendable {
     var name: String { get }
-    func detect(in directory: URL) throws
-    func run(prompt: String, cwd: URL, timeout: TimeInterval) throws -> CommandResult
+    func detect(in directory: URL) async throws
+    func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult
 }
 
 /// Each invocation is a new process; custom arguments never pass through a shell.
@@ -13,18 +13,20 @@ struct CommandAdapter: HarnessAdapter {
     let helpArguments: [String]?
     let requiredFlags: [String]?
     let capturesFinalMessage: Bool
+    let isCustom: Bool
     init(
         name: String, arguments: [String], helpArguments: [String]? = nil, requiredFlags: [String]? = nil,
-        capturesFinalMessage: Bool = false
+        capturesFinalMessage: Bool = false, isCustom: Bool = false
     ) {
         self.name = name
         self.arguments = arguments
         self.helpArguments = helpArguments
         self.requiredFlags = requiredFlags
         self.capturesFinalMessage = capturesFinalMessage
+        self.isCustom = isCustom
     }
-    func detect(in directory: URL) throws {
-        if name == "custom" {
+    func detect(in directory: URL) async throws {
+        if isCustom {
             let executable = arguments[0]
             let paths =
                 executable.hasPrefix("/")
@@ -38,14 +40,14 @@ struct CommandAdapter: HarnessAdapter {
             return
         }
         let probe = helpArguments ?? [name, "--help"]
-        let result = try CommandRunner().run("/usr/bin/env", probe, cwd: directory, timeout: 10)
+        let result = try await CommandRunner().runAsync("/usr/bin/env", probe, cwd: directory, timeout: 10)
         let flags = requiredFlags ?? arguments.dropFirst().filter { $0.hasPrefix("--") }
         guard result.status == 0, flags.allSatisfy(result.output.contains) else {
             throw AgentError.message(
                 "Install a compatible \(name) CLI supporting \(arguments.dropFirst().joined(separator: " "))")
         }
     }
-    func run(prompt: String, cwd: URL, timeout: TimeInterval) throws -> CommandResult {
+    func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult {
         let message =
             capturesFinalMessage
             ? FileManager.default.temporaryDirectory.appendingPathComponent("swag-" + name + "-" + UUID().uuidString) : nil
@@ -56,7 +58,12 @@ struct CommandAdapter: HarnessAdapter {
                 return message.map { value.replacingOccurrences(of: "{output}", with: $0.path) } ?? value
             }.joined(separator: prompt)
         }
-        let result = try CommandRunner().run("/usr/bin/env", expanded, cwd: cwd, timeout: timeout)
+        let extraWritable = message.map { [$0.deletingLastPathComponent()] } ?? []
+        let wrapped = try Sandbox.wrap(
+            executable: "/usr/bin/env", arguments: expanded, mode: ExecutionContext.sandboxMode, workspace: cwd,
+            extraWritablePaths: extraWritable)
+        let result = try await CommandRunner().runAsync(
+            wrapped.executable, wrapped.arguments, cwd: cwd, timeout: timeout, streamOutput: true)
         guard let message, let final = try? String(contentsOf: message, encoding: .utf8) else { return result }
         return CommandResult(
             status: result.status, output: final, stdout: final, stderr: result.stderr, timedOut: result.timedOut)
@@ -65,6 +72,22 @@ struct CommandAdapter: HarnessAdapter {
 
 public enum Harnesses {
     public static var builtins: [any HarnessAdapter] { builtins(yolo: false) }
+
+    /// Built-in harnesses and configured custom tools inspected by CLI status listings.
+    public static func inspectable(configuration: Configuration = Configuration()) -> [any HarnessAdapter] {
+        var list = builtins(yolo: false, configuration: configuration) + [OpenAIAdapter(configuration: configuration)]
+        for name in configuration.tools.keys.sorted() {
+            guard let command = configuration.tools[name], (try? Configuration.validateToolCommand(command, name: name)) != nil
+            else { continue }
+            let adapter = CommandAdapter(name: name, arguments: command, isCustom: true)
+            if let existing = list.firstIndex(where: { $0.name == name }) {
+                list[existing] = adapter
+            } else {
+                list.append(adapter)
+            }
+        }
+        return list
+    }
 
     public static func builtins(yolo: Bool, configuration: Configuration = Configuration()) -> [any HarnessAdapter] {
         let codex =
@@ -105,44 +128,46 @@ public enum Harnesses {
     /// Ordered selection; detection of every adapter occurs before session execution.
     public static func selectAll(
         configuration: Configuration, directory: URL, yolo: Bool = false
-    ) throws -> [any HarnessAdapter] {
-        guard let names = configuration.harness.rotation else {
-            return [try select(configuration: configuration, directory: directory, yolo: yolo)]
+    ) async throws -> [any HarnessAdapter] {
+        guard let names = configuration.executor else {
+            return [try await select(configuration: configuration, directory: directory, yolo: yolo)]
         }
         try configuration.validate()
-        return try names.map { name in
+        var selected: [any HarnessAdapter] = []
+        for name in names {
             var single = configuration
-            single.harness.rotation = nil
-            single.harness.name = name
-            return try select(configuration: single, directory: directory, yolo: yolo)
+            single.executor = [name]
+            selected.append(try await select(configuration: single, directory: directory, yolo: yolo))
         }
+        return selected
     }
 
-    public static func select(configuration: Configuration, directory: URL, yolo: Bool = false) throws -> any HarnessAdapter {
+    public static func select(
+        configuration: Configuration, directory: URL, yolo: Bool = false
+    ) async throws -> any HarnessAdapter {
         try configuration.validate()
         let adapters = builtins(yolo: yolo, configuration: configuration)
-        if configuration.harness.name == "custom" {
-            guard !yolo else {
-                throw AgentError.message(
-                    "--yolo only supports built-in harnesses; configure harness.customCommand explicitly for a custom harness")
+        if let name = configuration.executor?.first {
+            if let command = configuration.tools[name] {
+                guard !yolo else {
+                    throw AgentError.message(
+                        "--yolo only supports built-in harnesses; configure tools.\(name) explicitly for a custom tool")
+                }
+                try Configuration.validateToolCommand(command, name: name)
+                return CommandAdapter(name: name, arguments: command, isCustom: true)
             }
-            guard let command = configuration.harness.customCommand, let executable = command.first, !executable.isEmpty,
-                !executable.hasPrefix("-"), !executable.contains("="), (executable.hasPrefix("/") || !executable.contains("/")),
-                command.dropFirst().contains(where: { $0.contains("{prompt}") })
-            else { throw AgentError.message("harness.customCommand requires an executable and {prompt} argument") }
-            return CommandAdapter(name: "custom", arguments: command)
-        }
-        if configuration.harness.name == "openai" {
-            guard !yolo else { throw AgentError.message("--yolo only supports built-in CLI harnesses; omit --yolo for openai") }
-            return OpenAIAdapter(configuration: configuration)
-        }
-        if let name = configuration.harness.name {
+            if name == "openai" {
+                guard !yolo else {
+                    throw AgentError.message("--yolo only supports built-in CLI harnesses; omit --yolo for openai")
+                }
+                return OpenAIAdapter(configuration: configuration)
+            }
             guard let adapter = adapters.first(where: { $0.name == name }) else {
                 throw AgentError.message("Unknown harness: \(name)")
             }
             return adapter
         }
-        for adapter in adapters { if (try? adapter.detect(in: directory)) != nil { return adapter } }
+        for adapter in adapters { if (try? await adapter.detect(in: directory)) != nil { return adapter } }
         throw AgentError.message(
             "Install Codex, Claude Code, Pi, OpenCode, Gemini, Antigravity or Copilot, or configure Ollama, OpenAI or a custom harness"
         )

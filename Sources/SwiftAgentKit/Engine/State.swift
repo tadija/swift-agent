@@ -30,6 +30,34 @@ public struct Check: Codable, Sendable {
 }
 
 public struct Record: Codable, Sendable {
+    public enum Outcome: String, Codable, Sendable, Equatable, CaseIterable, CustomStringConvertible {
+        case running
+        case changed
+        case committed
+        case pushed
+        case prOpened = "pr_opened"
+        case noCandidate = "no_candidate"
+        case completed
+        case rejected
+        case verificationFailed = "verification_failed"
+        case harnessFailed = "harness_failed"
+        case reviewRejected = "review_rejected"
+        case reviewFailed = "review_failed"
+        case taskTransitionFailed = "task_transition_failed"
+        case timedOut = "timed_out"
+        case cancelled
+        case interrupted
+
+        public var description: String { rawValue }
+
+        public var isSuccess: Bool {
+            switch self {
+            case .completed, .changed, .committed, .pushed, .prOpened, .noCandidate: true
+            default: false
+            }
+        }
+    }
+
     public let id: String
     public var delivery: Delivery = .git
     public var gitAction: GitAction?
@@ -45,7 +73,7 @@ public struct Record: Codable, Sendable {
     public var finished: Date?
     public var phase: String?
     public var phaseSeconds: [String: Double] = [:]
-    public var outcome: String
+    public var outcome: Outcome
     public var baseline: String?
     public var commit: String?
     public var task: String?
@@ -55,14 +83,16 @@ public struct Record: Codable, Sendable {
     public var detail: String?
     public var review: ReviewResult?
     public var taskPath: String?
+    public var usage: TokenUsage?
+    public var logPath: String?
 
     public init(
         id: String, delivery: Delivery = .git, gitAction: GitAction? = nil, mode: ExecutionMode = .standard,
         checkout: String? = nil, pullRequest: String? = nil, sessionID: String, harness: String, terminal: Bool = false,
         repository: String, branch: String, started: Date, finished: Date? = nil, phase: String? = nil,
-        phaseSeconds: [String: Double] = [:], outcome: String, baseline: String? = nil, commit: String? = nil,
+        phaseSeconds: [String: Double] = [:], outcome: Outcome, baseline: String? = nil, commit: String? = nil,
         task: String? = nil, paths: [String] = [], baselineChecks: [Check] = [], checks: [Check] = [], detail: String? = nil,
-        review: ReviewResult? = nil, taskPath: String? = nil
+        review: ReviewResult? = nil, taskPath: String? = nil, usage: TokenUsage? = nil, logPath: String? = nil
     ) {
         self.id = id
         self.delivery = delivery
@@ -89,6 +119,8 @@ public struct Record: Codable, Sendable {
         self.detail = detail
         self.review = review
         self.taskPath = taskPath
+        self.usage = usage
+        self.logPath = logPath
     }
 
     public init(from decoder: Decoder) throws {
@@ -108,7 +140,7 @@ public struct Record: Codable, Sendable {
         finished = try container.decodeIfPresent(Date.self, forKey: .finished)
         phase = try container.decodeIfPresent(String.self, forKey: .phase)
         phaseSeconds = try container.decodeIfPresent([String: Double].self, forKey: .phaseSeconds) ?? [:]
-        outcome = try container.decode(String.self, forKey: .outcome)
+        outcome = try container.decode(Outcome.self, forKey: .outcome)
         baseline = try container.decodeIfPresent(String.self, forKey: .baseline)
         commit = try container.decodeIfPresent(String.self, forKey: .commit)
         task = try container.decodeIfPresent(String.self, forKey: .task)
@@ -118,6 +150,8 @@ public struct Record: Codable, Sendable {
         detail = try container.decodeIfPresent(String.self, forKey: .detail)
         review = try container.decodeIfPresent(ReviewResult.self, forKey: .review)
         taskPath = try container.decodeIfPresent(String.self, forKey: .taskPath)
+        usage = try container.decodeIfPresent(TokenUsage.self, forKey: .usage)
+        logPath = try container.decodeIfPresent(String.self, forKey: .logPath)
     }
 }
 
@@ -126,9 +160,7 @@ extension Record {
         if let phase { phaseSeconds[phase] = ProcessInfo.processInfo.systemUptime - started }
     }
 
-    public var succeeded: Bool {
-        ["completed", "changed", "committed", "pushed", "pr_opened", "no_candidate"].contains(outcome)
-    }
+    public var succeeded: Bool { outcome.isSuccess }
 
 }
 
@@ -248,13 +280,14 @@ struct StateStore {
         var removed = 0
         var index = try loadAndReconcileIndex()
         for record in records {
-            let protect = record.id == latestID || record.outcome == "running"
+            let protect = record.id == latestID || record.outcome == .running
             if protect || kept < count {
                 kept += 1
                 continue
             }
             let filename = record.id + ".json"
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(filename))
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(record.id + ".log"))
             index.removeValue(forKey: filename)
             removed += 1
         }
@@ -272,17 +305,33 @@ struct StateStore {
         branches[branch] = commit
         try JSONEncoder().encode(branches).write(to: directory.appendingPathComponent("branches.json"), options: .atomic)
     }
-    func save(_ record: Record) throws {
+    func saveLog(_ text: String, for recordID: String) -> URL? {
+        guard !text.isEmpty else { return nil }
+        let url = directory.appendingPathComponent(recordID + ".log")
+        do {
+            try Data(text.utf8).write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            return url
+        } catch { return nil }
+    }
+
+    func save(_ record: Record, updateIndex: Bool = false) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(record)
         let filename = record.id + ".json"
-        try data.write(to: directory.appendingPathComponent(filename), options: .atomic)
+        let recordURL = directory.appendingPathComponent(filename)
+        let isNew = !FileManager.default.fileExists(atPath: recordURL.path)
+        try data.write(to: recordURL, options: .atomic)
         try data.write(to: directory.appendingPathComponent("latest.json"), options: .atomic)
+        guard isNew || updateIndex || record.finished != nil else { return }
         var index =
             (try? Data(contentsOf: indexURL)).flatMap { try? JSONDecoder().decode([String: HistoryIndexEntry].self, from: $0) }
             ?? [:]
-        index[filename] = HistoryIndexEntry(id: record.id, branch: record.branch, started: record.started, filename: filename)
-        if let indexData = try? JSONEncoder().encode(index) { try? indexData.write(to: indexURL, options: .atomic) }
+        if isNew || updateIndex || index[filename] == nil {
+            index[filename] = HistoryIndexEntry(
+                id: record.id, branch: record.branch, started: record.started, filename: filename)
+            if let indexData = try? JSONEncoder().encode(index) { try? indexData.write(to: indexURL, options: .atomic) }
+        }
     }
 }

@@ -45,7 +45,7 @@ public enum AgentProject {
         let source = "Sources/\(identifier)"
         try fm.createDirectory(at: staging.appendingPathComponent(source), withIntermediateDirectories: true)
         let manifest = """
-            // swift-tools-version: 6.4
+            // swift-tools-version: 6.1
             import PackageDescription
             let package = Package(
                 name: "\(identifier)",
@@ -78,7 +78,7 @@ public enum AgentProject {
                     mode: product.mode.flatMap(ExecutionMode.init(rawValue:)) ?? .standard,
                     templates: try TemplateCatalog(overrides: EmbeddedTemplates.overrides))
                 let update = try product.update.map { try SourceUpdateConfiguration(repository: $0.repository, reference: $0.reference) }
-                exit(AgentCLI.run(agent: agent, version: product.displayVersion, sourceUpdate: update))
+                exit(await AgentCLI.run(agent: agent, version: product.displayVersion, sourceUpdate: update))
             } catch {
                 print(error)
                 exit(1)

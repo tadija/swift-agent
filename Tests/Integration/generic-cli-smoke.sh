@@ -29,7 +29,7 @@ AGENT
 chmod +x "$fixture/bin/documenter"
 export PATH="$fixture/bin:$PATH"
 printf '%s\n' 'DOCUMENTATION_MISSION: improve one usage example.' > "$fixture/mission.md"
-printf '%s\n' '{"delivery":"git","git":{"action":"commit","branch":"swag/project"},"harness":{"name":"custom","customCommand":["documenter","{prompt}"]},"verification":["test -s README.md"]}' > swag.json
+printf '%s\n' '{"workspace":{"delivery":"git"},"git":{"action":"commit","branch":"swag/project"},"executor":"documenter","tools":{"documenter":["documenter","{prompt}"]},"verification":["test -s README.md"]}' > swag.json
 mkdir nested
 (cd nested && "$agent" run --prompt ../../mission.md --count 2 --duration 1m) > "$fixture/run"
 grep -q 'committed on swag/project' "$fixture/run"
@@ -41,7 +41,7 @@ grep -q 'no_candidate on swag/project' "$fixture/run"
 grep -q committed "$fixture/history"
 [ -d "$XDG_DATA_HOME/swag/repositories" ]
 # Persistent mission uses the repository root even from a nested directory.
-printf '%s\n' '{"delivery":"git","git":{"action":"commit","branch":"swag/project"},"prompt":"../mission.md","harness":{"name":"custom","customCommand":["documenter","{prompt}"]},"verification":["true"]}' > swag.json
+printf '%s\n' '{"workspace":{"delivery":"git"},"git":{"action":"commit","branch":"swag/project"},"mission":{"prompt":"../mission.md"},"executor":"documenter","tools":{"documenter":["documenter","{prompt}"]},"verification":["true"]}' > swag.json
 (cd nested && "$agent" config --prompt) > "$fixture/preview"
 grep -q DOCUMENTATION_MISSION "$fixture/preview"
 "$agent" run > "$fixture/configured-run"
@@ -49,5 +49,5 @@ grep -q no_candidate "$fixture/configured-run"
 "$agent" schedule add --at 00:00 --duration 1m > "$fixture/schedule"
 "$agent" schedule list | grep -q 'daily 00:00'
 # Help must expose source update support without starting a network operation.
-"$agent" update --help | grep -q 'update .*configured source'
+"$agent" update --help | grep -q 'configured source'
 printf 'Generic CLI smoke test passed\n'

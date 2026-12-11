@@ -6,8 +6,8 @@ private struct DocumentationHarness: HarnessAdapter {
     let name = "documentation-fixture"
     let mission: String
     let path: String
-    func detect(in directory: URL) throws {}
-    func run(prompt: String, cwd: URL, timeout: TimeInterval) throws -> CommandResult {
+    func detect(in directory: URL) async throws {}
+    func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult {
         XCTAssertTrue(prompt.contains(mission))
         XCTAssertTrue(prompt.contains("Do not commit, push"))
         XCTAssertFalse(prompt.contains("correctness, reliability, warnings"))
@@ -17,7 +17,7 @@ private struct DocumentationHarness: HarnessAdapter {
 }
 
 final class PublicAPITests: XCTestCase {
-    func testOrdinaryIOWorkspaceUsingPublicAPI() throws {
+    func testOrdinaryIOWorkspaceUsingPublicAPI() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let workspace = root.appendingPathComponent("workspace")
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
@@ -28,17 +28,17 @@ final class PublicAPITests: XCTestCase {
         XCTAssertFalse(directory.isGit)
         let config = try Configuration.load(workspace: directory, agent: agent)
         try config.validate(workspace: directory)
-        let record = try Runner(agent: agent).run(
+        let record = try await Runner(agent: agent).run(
             at: workspace, configuration: config,
             harness: DocumentationHarness(mission: "Produce a report", path: "output/report.md"),
             dataDirectory: root.appendingPathComponent("state"))
-        XCTAssertEqual(record.outcome, "changed", record.detail ?? "")
+        XCTAssertEqual(record.outcome, .changed, record.detail ?? "")
         XCTAssertEqual(record.mode, .io)
         XCTAssertEqual(record.delivery, .local)
         XCTAssertTrue(FileManager.default.fileExists(atPath: workspace.appendingPathComponent("output/report.md").path))
     }
 
-    func testSpecializedAgentNeedsOnlyDefinitionAndConfiguration() throws {
+    func testSpecializedAgentNeedsOnlyDefinitionAndConfiguration() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let checkout = root.appendingPathComponent("project")
         try FileManager.default.createDirectory(at: checkout, withIntermediateDirectories: true)
@@ -63,11 +63,11 @@ final class PublicAPITests: XCTestCase {
         config.verification = ["test -s README.md"]
         let runner = Runner(agent: agent)
         let state = root.appendingPathComponent("state")
-        let records = try runner.execute(
+        let records = try await runner.execute(
             RunRequest(directory: checkout, configuration: config, dataDirectory: state),
             harnesses: [DocumentationHarness(mission: mission, path: "README.md")]
         ).records
-        XCTAssertEqual(records.map(\.outcome), ["committed"])
+        XCTAssertEqual(records.map(\.outcome), [.committed])
         XCTAssertEqual(records.first?.branch, "doc-agent/project")
         XCTAssertEqual(
             try git(["show", "-s", "--format=%an <%ae>|%s", "doc-agent/project"]),
@@ -75,24 +75,26 @@ final class PublicAPITests: XCTestCase {
         XCTAssertEqual(try git(["status", "--porcelain"]), "")
         XCTAssertEqual(try runner.history(at: checkout, dataDirectory: state).count, 1)
         // A second run sees the accepted contents and creates no empty commit.
-        XCTAssertEqual(
-            try runner.run(
-                at: checkout, configuration: config, harness: DocumentationHarness(mission: mission, path: "README.md"),
-                dataDirectory: state
-            ).outcome, "no_candidate")
+        let secondOutcome = try await runner.run(
+            at: checkout, configuration: config, harness: DocumentationHarness(mission: mission, path: "README.md"),
+            dataDirectory: state
+        ).outcome
+        XCTAssertEqual(secondOutcome, .noCandidate)
         // Product configuration is protected even for arbitrary agent names.
-        XCTAssertEqual(
-            try runner.run(
-                at: checkout, configuration: config, harness: DocumentationHarness(mission: mission, path: "doc-agent.json"),
-                dataDirectory: state
-            ).outcome, "rejected")
+        let protectedOutcome = try await runner.run(
+            at: checkout, configuration: config, harness: DocumentationHarness(mission: mission, path: "doc-agent.json"),
+            dataDirectory: state
+        ).outcome
+        XCTAssertEqual(protectedOutcome, .rejected)
         XCTAssertEqual(try git(["rev-list", "--all", "--count"]), "2")
         // The generic engine has no embedded fallback or implicit specialized mission.
-        XCTAssertThrowsError(
-            try Runner().execute(
+        do {
+            _ = try await Runner().execute(
                 RunRequest(
                     directory: checkout, configuration: Configuration(), dataDirectory: root.appendingPathComponent("missing")),
-                harnesses: [DocumentationHarness(mission: mission, path: "README.md")]))
+                harnesses: [DocumentationHarness(mission: mission, path: "README.md")])
+            XCTFail("Expected missing mission error")
+        } catch {}
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("missing").path))
     }
 }
@@ -106,8 +108,8 @@ extension PublicAPITests {
             let workspace = root.appendingPathComponent(name)
             try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
             var config = Configuration(agent: agent)
-            config.harness.name = "custom"
-            config.harness.customCommand = ["/bin/sh", "-c", command, "{prompt}"]
+            config.executor = ["fixture-sh"]
+            config.tools["fixture-sh"] = ["/bin/sh", "-c", command, "{prompt}"]
             return Runner(agent: agent).start(
                 RunRequest(directory: workspace, configuration: config, dataDirectory: root.appendingPathComponent("state")))
         }
@@ -123,15 +125,15 @@ extension PublicAPITests {
         XCTAssertEqual(events.first, .runStarted)
         XCTAssertEqual(events.last, .runFinished)
         XCTAssertEqual(cancelled.stopReason, .cancelled)
-        XCTAssertEqual(cancelled.records.last?.outcome, "cancelled")
-        XCTAssertEqual(completed.records.last?.outcome, "changed")
+        XCTAssertEqual(cancelled.records.last?.outcome, .cancelled)
+        XCTAssertEqual(completed.records.last?.outcome, .changed)
     }
 }
 
 private struct TaskHarness: HarnessAdapter, Sendable {
     let name: String
-    func detect(in directory: URL) throws {}
-    func run(prompt: String, cwd: URL, timeout: TimeInterval) throws -> CommandResult {
+    func detect(in directory: URL) async throws {}
+    func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult {
         let report = cwd.appendingPathComponent("report")
         if name == "reviewer" {
             let text = try String(contentsOf: report, encoding: .utf8)
@@ -152,7 +154,7 @@ extension PublicAPITests {
         try FileManager.default.createDirectory(at: queue, withIntermediateDirectories: true)
         for name in ["a.md", "b.md"] { try Data("Write a report".utf8).write(to: queue.appendingPathComponent(name)) }
         var configuration = Configuration()
-        configuration.mode = .tasks
+        configuration.workspace.mode = .tasks
         configuration.limits.maxIterations = 3
         configuration.verification = ["test -s report"]
         configuration.baseline = []

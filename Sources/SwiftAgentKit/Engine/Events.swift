@@ -43,6 +43,7 @@ public struct ExecutionEvent: Codable, Sendable {
     public let failedBaselineCheckCount: Int?
     public let checkCount: Int?
     public let failedCheckCount: Int?
+    public let usage: TokenUsage?
 
     public init(
         type: Kind, sessionID: String, workspace: String, record: Record? = nil, outcome: String? = nil, taskPath: String? = nil
@@ -60,11 +61,12 @@ public struct ExecutionEvent: Codable, Sendable {
         harness = record?.harness
         phase = record?.phase
         terminal = record?.terminal
-        self.outcome = outcome ?? record?.outcome
+        self.outcome = outcome ?? record?.outcome.rawValue
         self.taskPath = taskPath ?? record?.taskPath
         baselineCheckCount = record.map { $0.baselineChecks.count }
         failedBaselineCheckCount = record.map { $0.baselineChecks.filter { $0.status != 0 }.count }
         checkCount = record.map { $0.checks.count }
         failedCheckCount = record.map { $0.checks.filter { $0.status != 0 }.count }
+        usage = record?.usage
     }
 }

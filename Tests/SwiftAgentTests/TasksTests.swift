@@ -11,16 +11,16 @@ final class TasksTests: RepositoryTestCase {
         }
     }
 
-    func testDisabledReportsSkipGenerationAndTemplateValidation() throws {
+    func testDisabledReportsSkipGenerationAndTemplateValidation() async throws {
         try setupTasks(["001-first"])
         try write("tasks/task-report-template.md", "{{invalid}}")
         try write("tasks/tasks-report.md", "Existing summary")
         var config = Configuration()
-        config.mode = .tasks
-        config.tasks.reports = false
+        config.workspace.mode = .tasks
+        config.modes.tasks.generateReports = false
         config.verification = []
         config.limits.maxIterations = 3
-        let records = try Runner().execute(
+        let records = try await Runner().execute(
             RunRequest(directory: checkout, configuration: config, dataDirectory: data),
             harnesses: [
                 FakeHarness { _ in
@@ -29,7 +29,7 @@ final class TasksTests: RepositoryTestCase {
             ]
         ).records
         XCTAssertEqual(records.count, 1)
-        XCTAssertEqual(records.first?.outcome, "completed")
+        XCTAssertEqual(records.first?.outcome, .completed)
         XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/done/001-first.md").path))
         XCTAssertFalse(
             FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/001-first-report.md").path))
@@ -37,7 +37,7 @@ final class TasksTests: RepositoryTestCase {
             try String(contentsOf: checkout.appendingPathComponent("tasks/tasks-report.md"), encoding: .utf8),
             "Existing summary")
         try FileManager.default.removeItem(at: checkout.appendingPathComponent("tasks/tasks-report.md"))
-        let empty = try Runner().execute(
+        let empty = try await Runner().execute(
             RunRequest(directory: checkout, configuration: config, dataDirectory: data),
             harnesses: [
                 FakeHarness { _ in
@@ -50,16 +50,16 @@ final class TasksTests: RepositoryTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/tasks-report.md").path))
     }
 
-    func testCustomReportTemplateIsFrozenAndNeverExecuted() throws {
+    func testCustomReportTemplateIsFrozenAndNeverExecuted() async throws {
         try setupTasks(["001-first"])
         try write(
             "tasks/task-report-template.md",
             "# {{task_id}}\n{{outcome}} / {{attempts}}\n{{summary}}\n{{git_message}}\n{{verification}}\n{{detail}}")
         var config = Configuration()
-        config.mode = .tasks
+        config.workspace.mode = .tasks
         config.verification = []
         config.limits.maxIterations = 3
-        let records = try Runner().execute(
+        let records = try await Runner().execute(
             RunRequest(directory: checkout, configuration: config, dataDirectory: data),
             harnesses: [
                 FakeHarness { _ in
@@ -69,7 +69,7 @@ final class TasksTests: RepositoryTestCase {
             ]
         ).records
         XCTAssertEqual(records.count, 1)
-        XCTAssertEqual(records.first?.outcome, "completed")
+        XCTAssertEqual(records.first?.outcome, .completed)
         let report = try String(contentsOf: checkout.appendingPathComponent("tasks/001-first-report.md"), encoding: .utf8)
         XCTAssertTrue(report.hasPrefix("# 001-first\ncompleted / 1"))
         XCTAssertTrue(report.contains("Verify {{outcome}} literally"))
@@ -79,7 +79,7 @@ final class TasksTests: RepositoryTestCase {
             FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/task-report-template.md").path))
     }
 
-    func testReportTemplateFallbackAndInvalidOverrides() throws {
+    func testReportTemplateFallbackAndInvalidOverrides() async throws {
         try setupTasks([])
         let root = checkout.appendingPathComponent("tasks")
         XCTAssertEqual(try TaskReportTemplate(root: root).markdown, TaskReportTemplate.fallback)
@@ -100,20 +100,20 @@ final class TasksTests: RepositoryTestCase {
         XCTAssertThrowsError(try TaskReportTemplate(root: root))
     }
 
-    func testDirectoryVariantsUseCorrectPathsAndReports() throws {
+    func testDirectoryVariantsUseCorrectPathsAndReports() async throws {
         for name in ["TASKS", ".tasks", ".TaSkS"] {
             try FileManager.default.createDirectory(
                 at: checkout.appendingPathComponent(name), withIntermediateDirectories: true)
             try write(name + "/001.md", "Verify existing workspace")
             var config = Configuration()
-            config.mode = .tasks
+            config.workspace.mode = .tasks
             config.verification = []
-            let record = try Runner().run(
+            let record = try await Runner().run(
                 at: checkout, configuration: config,
                 harness: FakeHarness { _ in
                     CommandResult(status: 0, output: "Verify workspace\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
                 }, dataDirectory: data)
-            XCTAssertEqual(record.outcome, "completed", record.detail ?? "")
+            XCTAssertEqual(record.outcome, .completed, record.detail ?? "")
             XCTAssertEqual(record.taskPath, name + "/wip/001.md")
             for path in ["done/001.md", "001-report.md", "tasks-report.md"] {
                 XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent(name + "/" + path).path))
@@ -122,7 +122,7 @@ final class TasksTests: RepositoryTestCase {
         }
     }
 
-    func testAmbiguousDefaultQueueAndExplicitOverride() throws {
+    func testAmbiguousDefaultQueueAndExplicitOverride() async throws {
         for name in ["tasks", ".Tasks"] {
             try FileManager.default.createDirectory(
                 at: checkout.appendingPathComponent(name), withIntermediateDirectories: true)
@@ -133,7 +133,7 @@ final class TasksTests: RepositoryTestCase {
         queue.lock.release()
     }
 
-    func testOrderedTasksCompleteAcrossAllWorkspaceBackends() throws {
+    func testOrderedTasksCompleteAcrossAllWorkspaceBackends() async throws {
         for backend in ["git", "git-local", "ordinary"] {
             if backend == "ordinary" { try FileManager.default.removeItem(at: checkout.appendingPathComponent(".git")) }
             if FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks").path) {
@@ -141,13 +141,13 @@ final class TasksTests: RepositoryTestCase {
             }
             try setupTasks(["002-second", "001-first", "003-third"], tracked: backend == "git")
             var config = Configuration()
-            config.mode = .tasks
-            config.delivery = backend == "git" ? .git : .local
+            config.workspace.mode = .tasks
+            config.workspace.delivery = backend == "git" ? .git : .local
             config.verification = ["test -s value.txt"]
             config.limits.maxIterations = 10
             var events: [ExecutionEvent] = []
             var calls = 0
-            let records = try Runner().execute(
+            let records = try await Runner().execute(
                 RunRequest(directory: checkout, configuration: config, dataDirectory: data),
                 harnesses: [
                     FakeHarness { cwd in
@@ -168,8 +168,8 @@ final class TasksTests: RepositoryTestCase {
             XCTAssertTrue(summary.contains("001-first-report.md"))
             XCTAssertEqual(records.count, 3, backend)
             XCTAssertTrue(
-                records.allSatisfy { $0.outcome == "completed" }, records.map { $0.detail ?? $0.outcome }.joined(separator: ";")
-            )
+                records.allSatisfy { $0.outcome == .completed },
+                records.map { $0.detail ?? $0.outcome.rawValue }.joined(separator: ";"))
             XCTAssertEqual(
                 records.compactMap(\.taskPath), ["001-first", "002-second", "003-third"].map { "tasks/wip/" + $0 + ".md" })
             XCTAssertEqual(events.filter { $0.type == .taskCompleted }.count, 3)
@@ -179,12 +179,12 @@ final class TasksTests: RepositoryTestCase {
         }
     }
 
-    func testMultiIterationTaskResumesAfterLimitAndFailure() throws {
+    func testMultiIterationTaskResumesAfterLimitAndFailure() async throws {
         try setupTasks(["001-first", "002-second"])
         var config = Configuration()
-        config.mode = .tasks
+        config.workspace.mode = .tasks
         config.verification = []
-        let partial = try Runner().execute(
+        let partial = try await Runner().execute(
             RunRequest(directory: checkout, configuration: config, dataDirectory: data),
             harnesses: [
                 FakeHarness { cwd in
@@ -193,21 +193,21 @@ final class TasksTests: RepositoryTestCase {
                 }
             ]
         ).records
-        XCTAssertEqual(partial.first?.outcome, "changed")
+        XCTAssertEqual(partial.first?.outcome, .changed)
         XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/wip/001-first.md").path))
         var resumed = false
-        let failed = try Runner().execute(
+        let failed = try await Runner().execute(
             RunRequest(directory: checkout, configuration: config, dataDirectory: data),
             harnesses: [FakeHarness { _ in CommandResult(status: 1, output: "failed", timedOut: false) }],
             onEvent: { if $0.type == .taskResumed { resumed = true } }
         ).records
         XCTAssertTrue(resumed)
-        XCTAssertEqual(failed.first?.outcome, "harness_failed")
+        XCTAssertEqual(failed.first?.outcome, .harnessFailed)
         let report = try String(contentsOf: checkout.appendingPathComponent("tasks/001-first-report.md"), encoding: .utf8)
         XCTAssertTrue(report.contains("harness_failed"))
         XCTAssertFalse(
             FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/002-second-report.md").path))
-        let finished = try Runner().execute(
+        let finished = try await Runner().execute(
             RunRequest(directory: checkout, configuration: config, dataDirectory: data),
             harnesses: [
                 FakeHarness { _ in
@@ -215,44 +215,46 @@ final class TasksTests: RepositoryTestCase {
                 }
             ]
         ).records
-        XCTAssertEqual(finished.first?.outcome, "completed", finished.first?.detail ?? "")
+        XCTAssertEqual(finished.first?.outcome, .completed, finished.first?.detail ?? "")
         XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/done/001-first.md").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/002-second.md").path))
     }
 
-    func testPushFailurePreservesActiveTask() throws {
+    func testPushFailurePreservesActiveTask() async throws {
         try setupTasks(["001-first"])
         var config = Configuration()
-        config.mode = .tasks
-        config.delivery = .git
+        config.workspace.mode = .tasks
+        config.workspace.delivery = .git
         config.git.action = .push
         config.verification = []
-        let record = try Runner().run(
+        let record = try await Runner().run(
             at: checkout, configuration: config,
             harness: FakeHarness { cwd in
                 try self.write("value.txt", "done", at: cwd)
                 return CommandResult(status: 0, output: "Fulfill task\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
             }, dataDirectory: data)
         XCTAssertTrue(record.terminal)
-        XCTAssertNotEqual(record.outcome, "completed")
+        XCTAssertNotEqual(record.outcome, .completed)
         XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/wip/001-first.md").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/done/001-first.md").path))
     }
 
-    func testCancellationAndRejectionKeepActiveTask() throws {
+    func testCancellationAndRejectionKeepActiveTask() async throws {
         try setupTasks(["001-first"])
         var config = Configuration()
-        config.mode = .tasks
+        config.workspace.mode = .tasks
         config.verification = []
-        let cancelled = try Runner().run(
-            at: checkout, configuration: config,
-            harness: FakeHarness { _ in
-                CLISignals.requested = SIGTERM
-                return self.success()
-            }, dataDirectory: data)
-        XCTAssertEqual(cancelled.outcome, "cancelled")
+        let cancelled = try await withCLISignals {
+            try await Runner().run(
+                at: checkout, configuration: config,
+                harness: FakeHarness { _ in
+                    CLISignals.requested = SIGTERM
+                    return self.success()
+                }, dataDirectory: data)
+        }
+        XCTAssertEqual(cancelled.outcome, .cancelled)
         CLISignals.requested = 0
-        let rejected = try Runner().run(
+        let rejected = try await Runner().run(
             at: checkout, configuration: config,
             harness: FakeHarness { cwd in
                 try self.write("value.txt", "candidate", at: cwd)
@@ -261,18 +263,18 @@ final class TasksTests: RepositoryTestCase {
             reviewer: FakeHarness { _ in
                 CommandResult(status: 0, output: #"{"accepted":false,"reason":"Incomplete"}"#, timedOut: false)
             })
-        XCTAssertEqual(rejected.outcome, "review_rejected")
+        XCTAssertEqual(rejected.outcome, .reviewRejected)
         XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/wip/001-first.md").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/done/001-first.md").path))
     }
 
-    func testUnchangedCompletedTasksDoNotTriggerSaturation() throws {
+    func testUnchangedCompletedTasksDoNotTriggerSaturation() async throws {
         try setupTasks(["001-first", "002-second", "003-third"])
         var config = Configuration()
-        config.mode = .tasks
+        config.workspace.mode = .tasks
         config.verification = []
         config.limits.maxIterations = 5
-        let records = try Runner().execute(
+        let records = try await Runner().execute(
             RunRequest(directory: checkout, configuration: config, dataDirectory: data),
             harnesses: [
                 FakeHarness { _ in
@@ -281,48 +283,48 @@ final class TasksTests: RepositoryTestCase {
             ]
         ).records
         XCTAssertEqual(records.count, 3)
-        XCTAssertTrue(records.allSatisfy { $0.outcome == "completed" })
+        XCTAssertTrue(records.allSatisfy { $0.outcome == .completed })
     }
 
-    func testSuccessfulPushCompletesTaskWithoutCommittingQueueMoves() throws {
+    func testSuccessfulPushCompletesTaskWithoutCommittingQueueMoves() async throws {
         try setupTasks(["001-first"], tracked: true)
         let baseline = try git(["rev-parse", "HEAD"])
         let remote = temporary.appendingPathComponent("remote.git")
         try git(["init", "--bare", remote.path])
         try git(["remote", "add", "origin", remote.path])
         var config = Configuration()
-        config.mode = .tasks
-        config.delivery = .git
+        config.workspace.mode = .tasks
+        config.workspace.delivery = .git
         config.git.action = .push
         config.git.branch = "task-results"
         config.verification = []
-        let record = try Runner().run(
+        let record = try await Runner().run(
             at: checkout, configuration: config,
             harness: FakeHarness { cwd in
                 try self.write("value.txt", "done", at: cwd)
                 return CommandResult(status: 0, output: "Fulfill task\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
             }, dataDirectory: data)
-        XCTAssertEqual(record.outcome, "completed", record.detail ?? "")
+        XCTAssertEqual(record.outcome, .completed, record.detail ?? "")
         XCTAssertEqual(try git(["diff", "--name-only", baseline, "task-results"]), "value.txt")
         XCTAssertEqual(try git(["--git-dir=" + remote.path, "rev-parse", "refs/heads/task-results"]), record.commit)
         XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/done/001-first.md").path))
     }
 
-    func testDoneCollisionIsTerminalAndPreservesActiveTaskAfterDelivery() throws {
+    func testDoneCollisionIsTerminalAndPreservesActiveTaskAfterDelivery() async throws {
         try setupTasks(["001-first"])
         try FileManager.default.createDirectory(
             at: checkout.appendingPathComponent("tasks/done"), withIntermediateDirectories: true)
         try write("tasks/done/001-first.md", "Previously completed")
         var config = Configuration()
-        config.mode = .tasks
+        config.workspace.mode = .tasks
         config.verification = []
-        let record = try Runner().run(
+        let record = try await Runner().run(
             at: checkout, configuration: config,
             harness: FakeHarness { cwd in
                 try self.write("value.txt", "delivered", at: cwd)
                 return CommandResult(status: 0, output: "Fulfill task\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
             }, dataDirectory: data)
-        XCTAssertEqual(record.outcome, "task_transition_failed")
+        XCTAssertEqual(record.outcome, .taskTransitionFailed)
         XCTAssertTrue(record.terminal)
         XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/wip/001-first.md").path))
         XCTAssertEqual(
@@ -331,28 +333,28 @@ final class TasksTests: RepositoryTestCase {
         XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent("value.txt"), encoding: .utf8), "delivered")
     }
 
-    func testCustomQueueRootCannotBecomeCandidateFile() throws {
+    func testCustomQueueRootCannotBecomeCandidateFile() async throws {
         let path = "assignments[1]"
         try FileManager.default.createDirectory(at: checkout.appendingPathComponent(path), withIntermediateDirectories: true)
         try write(path + "/001.md", "Fulfill assignment")
         var config = Configuration()
-        config.mode = .tasks
-        config.tasks.path = path
-        config.delivery = .git
+        config.workspace.mode = .tasks
+        config.modes.tasks.tasksDir = path
+        config.workspace.delivery = .git
         config.verification = []
-        let record = try Runner().run(
+        let record = try await Runner().run(
             at: checkout, configuration: config,
             harness: FakeHarness { cwd in
                 try self.write(path, "Replace queue root", at: cwd)
                 return CommandResult(status: 0, output: "Complete\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
             }, dataDirectory: data)
-        XCTAssertEqual(record.outcome, "rejected")
+        XCTAssertEqual(record.outcome, .rejected)
         XCTAssertTrue(record.detail?.contains("protected path") == true)
         XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent(path + "/wip/001.md").path))
         XCTAssertNil(record.commit)
     }
 
-    func testLockCollisionInvalidPathsAndNoOverwrite() throws {
+    func testLockCollisionInvalidPathsAndNoOverwrite() async throws {
         try setupTasks(["001-first"])
         let repo = try Workspace(at: checkout)
         let queue = try TaskQueue(workspace: repo, path: "tasks")
@@ -367,7 +369,7 @@ final class TasksTests: RepositoryTestCase {
         XCTAssertThrowsError(try queue.next())
     }
 
-    func testInspectRetryAndSkipActiveTask() throws {
+    func testInspectRetryAndSkipActiveTask() async throws {
         try setupTasks(["001-first", "002-second"])
         let repo = try Workspace(at: checkout)
         let queue = try TaskQueue(workspace: repo, path: "tasks")
@@ -401,7 +403,7 @@ final class TasksTests: RepositoryTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/wip/002-second.md").path))
     }
 
-    func testTaskAddGeneratesSequentialNumberedMarkdownFiles() throws {
+    func testTaskAddGeneratesSequentialNumberedMarkdownFiles() async throws {
         try setupTasks(["002-existing"])
         let repo = try Workspace(at: checkout)
         let queue = try TaskQueue(workspace: repo, path: "tasks")

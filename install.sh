@@ -19,7 +19,7 @@ if [ "$#" -ne 0 ]; then
 fi
 
 if ! command -v swift >/dev/null 2>&1; then
-    printf 'Swift 6.4+ is required to build %s.\n' "$PRODUCT_NAME" >&2
+    printf 'Swift 6.1+ is required to build %s.\n' "$PRODUCT_NAME" >&2
     exit 1
 fi
 

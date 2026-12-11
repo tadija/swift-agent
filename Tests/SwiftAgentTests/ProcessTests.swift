@@ -77,4 +77,46 @@ final class ProcessTests: XCTestCase {
         XCTAssertTrue(result.output.contains("out-line\n"))
         XCTAssertTrue(result.output.contains("err-warning\n"))
     }
+
+    func testStreamOutputReceivesLiveStdoutAndStderrChunks() throws {
+        final class Collector: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = ""
+            func append(_ chunk: String) { lock.withLock { value += chunk } }
+            var text: String { lock.withLock { value } }
+        }
+        let collector = Collector()
+        let result = try ExecutionContext.$onOutput.withValue({ collector.append($0) }) {
+            try commands.run(
+                "/bin/sh", ["-c", "printf 'first\\n'; sleep 0.05; printf 'second\\n' >&2"], cwd: directory, streamOutput: true)
+        }
+        XCTAssertEqual(result.status, 0)
+        XCTAssertTrue(collector.text.contains("first\n"))
+        XCTAssertTrue(collector.text.contains("second\n"))
+    }
+
+    func testCancellationNotifierWakesWaitingCommandPromptly() throws {
+        let notifier = CancellationNotifier()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { notifier.cancel() }
+        let start = ProcessInfo.processInfo.systemUptime
+        _ = try ExecutionContext.$cancellationNotifier.withValue(notifier) {
+            try commands.run("/bin/sh", ["-c", "sleep 30"], cwd: directory, timeout: 10)
+        }
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 2.0)
+    }
+
+    func testRunAsyncStreamsAndRespondsToTaskCancellation() async throws {
+        let dir = directory!
+        let output = try await commands.runAsync("/bin/sh", ["-c", "printf 'async-ok\\n'"], cwd: dir, timeout: 5)
+        XCTAssertEqual(output.status, 0)
+        XCTAssertEqual(output.stdout, "async-ok\n")
+
+        let start = ProcessInfo.processInfo.systemUptime
+        let runner = commands
+        let task = Task { try await runner.runAsync("/bin/sh", ["-c", "sleep 30"], cwd: dir, timeout: 10) }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        task.cancel()
+        _ = try await task.value
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 2.0)
+    }
 }

@@ -9,7 +9,7 @@ mechanisms. They are optional; standard and IO runs retain their defaults.
 swag run --mission documentation --harness codex --reviewer claude --count 3
 ```
 
-`reviewer.harness` selects one reviewer independently of `harness.name` or `harness.rotation`.
+`reviewer` selects one reviewer independently of `executor`.
 The reviewer is detected before execution and does not consume rotation slots.
 It runs after all configured final verification commands pass, before delivery.
 No-candidate attempts are not reviewed unless they claim finite completion.
@@ -70,12 +70,8 @@ Review is optional and complements verification. Save shared run settings in
   "mission": {
     "name": "documentation"
   },
-  "harness": {
-    "rotation": ["codex", "claude"]
-  },
-  "reviewer": {
-    "harness": "claude"
-  },
+  "executor": ["codex", "claude"],
+  "reviewer": "claude",
   "limits": {
     "maxIterations": 6
   },
@@ -95,7 +91,7 @@ of an executor or reviewer starts a fresh conversation.
 swag run --mission documentation --format jsonl > events.jsonl
 ```
 
-Human output is the default. `--format jsonl` writes only one JSON object per line
+Text output (`--format text`) is the default. `--format jsonl` writes only one JSON object per line
 to stdout; progress and diagnostics use stderr. Harness output, prompts, check
 commands/output, configuration values, and reviewer reasoning are excluded from
 events. Existing history retains diagnostics under the existing retention policy.
@@ -104,8 +100,9 @@ local operational data.
 
 Every event has `schemaVersion: 2`, `type`, ISO-8601 `timestamp`, `sessionID`, and
 `workspace`. Iteration events also have `iterationID`, `branch`, `harness`, `delivery`,
-`mode`, optional `gitAction`, `outcome`, `terminal`, `checkCount`, and `failedCheckCount`, `baselineCheckCount`, and `failedBaselineCheckCount`; `phase` and `taskPath`
+`mode`, optional `gitAction`, `outcome`, `terminal`, `checkCount`, `failedCheckCount`, `baselineCheckCount`, and `failedBaselineCheckCount`; `phase`, `taskPath`, and `usage` (for native Ollama/OpenAI runs)
 appear when applicable. Optional fields are omitted rather than encoded as null.
+Inspection commands (`status`, `history`, `doctor`, `harness`, `mission list`, `task list`, `schedule list`) also accept `--format json` for scriptable JSON output.
 Consumers should ignore unknown fields and event types.
 
 | Event | Meaning |
@@ -127,11 +124,11 @@ end a phase without a corresponding operation-finished event; use
 `iteration_finished`/`run_finished` and outcome as the authoritative boundary.
 Setup errors before a session starts emit a CLI `failure` with a generated session
 ID. Library callbacks begin once session setup and harness detection succeed.
-JSONL uses the same exit codes as human output; an empty task queue succeeds.
+JSONL uses the same exit codes as text output; an empty task queue succeeds.
 
 ## Tasks mode
 
-Copy the [tasks configuration](Examples/swag-tasks.json) to `swag.json` and
+Set `"workspace": { "mode": "tasks" }` in `swag.json` (see [swag-complete.json](Examples/swag-complete.json)) and
 adapt its verification commands to your project. Add Markdown assignments to
 the queue:
 
@@ -231,7 +228,7 @@ The default queue discovers `tasks/` case-insensitively, with an optional leadin
 dot, so `Tasks/`, `.tasks/`, and `.TASKS/` work too. The existing spelling is used
 for lifecycle moves, events, history, reports, and protected paths. If no match exists,
 `tasks/` is created. Multiple variants produce an ambiguity error.
-A nondefault `tasks.path` selects an exact relative queue path without discovery. The engine rejects
+A nondefault `modes.tasks.tasksDir` selects an exact relative queue path without discovery. The engine rejects
 traversal, symlink paths, multiple active files, and destination overwrites. An
 exclusive queue lock serializes cooperating products/data roots sharing that
 physical queue. The hidden `.swag-tasks.lock` file is persistent and can be

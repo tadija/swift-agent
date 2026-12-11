@@ -12,8 +12,9 @@ struct Scaffolding {
         """
 
     static func generate(
-        arguments: [String], version: String, directory: URL, templates: TemplateCatalog = .bundled
+        arguments rawArguments: [String], version: String, directory: URL, templates: TemplateCatalog = .bundled
     ) throws -> URL {
+        let arguments = CLIOptions.normalize(rawArguments)
         guard let identifier = arguments.first else { throw AgentError.message("Missing agent identifier") }
         var options: [String: String] = [:]
         var index = 1

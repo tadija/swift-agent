@@ -30,7 +30,7 @@ chmod +x "$fixture/bin/worker" "$fixture/bin/gh"
 export PATH="$fixture/bin:$PATH"
 cd "$fixture/project"
 printf 'Produce useful artifacts\n' > mission.md
-printf '%s\n' '{"harness":{"name":"custom","customCommand":["worker","{prompt}"]},"prompt":"mission.md","verification":[]}' > swag.json
+printf '%s\n' '{"executor":"worker","tools":{"worker":["worker","{prompt}"]},"mission":{"prompt":"mission.md"},"verification":[]}' > swag.json
 "$agent" run --delivery local > "$fixture/standard"
 grep -q 'changed on workspace' "$fixture/standard"
 [ "$(cat result.txt)" = changed ]

@@ -35,7 +35,7 @@ git config user.name Fixture
 git config user.email fixture@example.invalid
 printf 'before\n' > value.txt
 printf 'Improve one fixture\n' > "$fixture/mission.md"
-printf '%s\n' '{"prompt":"../mission.md","harness":{"name":"custom","customCommand":["editor-fixture","{prompt}"]},"verification":["test -s value.txt"]}' > swag.json
+printf '%s\n' '{"mission":{"prompt":"../mission.md"},"executor":"editor-fixture","tools":{"editor-fixture":["editor-fixture","{prompt}"]},"verification":["test -s value.txt"]}' > swag.json
 git add .
 git commit -qm Initial
 "$agent" run > "$fixture/local"
@@ -61,7 +61,7 @@ grep -q 'pushed on develop' "$fixture/push"
 [ ! -e "$DELIVERY_GH_LOG" ]
 # Explicit CLI delivery and branch override the repository's push/develop defaults.
 cp swag.json "$fixture/original-config"
-sed 's/^{/{"delivery":"git","git":{"action":"push","branch":"develop"},/' swag.json > "$fixture/configured"
+sed 's/^{/{"workspace":{"delivery":"git"},"git":{"action":"push","branch":"develop"},/' swag.json > "$fixture/configured"
 mv "$fixture/configured" swag.json
 export DELIVERY_VALUE=cli-override
 before=$(git --git-dir="$fixture/remote.git" rev-parse develop)

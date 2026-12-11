@@ -69,7 +69,7 @@ final class StateTests: XCTestCase {
         let store = try StateStore(repository: Workspace(at: workspaceDir), dataDirectory: dataDir)
         let valid = Record(
             id: "valid-record", sessionID: "sess-1", harness: "fixture", repository: workspaceDir.path, branch: "workspace",
-            started: Date(), outcome: "changed")
+            started: Date(), outcome: .changed)
         try store.save(valid)
         try Data("{corrupt".utf8).write(to: store.directory.appendingPathComponent("broken-record.json"))
         let history = try store.history()
@@ -90,7 +90,7 @@ final class StateTests: XCTestCase {
             let record = Record(
                 id: "rec-\(index)", sessionID: "sess-\(index)", harness: "fixture", repository: workspaceDir.path,
                 branch: index == 2 ? "other" : "main", started: Date(timeIntervalSince1970: Double(index * 100)),
-                outcome: index == 1 ? "running" : "committed")
+                outcome: index == 1 ? .running : .committed)
             try store.save(record)
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: store.directory.appendingPathComponent("index.json").path))
@@ -98,8 +98,44 @@ final class StateTests: XCTestCase {
         XCTAssertEqual(try store.recent(branch: "main").map(\.id), ["rec-4", "rec-3", "rec-1"])
 
         // Prune keeping newest 1: rec-4 (newest + latest) and rec-1 (running) are preserved; rec-3 & rec-2 removed.
+        let rec2Log = try XCTUnwrap(store.saveLog("rec-2 diagnostic log", for: "rec-2"))
+        let rec4Log = try XCTUnwrap(store.saveLog("rec-4 diagnostic log", for: "rec-4"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: rec2Log.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: rec4Log.path))
+
         let removed = try store.prune(keeping: 1)
         XCTAssertEqual(removed, 2)
         XCTAssertEqual(try store.history().map(\.id), ["rec-4", "rec-1"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rec2Log.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: rec4Log.path))
+    }
+
+    func testIntermediatePhaseSavesDoNotRewriteHistoryIndex() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspaceDir = root.appendingPathComponent("workspace")
+        let dataDir = root.appendingPathComponent("data")
+        try FileManager.default.createDirectory(at: workspaceDir, withIntermediateDirectories: true)
+        let store = try StateStore(repository: Workspace(at: workspaceDir), dataDirectory: dataDir)
+
+        var record = Record(
+            id: "phase-rec", sessionID: "sess-phase", harness: "fixture", repository: workspaceDir.path, branch: "main",
+            started: Date(), outcome: .running)
+        try store.save(record)
+        let indexPath = store.directory.appendingPathComponent("index.json").path
+        let initialInode = (try FileManager.default.attributesOfItem(atPath: indexPath)[.systemFileNumber] as? NSNumber)?
+            .uint64Value
+        XCTAssertNotNil(initialInode)
+
+        for phase in ["Setup", "Baseline", "Harness", "Verification"] {
+            record.phase = phase
+            try store.save(record)
+        }
+        let afterPhasesInode = (try FileManager.default.attributesOfItem(atPath: indexPath)[.systemFileNumber] as? NSNumber)?
+            .uint64Value
+        XCTAssertEqual(afterPhasesInode, initialInode)
+        XCTAssertEqual(try store.latest?.phase, "Verification")
+        XCTAssertEqual(try store.history().map(\.id), ["phase-rec"])
     }
 }

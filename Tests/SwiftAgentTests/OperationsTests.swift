@@ -49,14 +49,14 @@ final class OperationsTests: XCTestCase {
         XCTAssertEqual(autumnDeadline.timeIntervalSince(autumnStart), 90 * 60)
     }
 
-    func testDiagnoseChecksRunsBaselineAndVerification() throws {
+    func testDiagnoseChecksRunsBaselineAndVerification() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         var config = Configuration(agent: .testAgent)
         config.baseline = ["true"]
         config.verification = ["false"]
-        let results = try Runner(agent: .testAgent).diagnoseChecks(at: root, configuration: config)
+        let results = try await Runner(agent: .testAgent).diagnoseChecks(at: root, configuration: config)
         XCTAssertEqual(results.baseline.map(\.status), [0])
         XCTAssertEqual(results.verification.map(\.status), [1])
     }

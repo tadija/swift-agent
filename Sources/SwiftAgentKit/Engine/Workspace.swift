@@ -179,17 +179,17 @@ extension Runner {
     func executeChecks(
         _ values: [String], at directory: URL, baseline: Bool, record: inout Record, store: StateStore, deadline: TimeInterval,
         observer: RunObserver, configuration: Configuration? = nil, sourceRoot: URL? = nil
-    ) throws {
+    ) async throws {
         guard !values.isEmpty else { return }
         let fm = FileManager.default
         let stage = store.directory.resolvingSymlinksInPath().appendingPathComponent("checks-" + UUID().uuidString)
-        let isIO = configuration?.mode == .io
+        let isIO = configuration?.workspace.mode == .io
         let checkDirectory = isIO ? stage : directory
         defer { if isIO { try? fm.removeItem(at: stage) } }
         if isIO, let config = configuration {
             try fm.createDirectory(at: stage, withIntermediateDirectories: true)
-            for path in [config.io.inputPath, config.io.outputPath] {
-                let root = path == config.io.inputPath ? (sourceRoot ?? directory) : directory
+            for path in [config.modes.io.inputDir, config.modes.io.outputDir] {
+                let root = path == config.modes.io.inputDir ? (sourceRoot ?? directory) : directory
                 let source = root.appendingPathComponent(path)
                 try WorkspaceFiles.validatePath(source, within: root)
                 let destination = stage.appendingPathComponent(path)
@@ -199,8 +199,12 @@ extension Runner {
         }
         let before = isIO ? try WorkspaceFiles.inventory(stage, excludingMetadata: false) : [:]
         for command in values {
-            let response = try CommandRunner().run(
-                "/bin/sh", ["-c", command], cwd: checkDirectory, timeout: ExecutionContext.remaining(until: deadline))
+            let wrapped = try Sandbox.wrap(
+                executable: "/bin/sh", arguments: ["-c", command], mode: ExecutionContext.sandboxMode, workspace: checkDirectory
+            )
+            let response = try await CommandRunner().runAsync(
+                wrapped.executable, wrapped.arguments, cwd: checkDirectory, timeout: ExecutionContext.remaining(until: deadline)
+            )
             let check = Check(command: command, status: response.status, output: response.output)
             if baseline { record.baselineChecks.append(check) } else { record.checks.append(check) }
             try store.save(record)
@@ -216,26 +220,29 @@ extension Runner {
     func executeHarness(
         _ harness: any HarnessAdapter, mission: String, config: Configuration, recent: [Record], workspace: URL, staging: URL,
         sourceRoot: URL? = nil, timeout: TimeInterval
-    ) throws -> CommandResult {
+    ) async throws -> CommandResult {
         let prompt = Planner.prompt(
             mission: mission, instructions: config.instructions, recent: recent, configuration: config,
             templates: agent.templates)
-        guard config.mode == .io else { return try harness.run(prompt: prompt, cwd: workspace, timeout: timeout) }
+        guard config.workspace.mode == .io else {
+            return try await harness.run(prompt: prompt, cwd: workspace, timeout: timeout)
+        }
         let fm = FileManager.default
         let stage = staging.resolvingSymlinksInPath().appendingPathComponent("io-" + UUID().uuidString)
         try fm.createDirectory(at: stage, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: stage) }
-        let input = (sourceRoot ?? workspace).appendingPathComponent(config.io.inputPath)
-        let output = workspace.appendingPathComponent(config.io.outputPath)
+        let input = (sourceRoot ?? workspace).appendingPathComponent(config.modes.io.inputDir)
+        let output = workspace.appendingPathComponent(config.modes.io.outputDir)
         // Resolve existing parents too, so path overrides cannot traverse a symlink.
         try WorkspaceFiles.validatePath(input, within: sourceRoot ?? workspace)
         try WorkspaceFiles.validatePath(output, within: workspace)
         try WorkspaceFiles.copy(input, to: stage.appendingPathComponent("input"))
         let seedOutput =
-            fm.fileExists(atPath: output.path) ? output : (sourceRoot ?? workspace).appendingPathComponent(config.io.outputPath)
+            fm.fileExists(atPath: output.path)
+            ? output : (sourceRoot ?? workspace).appendingPathComponent(config.modes.io.outputDir)
         try WorkspaceFiles.copy(seedOutput, to: stage.appendingPathComponent("output"))
         let original = try WorkspaceFiles.inventory(stage.appendingPathComponent("input"), excludingMetadata: false)
-        let response = try harness.run(prompt: prompt, cwd: stage, timeout: timeout)
+        let response = try await harness.run(prompt: prompt, cwd: stage, timeout: timeout)
         guard response.status == 0, !response.timedOut, !ExecutionContext.isCancellationRequested else { return response }
         guard try WorkspaceFiles.inventory(stage.appendingPathComponent("input"), excludingMetadata: false) == original else {
             throw AgentError.message("Harness modified IO input")
@@ -263,7 +270,7 @@ final class DirectIterationBackend: IterationBackend {
     var harnessWorkspace: URL { workspace }
     var harnessSourceRoot: URL? { nil }
     var checkSourceRoot: URL { workspace }
-    var ioRejectionOnError: Bool { config.mode == .io }
+    var ioRejectionOnError: Bool { config.workspace.mode == .io }
     var skipsEmptyCheckPhases: Bool { false }
     var hasReviewCollectionPhase: Bool { false }
     var hasCleanupPhase: Bool { false }
@@ -277,26 +284,26 @@ final class DirectIterationBackend: IterationBackend {
         recent = try store.recent(branch: "workspace")
         var initialRecord = Record(
             id: UUID().uuidString.lowercased(), sessionID: sessionID, harness: harnessName, repository: repo.root.path,
-            branch: "workspace", started: Date(), outcome: "running")
+            branch: "workspace", started: Date(), outcome: .running)
         initialRecord.taskPath = taskPath
         initialRecord.delivery = .local
-        initialRecord.mode = config.mode
+        initialRecord.mode = config.workspace.mode
         initialRecord.checkout = repo.root.path
         record = initialRecord
         proposal = store.directory.resolvingSymlinksInPath().appendingPathComponent("proposal-" + initialRecord.id)
-        workspace = config.mode == .io ? proposal : repo.root
+        workspace = config.workspace.mode == .io ? proposal : repo.root
     }
 
     private func inventory() throws -> [String: Int] {
         try WorkspaceFiles.inventory(
-            workspace, excludingMetadata: config.mode != .io, extraExclusions: config.inventorySkips ?? [])
+            workspace, excludingMetadata: config.workspace.mode != .io, extraExclusions: config.workspace.inventorySkips ?? [])
     }
 
     func setup() throws {
         let fm = FileManager.default
-        if config.mode == .io {
+        if config.workspace.mode == .io {
             try fm.createDirectory(at: proposal, withIntermediateDirectories: true)
-            for path in [config.io.inputPath, config.io.outputPath] {
+            for path in [config.modes.io.inputDir, config.modes.io.outputDir] {
                 let destination = proposal.appendingPathComponent(path)
                 try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try WorkspaceFiles.validatePath(repo.root.appendingPathComponent(path), within: repo.root)
@@ -318,7 +325,7 @@ final class DirectIterationBackend: IterationBackend {
         guard paths.filter({ !$0.hasSuffix("/") }).count <= config.limits.maxChangedFiles else {
             throw AgentError.message("Change exceeds maxChangedFiles")
         }
-        for path in paths { try WorkspaceFiles.validateChange(path: path, protectedPaths: config.protectedPaths) }
+        for path in paths { try WorkspaceFiles.validateChange(path: path, protectedPaths: config.workspace.protectedPaths) }
         return (paths, !paths.isEmpty || claimingCompletion)
     }
 
@@ -326,7 +333,7 @@ final class DirectIterationBackend: IterationBackend {
 
     func assertVerificationUnchanged(at directory: URL, checksPassed: Bool) throws {
         guard checksPassed else {
-            record.outcome = "verification_failed"
+            record.outcome = .verificationFailed
             throw AgentError.message("Required verification failed")
         }
         guard try inventory() == after else { throw AgentError.message("Verification modified the proposed change") }
@@ -342,16 +349,16 @@ final class DirectIterationBackend: IterationBackend {
 
     func publish(
         response: CommandResult, hasCandidate: Bool, deadline: TimeInterval, beginPublication: () throws -> Void
-    ) throws {
-        if config.mode == .io, !record.paths.isEmpty {
-            let output = repo.root.appendingPathComponent(config.io.outputPath)
+    ) async throws {
+        if config.workspace.mode == .io, !record.paths.isEmpty {
+            let output = repo.root.appendingPathComponent(config.modes.io.outputDir)
             try WorkspaceFiles.validatePath(output, within: repo.root)
-            try WorkspaceFiles.deliver(proposal.appendingPathComponent(config.io.outputPath), to: output)
+            try WorkspaceFiles.deliver(proposal.appendingPathComponent(config.modes.io.outputDir), to: output)
         }
-        record.outcome = record.paths.isEmpty ? "no_candidate" : "changed"
+        record.outcome = record.paths.isEmpty ? .noCandidate : .changed
     }
 
-    func cleanup() { if config.mode == .io { try? FileManager.default.removeItem(at: proposal) } }
+    func cleanup() { if config.workspace.mode == .io { try? FileManager.default.removeItem(at: proposal) } }
 }
 
 extension WorkspaceFiles {
