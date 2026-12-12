@@ -119,4 +119,19 @@ final class ProcessTests: XCTestCase {
         _ = try await task.value
         XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 2.0)
     }
+
+    func testRunAsyncHandlesPreCancelledTaskWithoutHanging() async throws {
+        let dir = directory!
+        let runner = commands
+        for command in ["true", "sleep 30"] {
+            let start = ProcessInfo.processInfo.systemUptime
+            let task = Task {
+                while !Task.isCancelled { await Task.yield() }
+                return try await runner.runAsync("/bin/sh", ["-c", command], cwd: dir, timeout: 10)
+            }
+            task.cancel()
+            _ = try await task.value
+            XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 2.0, command)
+        }
+    }
 }

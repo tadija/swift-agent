@@ -115,7 +115,8 @@ extension AgentCLI {
             case "--mission":
                 configuration.mission.name = value
                 configuration.mission.prompt = nil
-            case "--harness": configuration.executor = value.components(separatedBy: ",")
+            case "--harness":
+                configuration.executor = value.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             case "--count":
                 guard let count = Int(value), count > 0 else { throw AgentError.message("--count requires a positive integer") }
                 configuration.limits.maxIterations = count

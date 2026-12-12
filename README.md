@@ -7,9 +7,8 @@ a Markdown mission: it runs bounded attempts, verifies results, and delivers
 accepted changes. Improve a project, refine artifacts, or process queued tasks in
 a Git repository or an ordinary directory.
 
-Choose Codex, Claude Code, Pi, OpenCode, Gemini, Antigravity (`agy`), GitHub Copilot,
-native [Ollama](Docs/Configuration.md#ollama),
-[OpenAI](Docs/Configuration.md#openai-compatible-endpoints)-compatible endpoints, or custom tools.
+Choose Codex, Claude Code, Pi, OpenCode, Gemini, Antigravity, Copilot,
+native [Ollama](Docs/Configuration.md#ollama) or [OpenAI](Docs/Configuration.md#openai-compatible-endpoints), or any custom tools. 
 The toolkit has no external Swift package dependencies.
 
 [Install SwiftAgent](Docs/Installation.md) with Homebrew, a binary download, or a source build.
@@ -29,15 +28,12 @@ swag history --limit 20 --format json
 swag doctor --check
 ```
 
-Run `swag <command> --help` for full options on any command. Changes stay local
-by default. Git workspaces use isolated worktrees; ordinary standard/tasks runs
-edit directly and may retain edits after failure. Pass `--sandbox workspace` for
-opt-in OS write sandboxing (`sandbox-exec` on macOS, `bwrap` on Linux), or
-`--verbose` to stream live harness output. Set `verification` commands in
-`swag.json` for your project. See [configuration](Docs/Configuration.md)
-(or [swag-complete.json](Docs/Examples/swag-complete.json)) for checks and
-delivery, and [operations](Docs/Operations.md) for monitoring, schedules, and
-recovery.
+Changes stay local by default—isolated worktrees in Git repos, direct edits in
+ordinary directories. Pass `--verbose` to stream live harness output, `--sandbox
+workspace` to confine writes, or run `swag <command> --help` for full options.
+See [configuration](Docs/Configuration.md) (and
+[swag-complete.json](Docs/Examples/swag-complete.json)) for checks and delivery,
+and [operations](Docs/Operations.md) for monitoring, schedules, and recovery.
 
 ## Guide the mission
 

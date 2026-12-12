@@ -104,7 +104,7 @@ public struct SourceUpdater {
         _ = try checked(["git", "clone", "--no-checkout", "--", configuration.repository, source.path], at: temporary)
         // Fetch the configured ref explicitly; non-default branches must not depend on local tracking refs.
         _ = try checked(["git", "fetch", "--", "origin", configuration.reference], at: source)
-        // Explicit refs/heads and refs/tags disambiguate branch/tag collisions.
+        // Resolve exactly what was fetched; the clone's local branches and tags are never consulted.
         let revision = try checked(["git", "rev-parse", "--verify", "--end-of-options", "FETCH_HEAD^{commit}"], at: source)
         guard revision.range(of: "^[0-9a-f]{40}([0-9a-f]{24})?$", options: .regularExpression) != nil else {
             throw AgentError.message("Git returned an invalid source revision")

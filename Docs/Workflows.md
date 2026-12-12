@@ -154,8 +154,9 @@ With reports enabled, each attempted task gets `<task-filename-without-extension
 in the queue root, with its latest outcome, executor explanation, verification, and Git
 message (a proposal in local delivery), plus commit IDs when created. Reports refresh on
 resumption and list attempts from the current session. `tasks-report.md` summarizes
-all pending, active, and completed assignments with links to available reports, including
-when a run ends at its iteration limit. Reports remain unstaged alongside queue moves.
+all pending, active, and completed assignments, plus skipped ones once any exist, with
+links to available reports, including when a run ends at its iteration limit. Reports
+remain unstaged alongside queue moves.
 `tasks-report.md`, all `*-report.md` filenames, and `task-report-template.md` are
 reserved and never executed.
 

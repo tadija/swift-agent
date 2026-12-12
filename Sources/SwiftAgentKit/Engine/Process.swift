@@ -314,6 +314,8 @@ public final class CommandRunner: Sendable {
             let notifier: CancellationNotifier?
             let queue: DispatchQueue
 
+            var started = false
+            var pendingCancel = false
             var finished = false
             var terminating = false
             var expired = false
@@ -416,6 +418,36 @@ public final class CommandRunner: Sendable {
                 }
             }
 
+            func requestCancel() {
+                guard cancellable, !finished else { return }
+                if started {
+                    beginTermination(timedOut: false)
+                    checkProcess()
+                } else {
+                    pendingCancel = true
+                }
+            }
+
+            func start(continuation: CheckedContinuation<CommandResult, Error>, taskCancelled: Bool) {
+                self.continuation = continuation
+                started = true
+                if cancellable { cancelToken = notifier?.onCancel { self.queue.async { self.requestCancel() } } }
+                #if os(macOS)
+                    let exitSource = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
+                    exitSource.setEventHandler { self.checkProcess() }
+                    self.exitSource = exitSource
+                    exitSource.resume()
+                #endif
+                let timer = DispatchSource.makeTimerSource(queue: queue)
+                let intervalMs = outputCallback != nil ? 25 : 50
+                timer.schedule(deadline: .now(), repeating: .milliseconds(intervalMs))
+                timer.setEventHandler { self.checkProcess() }
+                self.timer = timer
+                timer.resume()
+                if cancellable && (taskCancelled || pendingCancel) { beginTermination(timedOut: false) }
+                checkProcess()
+            }
+
             func checkProcess() {
                 guard !finished else { return }
                 drainStreams()
@@ -450,42 +482,11 @@ public final class CommandRunner: Sendable {
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                queue.async {
-                    monitor.continuation = continuation
-                    if cancellable {
-                        monitor.cancelToken = notifier?.onCancel {
-                            queue.async {
-                                monitor.beginTermination(timedOut: false)
-                                monitor.checkProcess()
-                            }
-                        }
-                    }
-                    #if os(macOS)
-                        let exitSource = DispatchSource.makeProcessSource(
-                            identifier: monitor.pid, eventMask: .exit, queue: queue)
-                        exitSource.setEventHandler { monitor.checkProcess() }
-                        monitor.exitSource = exitSource
-                        exitSource.resume()
-                    #endif
-                    let timer = DispatchSource.makeTimerSource(queue: queue)
-                    let intervalMs = outputCallback != nil ? 25 : 50
-                    timer.schedule(deadline: .now(), repeating: .milliseconds(intervalMs))
-                    timer.setEventHandler { monitor.checkProcess() }
-                    monitor.timer = timer
-                    timer.resume()
-                    if Task.isCancelled && cancellable {
-                        monitor.beginTermination(timedOut: false)
-                        monitor.checkProcess()
-                    }
-                }
+                let taskCancelled = Task.isCancelled
+                queue.async { monitor.start(continuation: continuation, taskCancelled: taskCancelled) }
             }
         } onCancel: {
-            if cancellable {
-                queue.async {
-                    monitor.beginTermination(timedOut: false)
-                    monitor.checkProcess()
-                }
-            }
+            if cancellable { queue.async { monitor.requestCancel() } }
         }
     }
 }

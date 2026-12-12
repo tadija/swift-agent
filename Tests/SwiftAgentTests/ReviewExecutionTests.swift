@@ -157,4 +157,35 @@ final class ReviewExecutionTests: RepositoryTestCase {
         XCTAssertEqual(record.review?.reason, "Verified fenced verdict")
         XCTAssertEqual(try git(["log", "-1", "--format=%s", record.branch]), "swag: Update value")
     }
+
+    func testProgressOutputIdentifiesHarnessReviewerAndSkipReason() async throws {
+        struct NamedHarness: HarnessAdapter, @unchecked Sendable {
+            let name: String
+            let action: (URL) throws -> CommandResult
+            func detect(in directory: URL) async throws {}
+            func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult { try action(cwd) }
+        }
+        var config = Configuration(agent: .testAgent)
+        config.limits.maxIterations = 2
+        var progress: [String] = []
+        let request = RunRequest(directory: checkout, configuration: config, dataDirectory: data, skipChecks: true)
+        _ = try await Runner(agent: .testAgent).execute(
+            request,
+            harnesses: [
+                NamedHarness(name: "exec-one") { cwd in
+                    try self.write("value.txt", "after\n", at: cwd)
+                    return self.success()
+                }, NamedHarness(name: "exec-two") { _ in self.success() },
+            ],
+            reviewer: NamedHarness(name: "rev-one") { _ in
+                CommandResult(status: 0, output: #"{"accepted":true,"reason":"Looks good"}"#, timedOut: false)
+            }, onProgress: { progress.append($0) })
+        XCTAssertTrue(progress.contains("Iteration 1 of 2 [exec-one]"), progress.joined(separator: "\n"))
+        XCTAssertTrue(progress.contains("Harness [exec-one]…"), progress.joined(separator: "\n"))
+        XCTAssertTrue(progress.contains("Independent review [rev-one]…"), progress.joined(separator: "\n"))
+        XCTAssertTrue(progress.contains("Baseline skipped (--skip-checks)"), progress.joined(separator: "\n"))
+        XCTAssertTrue(progress.contains("Verification skipped (--skip-checks)"), progress.joined(separator: "\n"))
+        XCTAssertTrue(progress.contains("Iteration 2 of 2 [exec-two]"), progress.joined(separator: "\n"))
+        XCTAssertTrue(progress.contains("Harness [exec-two]…"), progress.joined(separator: "\n"))
+    }
 }

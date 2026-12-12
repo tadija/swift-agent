@@ -376,6 +376,9 @@ final class TasksTests: RepositoryTestCase {
         defer { queue.lock.release() }
         XCTAssertNil(try queue.retryActive())
         XCTAssertNil(try queue.skipActive())
+        let report = checkout.appendingPathComponent("tasks/tasks-report.md")
+        try queue.summary()
+        XCTAssertFalse(try String(contentsOf: report, encoding: .utf8).contains("## Skipped"))
 
         _ = try queue.next()
         var snapshot = try TaskQueue.inspect(workspace: repo, path: "tasks")
@@ -393,6 +396,7 @@ final class TasksTests: RepositoryTestCase {
         XCTAssertEqual(snapshot.active, [])
         XCTAssertEqual(snapshot.pending, ["002-second.md"])
         XCTAssertEqual(snapshot.skipped, ["001-first.md"])
+        XCTAssertTrue(try String(contentsOf: report, encoding: .utf8).contains("## Skipped\n- 001-first.md"))
         XCTAssertTrue(
             FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/skipped/001-first.md").path))
 

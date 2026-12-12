@@ -190,7 +190,14 @@ struct TaskQueue {
         let pending = try files(in: root).map(\.lastPathComponent)
         let active = try files(in: root.appendingPathComponent("wip")).map(\.lastPathComponent)
         let done = try files(in: root.appendingPathComponent("done")).map(\.lastPathComponent)
-        let sections = [("Pending", pending), ("Active", active), ("Done", done)].map { title, names in
+        // skipped/ is created on first skip; list it only once it holds tasks.
+        let skippedDirectory = root.appendingPathComponent("skipped")
+        let skipped =
+            try FileManager.default.fileExists(atPath: skippedDirectory.path)
+            ? files(in: skippedDirectory).map(\.lastPathComponent) : []
+        let groups =
+            [("Pending", pending), ("Active", active), ("Done", done)] + (skipped.isEmpty ? [] : [("Skipped", skipped)])
+        let sections = groups.map { title, names in
             "## " + title + "\n"
                 + (names.isEmpty
                     ? "None."

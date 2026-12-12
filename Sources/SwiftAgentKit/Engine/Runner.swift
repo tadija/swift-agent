@@ -12,13 +12,14 @@ struct RunObserver {
 
 public final class Runner {
     func beginPhase(
-        _ phase: String, record: inout Record, started: inout TimeInterval, store: StateStore, observer: RunObserver
+        _ phase: String, detail: String? = nil, record: inout Record, started: inout TimeInterval, store: StateStore,
+        observer: RunObserver
     ) throws {
         record.finishPhase(started: started)
         record.phase = phase
         started = ProcessInfo.processInfo.systemUptime
         try store.save(record)
-        observer.onProgress(phase + "…")
+        observer.onProgress(detail.map { "\(phase) [\($0)]…" } ?? "\(phase)…")
         observer.emit(.phaseStarted, record: record)
         switch phase {
         case "Harness": observer.emit(.harnessStarted, record: record)
@@ -233,9 +234,9 @@ public final class Runner {
                             iterationMission = agent.templates.renderKnown(
                                 "tasks.assignment", values: ["mission": mission, "assignment": activeTask.text])
                         }
-                        onProgress("Iteration \(index + 1) of \(configuration.limits.maxIterations)")
                         let budget = min(configuration.limits.timeoutSeconds, deadline?.timeIntervalSinceNow ?? .infinity)
                         let harness = harnesses[index % harnesses.count]
+                        onProgress("Iteration \(index + 1) of \(configuration.limits.maxIterations) [\(harness.name)]")
                         var record = try await iteration(
                             repo: repo, config: iterationConfig, harness: harness, reviewer: resolvedReviewer, store: store,
                             sessionID: sessionID, mission: iterationMission,
@@ -312,7 +313,7 @@ public final class Runner {
                 RunRequest(
                     directory: directory, configuration: config, dataDirectory: dataDirectory, force: force,
                     skipChecks: skipChecks), harnesses: harness.map { [$0] }, reviewer: reviewer, onEvent: onEvent,
-                onProgress: { message in if message != "Iteration 1 of 1" { onProgress(message) } }
+                onProgress: { message in if !message.hasPrefix("Iteration 1 of 1") { onProgress(message) } }
             ).records.first
         else { throw AgentError.message("No iteration started (cancelled or no tasks remain)") }
         return record
@@ -420,8 +421,9 @@ public final class Runner {
         observer.emit(.iterationStarted, record: backend.record)
         try store.save(backend.record)
         var phaseStarted = ProcessInfo.processInfo.systemUptime
-        func beginPhase(_ phase: String) throws {
-            try self.beginPhase(phase, record: &backend.record, started: &phaseStarted, store: store, observer: observer)
+        func beginPhase(_ phase: String, detail: String? = nil) throws {
+            try self.beginPhase(
+                phase, detail: detail, record: &backend.record, started: &phaseStarted, store: store, observer: observer)
         }
         func remaining() throws -> TimeInterval { try ExecutionContext.remaining(until: deadline) }
         func checks(_ values: [String], at directory: URL, baseline: Bool) async throws {
@@ -438,14 +440,14 @@ public final class Runner {
             let verification = skipChecks ? [] : resolvedVerification
             let baselineCommands = skipChecks ? [] : (config.baseline ?? resolvedVerification)
             if baselineCommands.isEmpty && backend.skipsEmptyCheckPhases {
-                observer.onProgress("Baseline skipped (empty command list)")
+                observer.onProgress(skipChecks ? "Baseline skipped (--skip-checks)" : "Baseline skipped (empty command list)")
             } else {
                 try beginPhase("Baseline")
                 try await checks(baselineCommands, at: backend.harnessWorkspace, baseline: true)
             }
             try backend.assertBaselineUnchanged()
             _ = try remaining()
-            try beginPhase("Harness")
+            try beginPhase("Harness", detail: harness.name)
             let response = try await invokeHarness(
                 harness, mission: mission, config: config, recent: recent, workspace: backend.harnessWorkspace, store: store,
                 sourceRoot: backend.harnessSourceRoot, deadline: deadline, record: &backend.record, observer: observer,
@@ -470,7 +472,8 @@ public final class Runner {
             if candidate.hasCandidate {
                 _ = try remaining()
                 if verification.isEmpty && backend.skipsEmptyCheckPhases {
-                    observer.onProgress("Verification skipped (empty command list)")
+                    observer.onProgress(
+                        skipChecks ? "Verification skipped (--skip-checks)" : "Verification skipped (empty command list)")
                 } else {
                     try beginPhase("Verification")
                 }
@@ -480,7 +483,7 @@ public final class Runner {
                 try backend.assertVerificationUnchanged(
                     at: verificationDirectory, checksPassed: backend.record.checks.allSatisfy { $0.status == 0 })
                 if let reviewer {
-                    try beginPhase("Independent review")
+                    try beginPhase("Independent review", detail: reviewer.name)
                     let changes = try backend.reviewChanges(at: verificationDirectory)
                     try await review(
                         reviewer, record: &backend.record,

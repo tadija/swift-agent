@@ -62,6 +62,12 @@ public struct Scheduler {
         _ = try ExecutionWindow.duration(duration)
         if let mission { try Missions.validateName(mission) }
         if let count, count <= 0 { throw AgentError.message("--count requires a positive integer") }
+        // Reject values `run --harness` would split into an empty name, so the failure surfaces now, not at run time.
+        if let harness,
+            harness.components(separatedBy: ",").contains(where: { $0.trimmingCharacters(in: .whitespaces).isEmpty })
+        {
+            throw AgentError.message("--harness requires nonempty comma-separated names")
+        }
         let repo = try Workspace(at: repository)
         let resolvedEnvFile: String?
         if let envFile {

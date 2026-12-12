@@ -56,6 +56,12 @@ printf '%s\n' '{"executor":["unavailable"],"tools":{"doc-tool":["document","{pro
 "$agent" run --mission documentation --harness doc-tool > "$fixture/single"
 grep -q 'Harnesses: doc-tool.' "$fixture/single"
 
+# A comma-separated CLI rotation tolerates spaces around commas.
+printf '%s\n' '{"tools":{"doc-tool":["document","{prompt}"],"doc-two":["document","{prompt}"]}}' > swag.json
+"$agent" run --mission documentation --harness 'doc-tool , doc-two' > "$fixture/spaced"
+grep -q 'Harnesses: doc-tool, doc-two.' "$fixture/spaced"
+printf '%s\n' '{"executor":["unavailable"],"tools":{"doc-tool":["document","{prompt}"]}}' > swag.json
+
 # Explicit criteria turn this unchanged continuous assignment into finite completion.
 "$agent" run --mission documentation --harness doc-tool --count 5 --completion-criteria 'The documentation was reviewed' > "$fixture/completion"
 grep -q 'Mission completed' "$fixture/completion"

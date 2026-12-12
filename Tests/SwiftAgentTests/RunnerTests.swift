@@ -33,6 +33,12 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertTrue(script.contains("--delivery 'git'"))
         XCTAssertTrue(script.contains("--harness 'codex'"))
         try scheduler.remove(schedule.id)
+        for harness in ["", " ", "codex,", "codex, ,claude"] {
+            XCTAssertThrowsError(
+                try scheduler.add(
+                    repository: checkout, executable: "/usr/local/bin/swag", at: "02:30", duration: "2h", harness: harness))
+        }
+        XCTAssertTrue(try scheduler.list().isEmpty)
     }
 
     func testScheduleNeverEmbedsAPIKeysAndSourcesEnvFilesAtRuntime() async throws {
@@ -166,7 +172,7 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertEqual(try Runner(agent: .testAgent).status(at: checkout, dataDirectory: data)?.commit, record.commit)
         XCTAssertTrue(try git(["log", "-1", "--format=%s", record.branch]).hasPrefix("swag: "))
         let phases = ["Setup", "Baseline", "Harness", "Review", "Verification", "Publication", "Cleanup"]
-        XCTAssertEqual(progress, phases.map { $0 + "…" })
+        XCTAssertEqual(progress, phases.map { $0 == "Harness" ? "Harness [fake]…" : $0 + "…" })
         let timings = record.phaseSeconds
         XCTAssertEqual(Set(timings.keys), Set(phases))
         XCTAssertTrue(timings.values.allSatisfy { $0 >= 0 && $0.isFinite })

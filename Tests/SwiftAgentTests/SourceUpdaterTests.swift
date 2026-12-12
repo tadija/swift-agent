@@ -181,15 +181,20 @@ final class SourceUpdaterTests: XCTestCase {
 
     func testSignalInterruptionTerminatesProcessAndPreservesInstallation() throws {
         try fixture { _, destination, build, updater in
-            CLISignals.install()
             let runner = CommandRunner()
             var temporary: URL?
             let start = Date()
+            let interrupt = DispatchWorkItem { CLISignals.requested = SIGTERM }
+            defer { interrupt.cancel() }
             XCTAssertThrowsError(
                 try updater.update(executable: destination) { _, cwd in
                     temporary = cwd
-                    return try runner.run("/bin/sh", ["-c", "kill -TERM \"$PPID\"; sleep 30"], cwd: cwd)
+                    // Signal cancellation in-process rather than sending SIGTERM to xctest,
+                    // which halts the test runner under LLDB when running tests in Xcode.
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 0.1, execute: interrupt)
+                    return try runner.run("/bin/sh", ["-c", "sleep 30"], cwd: cwd)
                 })
+            interrupt.cancel()
             XCTAssertLessThan(Date().timeIntervalSince(start), 5)
             XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), "old binary")
             XCTAssertFalse(files.fileExists(atPath: try XCTUnwrap(temporary).path))
