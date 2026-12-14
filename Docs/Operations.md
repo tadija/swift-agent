@@ -2,7 +2,7 @@
 
 ## Inspect a run
 
-Use `swag status` for the latest outcome, branch, commit candidate, token usage, and diagnostic log path. Per-iteration JSON records and full per-iteration `.log` transcripts (`Record.logPath`) live under `$XDG_DATA_HOME/swag` (default `~/.local/share/swag`). Pass `--format json` to `status`, `history`, `doctor`, `harness`, `mission list`, `task list`, or `schedule list` for machine-readable output, and `--verbose` to `swag run` to stream live harness output to stderr. After an interrupted publication, inspect the record and Git branch before attempting recovery.
+Use `swag status` for the latest outcome, branch, commit candidate, token usage, and diagnostic log path. Per-iteration JSON records and full per-iteration `.log` transcripts (`Record.logPath`) live under `$XDG_DATA_HOME/swag` (default `~/.local/share/swag`). Pass `--format json` to `status`, `history`, `doctor`, `harness`, `mission list`, `task list`, or `schedule list` for machine-readable output, and `--verbose` to `swag run` to print each iteration's full commit message instead of only its subject. After an interrupted publication, inspect the record and Git branch before attempting recovery.
 
 Worktrees isolate proposed edits. Harnesses and verification commands run with your account's permissions by default; pass `--sandbox workspace` (or set `"workspace": { "sandbox": "workspace" }`) to enable opt-in OS write sandboxing (`sandbox-exec` on macOS, `bwrap` on Linux) scoped to the active worktree and temp directories.
 

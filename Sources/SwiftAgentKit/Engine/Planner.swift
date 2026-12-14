@@ -22,7 +22,14 @@ struct Planner {
         let first = response.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first {
             !$0.isEmpty && $0 != "SWIFT_AGENT_MISSION_COMPLETE"
         }
-        return first.map { String($0.prefix(100)) } ?? "Improve workspace"
+        return first ?? "Improve workspace"
+    }
+
+    static func commitMessage(from response: String, prefix: String) -> String {
+        let lines = response.split(separator: "\n", omittingEmptySubsequences: false)
+        let details = lines.dropFirst().map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.hasPrefix("- ") }
+        let subject = prefix + ": " + summary(from: response)
+        return details.isEmpty ? subject : subject + "\n\n" + details.joined(separator: "\n")
     }
 
     static func prompt(
@@ -51,7 +58,7 @@ struct Planner {
             "planner.prompt",
             values: [
                 "contract": templates.text("planner.execution"), "mode_contract": modeContract, "delivery": delivery,
-                "mission": mission, "instructions": instructions,
+                "mission": mission, "instructions": instructions, "response": templates.text("planner.response"),
                 "completion": completionContext(configuration, templates: templates),
                 "paths": recent.flatMap(\.paths).prefix(30).joined(separator: ", "), "history": history,
             ])

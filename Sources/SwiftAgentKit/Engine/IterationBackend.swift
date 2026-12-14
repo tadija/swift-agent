@@ -239,7 +239,6 @@ final class GitIterationBackend: IterationBackend {
             guard repo.ref(target) == (originalTarget ?? (config.workspace.delivery == .local ? baseline : nil)) else {
                 throw AgentError.message("Target branch changed during the run")
             }
-            let summary = Planner.summary(from: response.stdout)
             if record.paths.isEmpty {
                 if config.workspace.delivery == .local {
                     guard let destination, try repo.git(["symbolic-ref", "--quiet", "HEAD"], at: destination) == target,
@@ -270,8 +269,10 @@ final class GitIterationBackend: IterationBackend {
                 record.outcome = .changed
             } else {
                 let commit = try repo.git(
-                    ["commit-tree", candidateTree, "-p", baseline, "-m", agent.executableName + ": " + summary], at: worktree,
-                    environment: try config.commitEnvironment())
+                    [
+                        "commit-tree", candidateTree, "-p", baseline, "-m",
+                        Planner.commitMessage(from: response.stdout, prefix: agent.executableName),
+                    ], at: worktree, environment: try config.commitEnvironment())
                 record.commit = commit
                 try store.save(record)
                 _ = try remaining()

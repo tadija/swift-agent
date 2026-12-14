@@ -105,6 +105,11 @@ enum HTTPTransport {
         }
     }
 
+    private static func errorDetail(in object: [String: Any]) -> String? {
+        guard let error = object["error"], !(error is NSNull) else { return nil }
+        return String(describing: error)
+    }
+
     private static func decodeJSONPostResponse(
         data: Data, response: URLResponse, provider: String, endpoint: String
     ) throws -> JSONObjectBox {
@@ -113,7 +118,7 @@ enum HTTPTransport {
         }
         if retryableStatusCodes.contains(http.statusCode) {
             let detail =
-                ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["error"].map(String.init(describing:))
+                ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any]).flatMap(errorDetail(in:))
                 ?? "transient HTTP error"
             throw RetryableError(
                 message: "\(provider) HTTP \(http.statusCode): \(detail)", retryAfter: retryAfterDelay(from: http))
@@ -121,9 +126,9 @@ enum HTTPTransport {
         guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             throw AgentError.message("\(provider) returned invalid JSON at \(endpoint); verify the server base URL")
         }
-        guard (200..<300).contains(http.statusCode), object["error"] == nil else {
-            throw AgentError.message(
-                "\(provider) HTTP \(http.statusCode): \(String(describing: object["error"] ?? "request failed"))")
+        let apiError = errorDetail(in: object)
+        guard (200..<300).contains(http.statusCode), apiError == nil else {
+            throw AgentError.message("\(provider) HTTP \(http.statusCode): \(apiError ?? "request failed")")
         }
         return JSONObjectBox(value: object)
     }
@@ -290,8 +295,8 @@ enum HTTPTransport {
                 if streamError == nil { streamError = "\(provider) returned invalid NDJSON at stream chunk" }
                 return
             }
-            if let error = object["error"] {
-                streamError = String(describing: error)
+            if let error = HTTPTransport.errorDetail(in: object) {
+                streamError = error
                 return
             }
             if let message = object["message"] as? [String: Any] {
@@ -444,8 +449,8 @@ enum HTTPTransport {
                 if streamError == nil { streamError = "\(provider) returned invalid SSE JSON chunk" }
                 return
             }
-            if let error = object["error"] {
-                streamError = String(describing: error)
+            if let error = HTTPTransport.errorDetail(in: object) {
+                streamError = error
                 return
             }
             sawChunk = true
@@ -547,18 +552,17 @@ enum HTTPTransport {
         let rawNonSSE = Data(rawLines.joined(separator: "\n").utf8)
         if retryableStatusCodes.contains(statusCode) {
             let detail =
-                accumulator.streamError
-                ?? (((try? JSONSerialization.jsonObject(with: rawNonSSE)) as? [String: Any])?["error"].map(
-                    String.init(describing:))) ?? "transient HTTP error"
+                accumulator.streamError ?? ((try? JSONSerialization.jsonObject(with: rawNonSSE)) as? [String: Any]).flatMap(
+                    errorDetail(in:)) ?? "transient HTTP error"
             throw RetryableError(message: "\(provider) HTTP \(statusCode): \(detail)", retryAfter: retryAfter)
         }
         if !isSSE {
             guard let object = (try? JSONSerialization.jsonObject(with: rawNonSSE)) as? [String: Any] else {
                 throw AgentError.message("\(provider) returned invalid JSON at \(endpoint); verify the server base URL")
             }
-            guard (200..<300).contains(statusCode), object["error"] == nil else {
-                throw AgentError.message(
-                    "\(provider) HTTP \(statusCode): \(String(describing: object["error"] ?? "request failed"))")
+            let apiError = errorDetail(in: object)
+            guard (200..<300).contains(statusCode), apiError == nil else {
+                throw AgentError.message("\(provider) HTTP \(statusCode): \(apiError ?? "request failed")")
             }
             return JSONObjectBox(value: object)
         }

@@ -8,7 +8,7 @@ resource bundle nor the original files.
 | Directory | IDs | Purpose |
 | --- | --- | --- |
 | Missions | `missions.NAME` | Bundled named missions |
-| Planner | `planner.execution`, `planner.standard`, `planner.io`, `planner.tasks`, `planner.completion`, `planner.prompt` | Executor contracts and prompt composition |
+| Planner | `planner.execution`, `planner.standard`, `planner.io`, `planner.tasks`, `planner.completion`, `planner.response`, `planner.prompt` | Executor contracts and prompt composition |
 | Reviewer | `reviewer.prompt` | Independent evaluation |
 | Tasks | `tasks.assignment`, `tasks.report`, `tasks.summary` | Active assignment, per-task report, queue summary |
 | Projects | `projects.mission`, `projects.readme` | Generated project Markdown |
@@ -20,6 +20,13 @@ that the bundled source files and schema agree. Errors, progress messages, comma
 help, and generated Swift code stay in Swift.
 
 ## Product overrides
+
+The shared `Planner/response.md` defaults to an imperative subject of at most
+50 characters before the agent prefix, followed by optional `- ` detail bullets.
+Git delivery preserves the subject and bullets, excluding other prose and the
+completion marker. Length and wording are prompt guidance, not hard truncation.
+Products can override `planner.response` (via `Templates/Planner/response.md` or
+`TemplateCatalog`) without replacing the execution contract.
 
 A product using `AgentProductPlugin` can place replacement Markdown under its
 target's `Templates/` directory:

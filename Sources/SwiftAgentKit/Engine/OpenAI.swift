@@ -48,7 +48,7 @@ struct OpenAIAdapter: HarnessAdapter {
                 guard let choices = response["choices"] as? [[String: Any]], let first = choices.first,
                     let message = first["message"] as? [String: Any], message["role"] as? String == "assistant"
                 else { throw AgentError.message("OpenAI endpoint returned an incomplete or invalid chat response") }
-                if let rawCalls = message["tool_calls"], !(rawCalls is [[String: Any]]) {
+                if let rawCalls = message["tool_calls"], !(rawCalls is NSNull), !(rawCalls is [[String: Any]]) {
                     throw AgentError.message("OpenAI endpoint returned invalid tool calls")
                 }
                 let rawCalls = message["tool_calls"] as? [[String: Any]] ?? []

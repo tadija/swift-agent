@@ -246,6 +246,8 @@ struct WorkspaceTools {
         return url
     }
 
+    private static let skippedDirectories: Set<String> = [".git", ".build", "node_modules", "dist", "build"]
+
     private func gitListedFiles(below directory: URL, base: URL) throws -> [String]? {
         guard mode != .io, FileManager.default.fileExists(atPath: base.appendingPathComponent(".git").path) else { return nil }
         let subpath = directory.path == base.path ? "." : String(directory.path.dropFirst(base.path.count + 1))
@@ -258,14 +260,13 @@ struct WorkspaceTools {
             environment: ["GIT_TERMINAL_PROMPT": "0"])
         guard result.status == 0, !result.outputTruncated, result.outputIsUTF8 else { return nil }
         let fm = FileManager.default
-        let skippedDirs: Set<String> = [".git", ".build", "node_modules", "dist", "build"]
         var seen: Set<String> = []
         var paths: [String] = []
         for raw in result.stdout.split(separator: "\0") {
             try checkBudget()
             let relative = String(raw)
             guard !relative.isEmpty, seen.insert(relative).inserted else { continue }
-            if relative.split(separator: "/").contains(where: { skippedDirs.contains(String($0)) }) { continue }
+            if relative.split(separator: "/").contains(where: { Self.skippedDirectories.contains(String($0)) }) { continue }
             guard let resolved = try? resolve(relative) else { continue }
             guard (try? resolved.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
             guard fm.fileExists(atPath: resolved.path) else { continue }
@@ -281,22 +282,45 @@ struct WorkspaceTools {
         let directory = try resolve(path)
         let base = root.standardizedFileURL.resolvingSymlinksInPath()
         if let listed = try gitListedFiles(below: directory, base: base) { return listed }
+        if directory.path != base.path {
+            let targetRelative = String(directory.path.dropFirst(base.path.count + 1))
+            if mode != .io,
+                targetRelative.split(separator: "/").contains(where: { Self.skippedDirectories.contains(String($0)) })
+            {
+                return []
+            }
+            if let values = try? directory.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                values.isSymbolicLink != true, values.isRegularFile == true
+            {
+                return [targetRelative]
+            }
+        }
         let fm = FileManager.default
-        guard let entries = fm.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard
+            let entries = fm.enumerator(
+                at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey])
         else { return [] }
         var paths: [String] = []
         for case let url as URL in entries {
             try checkBudget()
-            if mode != .io && [".git", ".build", "node_modules", "dist", "build"].contains(url.lastPathComponent) {
-                entries.skipDescendants()
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey])
+            let isRealDirectory = values.isDirectory == true && values.isSymbolicLink != true
+            if mode != .io && Self.skippedDirectories.contains(url.lastPathComponent) {
+                if isRealDirectory { entries.skipDescendants() }
                 continue
             }
-            let relative = String(url.standardizedFileURL.resolvingSymlinksInPath().path.dropFirst(base.path.count + 1))
+            guard values.isSymbolicLink != true else { continue }
+            let canonical = url.standardizedFileURL.resolvingSymlinksInPath().path
+            guard canonical.hasPrefix(base.path + "/") else {
+                if isRealDirectory { entries.skipDescendants() }
+                continue
+            }
+            let relative = String(canonical.dropFirst(base.path.count + 1))
             guard (try? resolve(relative)) != nil else {
-                entries.skipDescendants()
+                if isRealDirectory { entries.skipDescendants() }
                 continue
             }
-            if try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true { paths.append(relative) }
+            if values.isRegularFile == true { paths.append(relative) }
             guard paths.count <= 10000 else {
                 throw AgentError.message("File listing exceeds 10000 entries; select a subdirectory")
             }

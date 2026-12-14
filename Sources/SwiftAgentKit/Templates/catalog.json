@@ -84,6 +84,9 @@
       "tasks_path"
     ]
   },
+  "planner.response": {
+    "placeholders": []
+  },
   "planner.prompt": {
     "placeholders": [
       "completion",
@@ -93,6 +96,7 @@
       "instructions",
       "mission",
       "mode_contract",
+      "response",
       "paths"
     ]
   },

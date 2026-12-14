@@ -71,9 +71,15 @@ enum WorkspaceFiles {
     }
 
     static func validatePath(_ path: URL, within root: URL? = nil) throws {
-        let base = root ?? path.deletingLastPathComponent()
+        let target = path.standardizedFileURL
+        let base = (root ?? target.deletingLastPathComponent()).standardizedFileURL
+        let baseComponents = base.pathComponents
+        let targetComponents = target.pathComponents
+        guard targetComponents.starts(with: baseComponents) else {
+            throw AgentError.message("Path must remain within workspace: " + path.path)
+        }
         var current = base
-        for component in path.standardizedFileURL.pathComponents.dropFirst(base.standardizedFileURL.pathComponents.count) {
+        for component in targetComponents.dropFirst(baseComponents.count) {
             current.appendPathComponent(component)
             if let attributes = try? FileManager.default.attributesOfItem(atPath: current.path),
                 attributes[.type] as? FileAttributeType == .typeSymbolicLink
@@ -237,9 +243,15 @@ extension Runner {
         try WorkspaceFiles.validatePath(input, within: sourceRoot ?? workspace)
         try WorkspaceFiles.validatePath(output, within: workspace)
         try WorkspaceFiles.copy(input, to: stage.appendingPathComponent("input"))
-        let seedOutput =
-            fm.fileExists(atPath: output.path)
-            ? output : (sourceRoot ?? workspace).appendingPathComponent(config.modes.io.outputDir)
+        let seedOutput: URL
+        if fm.fileExists(atPath: output.path) {
+            seedOutput = output
+        } else if let sourceRoot {
+            seedOutput = sourceRoot.appendingPathComponent(config.modes.io.outputDir)
+            try WorkspaceFiles.validatePath(seedOutput, within: sourceRoot)
+        } else {
+            seedOutput = output
+        }
         try WorkspaceFiles.copy(seedOutput, to: stage.appendingPathComponent("output"))
         let original = try WorkspaceFiles.inventory(stage.appendingPathComponent("input"), excludingMetadata: false)
         let response = try await harness.run(prompt: prompt, cwd: stage, timeout: timeout)

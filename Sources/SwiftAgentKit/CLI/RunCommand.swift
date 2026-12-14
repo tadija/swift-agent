@@ -33,8 +33,14 @@ extension AgentCLI {
         let args = CLIOptions.normalize(rawArgs)
         var structuredOutput = detectStructuredFormat(in: args)
         setStructured(structuredOutput)
-        func report(_ message: String) { if !structuredOutput { print(message) } }
-        var configuration = try Configuration.load(workspace: Workspace(at: directory), agent: agent)
+        func report(_ message: String) {
+            guard !structuredOutput else { return }
+            print(message)
+            // Keep stdout reports ordered with stderr progress when piped.
+            fflush(stdout)
+        }
+        let workspace = try Workspace(at: directory)
+        var configuration = try Configuration.load(workspace: workspace, agent: agent)
         var yolo = false
         var force = false
         var skipChecks = false
@@ -127,24 +133,31 @@ extension AgentCLI {
         guard !(options.contains("--mission") && options.contains("--prompt")) else {
             throw AgentError.message("Choose --mission or --prompt")
         }
-        if !skipChecks { warnIfVerificationIsUnset(configuration, directory: directory, agent: agent) }
+        if !skipChecks { warnIfVerificationIsUnset(configuration, directory: workspace.root, agent: agent) }
         if yolo { report("YOLO mode enabled.") }
         let request = RunRequest(
             directory: directory, configuration: configuration, deadline: deadline, force: force, skipChecks: skipChecks,
             yolo: yolo, verbose: verbose)
-        let liveOutput: (@Sendable (String) -> Void)?
-        if verbose && !structuredOutput {
-            liveOutput = { @Sendable chunk in FileHandle.standardError.write(Data(chunk.utf8)) }
-        } else {
-            liveOutput = nil
-        }
+        let runStarted = Date()
         let result = try await runner.execute(
             request, onEvent: { event in if structuredOutput { writeEvent(event) } },
             onHarnessesSelected: { names in
                 report("Harnesses: \(names.joined(separator: ", ")). Up to \(configuration.limits.maxIterations) iterations…")
-            }, onProgress: { message in FileHandle.standardError.write(Data((message + "\n").utf8)) }, onOutput: liveOutput
+            },
+            onProgress: { message in
+                // Separate iterations so multi-iteration runs read as distinct blocks.
+                let separator = message.hasPrefix("Iteration ") ? "\n" : ""
+                FileHandle.standardError.write(Data((separator + message + "\n").utf8))
+            }, onOutput: nil
         ) { record in
-            report("\(record.outcome) on \(record.branch)\(record.commit.map { " (\($0))" } ?? "") [\(record.harness)]")
+            report(
+                "\(record.outcome) on \(record.branch)\(record.commit.map { " (\($0.prefix(12)))" } ?? "") [\(record.harness)]")
+            if let commit = record.commit, let message = try? workspace.git(["log", "-1", "--format=%B", commit]) {
+                let lines = message.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+                let body = lines.dropFirst().filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+                report("Commit: \(lines.first ?? "")")
+                if verbose { for line in body { report("  " + line) } }
+            }
             if let checkout = record.checkout, record.delivery == .local && !record.paths.isEmpty && record.succeeded {
                 report("Changes left in \(checkout)")
             }
@@ -153,12 +166,10 @@ extension AgentCLI {
                 let phases = [
                     "Setup", "Baseline", "Harness", "Review", "Verification", "Independent review", "Publication", "Cleanup",
                 ]
-                let timings = phases.compactMap { phase in
-                    record.phaseSeconds[phase].map { "\(phase): \(String(format: "%.1fs", $0))" }
+                let timings = phases.compactMap { phase in record.phaseSeconds[phase].map { "\(phase): \(formatDuration($0))" }
                 }
                 report(
-                    "Time: \(String(format: "%.1fs", finished.timeIntervalSince(record.started))) (\(timings.joined(separator: ", ")))"
-                )
+                    "Time: \(formatDuration(finished.timeIntervalSince(record.started))) (\(timings.joined(separator: ", ")))")
             }
             if let usage = record.usage {
                 report("Usage: \(usage.turns) turn(s), \(usage.inputTokens) input / \(usage.outputTokens) output tokens")
@@ -166,7 +177,19 @@ extension AgentCLI {
             if let review = record.review { report("Review [\(review.harness)]: \(review.outcome) — \(review.reason)") }
             if let detail = record.detail { report(detail) }
         }
-        guard CLISignals.requested == 0, result.stopReason != .cancelled else { return 130 }
+        func reportTotal() {
+            let finished = Date()
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+            let start = formatter.string(from: runStarted)
+            var end = formatter.string(from: finished)
+            if end.prefix(10) == start.prefix(10) { end = String(end.dropFirst(11)) }
+            report("Started \(start), finished \(end) (total \(formatDuration(finished.timeIntervalSince(runStarted)))).")
+        }
+        guard CLISignals.requested == 0, result.stopReason != .cancelled else {
+            reportTotal()
+            return 130
+        }
         let records = result.records
         guard let record = records.last else {
             report(
@@ -175,7 +198,9 @@ extension AgentCLI {
         }
         let changes = records.filter { $0.succeeded && !$0.paths.isEmpty }.count
         let failures = records.filter { !$0.succeeded || $0.terminal }.count
+        report("")
         report("Completed \(records.count) iteration(s): \(changes) change(s), \(failures) failure(s).")
+        reportTotal()
         if record.outcome == .completed, !record.terminal {
             report(configuration.workspace.mode == .tasks ? "Task completed." : "Mission completed.")
         }
@@ -190,5 +215,13 @@ extension AgentCLI {
         if record.terminal { return 1 }
         if !record.succeeded { return 1 }
         return 0
+    }
+
+    /// Human-readable duration: `12.3s` under a minute, then `4m 05s` or `1h 02m 03s`.
+    static func formatDuration(_ seconds: TimeInterval) -> String {
+        guard seconds >= 60 else { return String(format: "%.1fs", max(0, seconds)) }
+        let total = Int(seconds.rounded())
+        let (hours, minutes, secs) = (total / 3600, total % 3600 / 60, total % 60)
+        return hours > 0 ? String(format: "%dh %02dm %02ds", hours, minutes, secs) : String(format: "%dm %02ds", minutes, secs)
     }
 }

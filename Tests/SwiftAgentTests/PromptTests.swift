@@ -17,6 +17,8 @@ final class PromptCompositionTests: XCTestCase {
                     XCTAssertTrue(prompt.hasPrefix(Planner.executionContract))
                     XCTAssertEqual(prompt.components(separatedBy: "# Execution contract").count, 2)
                     XCTAssertTrue(prompt.contains("Do not commit, push, change branches/refs"))
+                    XCTAssertTrue(prompt.contains("plain imperative commit summary of at most 50 characters"))
+                    XCTAssertTrue(prompt.contains("Describe the completed change; omit first-person narration"))
                     XCTAssertTrue(prompt.contains("# Mission\nMission text"))
                     XCTAssertTrue(prompt.contains("Project guidance"))
                     XCTAssertTrue(prompt.contains("SWIFT_AGENT_MISSION_COMPLETE"))
@@ -43,6 +45,26 @@ final class PromptCompositionTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testCommitMessagePreservesBulletsAndExcludesOtherOutput() {
+        let response =
+            "\nFix parser\n\n- Handle null fields\n- Verify parser tests\nOther output\nSWIFT_AGENT_MISSION_COMPLETE\n"
+        XCTAssertEqual(
+            Planner.commitMessage(from: response, prefix: "bsa"),
+            "bsa: Fix parser\n\n- Handle null fields\n- Verify parser tests")
+        XCTAssertEqual(Planner.commitMessage(from: "Fix parser", prefix: "bsa"), "bsa: Fix parser")
+    }
+
+    func testProductCanOverrideResponseFormat() throws {
+        let guidance = "Use a descriptive subject of up to 72 characters."
+        let templates = try TemplateCatalog(overrides: ["planner.response": guidance])
+        let prompt = Planner.prompt(mission: "Mission", instructions: "", recent: [], templates: templates)
+        XCTAssertTrue(prompt.hasPrefix(Planner.executionContract))
+        XCTAssertTrue(prompt.contains(guidance))
+        XCTAssertFalse(prompt.contains("at most 50 characters"))
+        let subject = String(repeating: "x", count: 72)
+        XCTAssertEqual(Planner.commitMessage(from: subject, prefix: "bsa"), "bsa: " + subject)
     }
 
     func testContinuousMissionDoesNotOfferCompletionMarker() {

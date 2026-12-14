@@ -52,7 +52,7 @@ struct OllamaAdapter: HarnessAdapter {
                 guard response["done"] as? Bool == true, let message = response["message"] as? [String: Any],
                     message["role"] as? String == "assistant"
                 else { throw AgentError.message("Ollama returned an incomplete or invalid chat response") }
-                if let rawCalls = message["tool_calls"], !(rawCalls is [[String: Any]]) {
+                if let rawCalls = message["tool_calls"], !(rawCalls is NSNull), !(rawCalls is [[String: Any]]) {
                     throw AgentError.message("Ollama returned invalid tool calls")
                 }
                 let rawCalls = message["tool_calls"] as? [[String: Any]] ?? []

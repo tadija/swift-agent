@@ -60,4 +60,38 @@ final class OperationsTests: XCTestCase {
         XCTAssertEqual(results.baseline.map(\.status), [0])
         XCTAssertEqual(results.verification.map(\.status), [1])
     }
+
+    func testDiagnoseAndDiagnoseChecksResolveGitRootFromSubdirectory() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let nested = root.appendingPathComponent("Sources/Nested")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let commands = CommandRunner()
+        for args in [
+            ["init", "-b", "main"],
+            [
+                "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m",
+                "Initial",
+            ],
+        ] { XCTAssertEqual(try commands.run("/usr/bin/env", ["git"] + args, cwd: root).status, 0) }
+        try Data("ok\n".utf8).write(to: root.appendingPathComponent("marker.txt"))
+        try Data("// manifest\n".utf8).write(to: root.appendingPathComponent("Package.swift"))
+        let agent = AgentDefinition(
+            name: "Subdir Test", executableName: "subdir-test-" + UUID().uuidString.lowercased(), mission: "Check root")
+        try Data(#"{"executor":"shell","tools":{"shell":["/bin/sh","-c","true","{prompt}"]}}"#.utf8).write(
+            to: root.appendingPathComponent(agent.executableName + ".json"))
+
+        let runner = Runner(agent: agent)
+        let diagnostics = try await runner.diagnose(at: nested)
+        XCTAssertTrue(diagnostics.isGit)
+        XCTAssertEqual(diagnostics.workspaceRoot, root.standardizedFileURL.resolvingSymlinksInPath())
+        XCTAssertEqual(diagnostics.configuration.verificationCommands(at: diagnostics.workspaceRoot), ["swift test"])
+
+        var checkConfig = diagnostics.configuration
+        checkConfig.baseline = ["test -f marker.txt"]
+        checkConfig.verification = ["test -f marker.txt && test -d Sources/Nested"]
+        let results = try await runner.diagnoseChecks(at: nested, configuration: checkConfig)
+        XCTAssertEqual(results.baseline.map(\.status), [0])
+        XCTAssertEqual(results.verification.map(\.status), [0])
+    }
 }

@@ -27,6 +27,7 @@ public struct WorkspaceDiagnostics: Sendable {
     public let isGit: Bool
     public let harnesses: [String]
     public let reviewer: String?
+    let workspaceRoot: URL
 }
 
 public struct DiagnosticCheckResult: Sendable {
@@ -42,26 +43,28 @@ extension Runner {
         let configuration = try Configuration.load(workspace: workspace, agent: agent)
         try configuration.validate(workspace: workspace)
         _ = try configuration.resolvedMission(workspace: workspace, agent: agent)
-        let harnesses = try await Harnesses.selectAll(configuration: configuration, directory: directory)
-        let reviewer = try await Harnesses.selectReviewer(configuration: configuration, directory: directory)
-        try await reviewer?.detect(in: directory)
-        for harness in harnesses { try await harness.detect(in: directory) }
+        let harnesses = try await Harnesses.selectAll(configuration: configuration, directory: workspace.root)
+        let reviewer = try await Harnesses.selectReviewer(configuration: configuration, directory: workspace.root)
+        try await reviewer?.detect(in: workspace.root)
+        for harness in harnesses { try await harness.detect(in: workspace.root) }
         return WorkspaceDiagnostics(
-            configuration: configuration, isGit: workspace.isGit, harnesses: harnesses.map(\.name), reviewer: reviewer?.name)
+            configuration: configuration, isGit: workspace.isGit, harnesses: harnesses.map(\.name), reviewer: reviewer?.name,
+            workspaceRoot: workspace.root)
     }
 
     /// Execute resolved baseline and verification commands directly against the workspace for `doctor --check`.
     public func diagnoseChecks(
         at directory: URL, configuration: Configuration
     ) async throws -> (baseline: [DiagnosticCheckResult], verification: [DiagnosticCheckResult]) {
+        let root = (try? Workspace(at: directory).root) ?? directory
         let runner = CommandRunner()
-        let verificationCommands = configuration.verificationCommands(at: directory)
+        let verificationCommands = configuration.verificationCommands(at: root)
         let baselineCommands = configuration.baseline ?? verificationCommands
         func runAll(_ commands: [String]) async throws -> [DiagnosticCheckResult] {
             var results: [DiagnosticCheckResult] = []
             for command in commands {
                 let result = try await runner.runAsync(
-                    "/bin/sh", ["-c", command], cwd: directory, timeout: configuration.limits.timeoutSeconds)
+                    "/bin/sh", ["-c", command], cwd: root, timeout: configuration.limits.timeoutSeconds)
                 results.append(DiagnosticCheckResult(command: command, status: result.status, output: result.output))
             }
             return results

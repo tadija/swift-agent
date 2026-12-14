@@ -137,4 +137,12 @@ final class CLIHelpTests: XCTestCase {
             XCTAssertTrue(runHelp.contains(option), "Missing option \(option) from 'run --help'")
         }
     }
+
+    func testRunDurationFormatting() {
+        XCTAssertEqual(AgentCLI.formatDuration(0.04), "0.0s")
+        XCTAssertEqual(AgentCLI.formatDuration(12.34), "12.3s")
+        XCTAssertEqual(AgentCLI.formatDuration(59.9), "59.9s")
+        XCTAssertEqual(AgentCLI.formatDuration(245), "4m 05s")
+        XCTAssertEqual(AgentCLI.formatDuration(3723.4), "1h 02m 03s")
+    }
 }

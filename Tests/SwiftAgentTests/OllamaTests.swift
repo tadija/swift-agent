@@ -349,6 +349,94 @@ final class OllamaTests: RepositoryTestCase {
         await assertThrowsAsync { try await tools.execute("move_file", arguments: ["from": "value.txt", "to": "other.txt"]) }
     }
 
+    func testFallbackFileListingSupportsSingleFileSkipsBuildDirsAndIgnoresSymlinks() async throws {
+        let fm = FileManager.default
+        let plain = temporary.appendingPathComponent("plain-workspace")
+        let outside = temporary.appendingPathComponent("external-material")
+        try fm.createDirectory(at: plain.appendingPathComponent("notes"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: plain.appendingPathComponent(".build"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+
+        try write("notes/guide.txt", "needle in guide\n", at: plain)
+        try write("notes/z-after.txt", "after sibling\n", at: plain)
+        try write("build", "regular file named build\n", at: plain)
+        try write(".build/cache.txt", "needle in cache\n", at: plain)
+        try write("secret.txt", "needle outside\n", at: outside)
+
+        try fm.createSymbolicLink(at: plain.appendingPathComponent("ext-dir"), withDestinationURL: outside)
+        try fm.createSymbolicLink(
+            at: plain.appendingPathComponent("ext-file.txt"), withDestinationURL: outside.appendingPathComponent("secret.txt"))
+        try fm.createSymbolicLink(
+            at: plain.appendingPathComponent("internal-file.txt"),
+            withDestinationURL: plain.appendingPathComponent("notes/guide.txt"))
+        try fm.createSymbolicLink(
+            at: plain.appendingPathComponent("internal-dir"), withDestinationURL: plain.appendingPathComponent("notes"))
+        try fm.createSymbolicLink(
+            at: plain.appendingPathComponent("broken-link"),
+            withDestinationURL: temporary.appendingPathComponent("missing/very/long/nonexistent/target"))
+        try fm.createSymbolicLink(
+            at: plain.appendingPathComponent("notes/a-link"), withDestinationURL: outside.appendingPathComponent("secret.txt"))
+
+        let plainTools = WorkspaceTools(root: plain, protectedPaths: [], deadline: ProcessInfo.processInfo.systemUptime + 10)
+        let plainAll = try await plainTools.execute("list_files", arguments: [:])
+        XCTAssertEqual(plainAll, "notes/guide.txt\nnotes/z-after.txt")
+        let plainSingle = try await plainTools.execute("list_files", arguments: ["path": "notes/guide.txt"])
+        XCTAssertEqual(plainSingle, "notes/guide.txt")
+        let plainSingleSearch = try await plainTools.execute(
+            "search", arguments: ["query": "needle", "path": "notes/guide.txt"])
+        XCTAssertEqual(plainSingleSearch, "notes/guide.txt:1: needle in guide")
+        let buildDirList = try await plainTools.execute("list_files", arguments: ["path": ".build"])
+        XCTAssertEqual(buildDirList, "")
+        let buildFileList = try await plainTools.execute("list_files", arguments: ["path": ".build/cache.txt"])
+        XCTAssertEqual(buildFileList, "")
+        let plainSearch = try await plainTools.execute("search", arguments: ["query": "needle"])
+        XCTAssertEqual(plainSearch, "notes/guide.txt:1: needle in guide")
+
+        // IO mode also uses the filesystem enumerator even inside a Git repository.
+        try fm.createDirectory(at: checkout.appendingPathComponent("output"), withIntermediateDirectories: true)
+        try write("output/report.txt", "summary needle\n")
+        let ioTools = WorkspaceTools(
+            root: checkout, protectedPaths: [], deadline: ProcessInfo.processInfo.systemUptime + 10, mode: .io)
+        let ioSingle = try await ioTools.execute("list_files", arguments: ["path": "output/report.txt"])
+        XCTAssertEqual(ioSingle, "output/report.txt")
+        let ioSearch = try await ioTools.execute("search", arguments: ["query": "needle", "path": "output/report.txt"])
+        XCTAssertEqual(ioSearch, "output/report.txt:1: summary needle")
+    }
+
+    func testNativeAdaptersAcceptNullToolCallsAndRejectMalformedToolCalls() async throws {
+        var openAIConfig = Configuration(agent: .testAgent)
+        openAIConfig.providers.openai.model = "local-coder"
+        var openAI = OpenAIAdapter(configuration: openAIConfig)
+        openAI.request = { _, _, _ in
+            ["choices": [["message": ["role": "assistant", "content": "Done", "tool_calls": NSNull()]]]]
+        }
+        let openAIResult = try await openAI.run(prompt: "test", cwd: checkout, timeout: 10)
+        XCTAssertEqual(openAIResult.status, 0)
+        XCTAssertEqual(openAIResult.output, "Done")
+
+        openAI.request = { _, _, _ in
+            ["choices": [["message": ["role": "assistant", "content": "Done", "tool_calls": "invalid"]]]]
+        }
+        let malformedOpenAI = openAI
+        await assertThrowsAsync { try await malformedOpenAI.run(prompt: "test", cwd: self.checkout, timeout: 10) }
+
+        var ollamaConfig = Configuration(agent: .testAgent)
+        ollamaConfig.providers.ollama.model = "fixture"
+        var ollama = OllamaAdapter(configuration: ollamaConfig)
+        ollama.request = { _, _, _ in
+            ["done": true, "message": ["role": "assistant", "content": "Done", "tool_calls": NSNull()]]
+        }
+        let ollamaResult = try await ollama.run(prompt: "test", cwd: checkout, timeout: 10)
+        XCTAssertEqual(ollamaResult.status, 0)
+        XCTAssertEqual(ollamaResult.output, "Done")
+
+        ollama.request = { _, _, _ in
+            ["done": true, "message": ["role": "assistant", "content": "Done", "tool_calls": "invalid"]]
+        }
+        let malformedOllama = ollama
+        await assertThrowsAsync { try await malformedOllama.run(prompt: "test", cwd: self.checkout, timeout: 10) }
+    }
+
     private static func call(_ name: String, _ arguments: [String: Any]) -> [String: Any] {
         ["function": ["name": name, "arguments": arguments]]
     }

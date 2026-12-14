@@ -29,8 +29,9 @@ swag doctor --check
 ```
 
 Changes stay local by default—isolated worktrees in Git repos, direct edits in
-ordinary directories. Pass `--verbose` to stream live harness output, `--sandbox
-workspace` to confine writes, or run `swag <command> --help` for full options.
+ordinary directories. Pass `--verbose` to print full per-iteration commit
+messages, `--sandbox workspace` to confine writes, or run `swag <command> --help`
+for full options.
 See [configuration](Docs/Configuration.md) (and
 [swag-complete.json](Docs/Examples/swag-complete.json)) for checks and delivery,
 and [operations](Docs/Operations.md) for monitoring, schedules, and recovery.

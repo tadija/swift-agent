@@ -144,7 +144,7 @@ public final class Runner {
             selectedHarnesses = provided
         } else {
             selectedHarnesses = try await Harnesses.selectAll(
-                configuration: configuration, directory: request.directory, yolo: request.yolo)
+                configuration: configuration, directory: repo.root, yolo: request.yolo)
         }
         let harnesses = selectedHarnesses
         guard !harnesses.isEmpty else { throw AgentError.message("At least one harness is required") }

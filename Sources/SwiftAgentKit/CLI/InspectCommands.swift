@@ -80,15 +80,18 @@ extension AgentCLI {
         let (format, remaining) = try CLIOptions.extractFormat(from: Array(args.dropFirst()))
         guard remaining.isEmpty else { throw AgentError.message("Use harness or harness --format json") }
         let configuration: Configuration
+        let probeDirectory: URL
         if let repository = try? Workspace(at: directory) {
             configuration = try Configuration.load(workspace: repository, agent: agent)
+            probeDirectory = repository.root
         } else {
             configuration = Configuration(agent: agent)
+            probeDirectory = directory
         }
         var statuses: [HarnessStatusReport] = []
         for adapter in Harnesses.inspectable(configuration: configuration) {
             do {
-                try await adapter.detect(in: directory)
+                try await adapter.detect(in: probeDirectory)
                 statuses.append(HarnessStatusReport(name: adapter.name, available: true, detail: nil))
             } catch {
                 statuses.append(HarnessStatusReport(name: adapter.name, available: false, detail: String(describing: error)))
@@ -112,22 +115,23 @@ extension AgentCLI {
         let runChecks = remaining == ["--check"]
         guard remaining.isEmpty || runChecks else { throw AgentError.message("Use doctor [--check] [--format json]") }
         let diagnostics = try await runner.diagnose(at: directory)
+        let workspaceRoot = diagnostics.workspaceRoot
         let configuration = diagnostics.configuration
-        if format == .text { warnIfVerificationIsUnset(configuration, directory: directory, agent: agent) }
-        let verificationCommands = configuration.verificationCommands(at: directory)
+        if format == .text { warnIfVerificationIsUnset(configuration, directory: workspaceRoot, agent: agent) }
+        let verificationCommands = configuration.verificationCommands(at: workspaceRoot)
         let baselineCommands = configuration.baseline ?? verificationCommands
         var baselineResults: [DiagnosticCheckResult]?
         var verificationResults: [DiagnosticCheckResult]?
         var exitCode: Int32 = 0
         if runChecks {
-            let results = try await runner.diagnoseChecks(at: directory, configuration: configuration)
+            let results = try await runner.diagnoseChecks(at: workspaceRoot, configuration: configuration)
             baselineResults = results.baseline
             verificationResults = results.verification
             if (results.baseline + results.verification).contains(where: { $0.status != 0 }) { exitCode = 1 }
         }
         if format == .json {
             let report = DoctorReport(
-                workspace: directory.path, isGit: diagnostics.isGit, harnesses: diagnostics.harnesses,
+                workspace: workspaceRoot.path, isGit: diagnostics.isGit, harnesses: diagnostics.harnesses,
                 reviewer: diagnostics.reviewer, baseline: baselineCommands, verification: verificationCommands,
                 baselineResults: baselineResults?.map {
                     DiagnosticCheckReport(command: $0.command, status: $0.status, output: $0.output)

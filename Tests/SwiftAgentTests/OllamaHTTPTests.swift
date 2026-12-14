@@ -179,6 +179,64 @@ final class OllamaHTTPTests: XCTestCase {
         XCTAssertEqual(usage["prompt_tokens"] as? Int, 210)
         XCTAssertEqual(usage["completion_tokens"] as? Int, 34)
     }
+
+    func testNullErrorFieldsAreIgnoredAcrossJSONAndStreamingResponses() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockURLProtocol.self]
+
+        MockURLProtocol.handler = { request, client, stub in
+            client.urlProtocol(
+                stub, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(stub, didLoad: Data(#"{"ok":true,"error":null}"#.utf8))
+            client.urlProtocolDidFinishLoading(stub)
+        }
+        let jsonResult = try await HTTPTransport.post(
+            provider: "Ollama", host: "http://127.0.0.1:11434", endpoint: "api/show", body: [:], timeout: 2,
+            configuration: config, maxRetries: 0)
+        XCTAssertEqual(jsonResult["ok"] as? Bool, true)
+
+        MockURLProtocol.handler = { request, client, stub in
+            client.urlProtocol(
+                stub, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                cacheStoragePolicy: .notAllowed)
+            let chunk = #"{"done":true,"error":null,"message":{"role":"assistant","content":"ok"}}"# + "\n"
+            client.urlProtocol(stub, didLoad: Data(chunk.utf8))
+            client.urlProtocolDidFinishLoading(stub)
+        }
+        let ndjsonResult = try await HTTPTransport.postNDJSONStream(
+            provider: "Ollama", host: "http://127.0.0.1:11434", endpoint: "api/chat", body: ["stream": true], timeout: 2,
+            configuration: config, maxRetries: 0)
+        XCTAssertEqual((ndjsonResult["message"] as? [String: Any])?["content"] as? String, "ok")
+
+        MockURLProtocol.handler = { request, client, stub in
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!
+            client.urlProtocol(stub, didReceive: response, cacheStoragePolicy: .notAllowed)
+            let body = "data: " + #"{"error":null,"choices":[{"delta":{"content":"ok"}}]}"# + "\n\ndata: [DONE]\n\n"
+            client.urlProtocol(stub, didLoad: Data(body.utf8))
+            client.urlProtocolDidFinishLoading(stub)
+        }
+        let sseResult = try await HTTPTransport.postOpenAISSEStream(
+            provider: "OpenAI", host: "http://127.0.0.1:8080/v1", endpoint: "chat/completions", body: ["stream": true],
+            timeout: 2, configuration: config, maxRetries: 0)
+        let sseChoices = try XCTUnwrap(sseResult["choices"] as? [[String: Any]])
+        XCTAssertEqual((sseChoices.first?["message"] as? [String: Any])?["content"] as? String, "ok")
+
+        MockURLProtocol.handler = { request, client, stub in
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+            client.urlProtocol(stub, didReceive: response, cacheStoragePolicy: .notAllowed)
+            let body = #"{"error":null,"choices":[{"message":{"role":"assistant","content":"ok","tool_calls":null}}]}"#
+            client.urlProtocol(stub, didLoad: Data(body.utf8))
+            client.urlProtocolDidFinishLoading(stub)
+        }
+        let fallbackResult = try await HTTPTransport.postOpenAISSEStream(
+            provider: "OpenAI", host: "http://127.0.0.1:8080/v1", endpoint: "chat/completions", body: ["stream": true],
+            timeout: 2, configuration: config, maxRetries: 0)
+        let fallbackChoices = try XCTUnwrap(fallbackResult["choices"] as? [[String: Any]])
+        XCTAssertEqual((fallbackChoices.first?["message"] as? [String: Any])?["content"] as? String, "ok")
+    }
 }
 
 private final class MockURLProtocol: URLProtocol {

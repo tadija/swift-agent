@@ -145,8 +145,9 @@ final class ReviewExecutionTests: RepositoryTestCase {
             harness: FakeHarness { cwd in
                 try self.write("value.txt", "after\n", at: cwd)
                 return CommandResult(
-                    status: 0, output: "Update value\nwarning: stderr noise", stdout: "Update value\n",
-                    stderr: "warning: stderr noise", timedOut: false)
+                    status: 0, output: "Update value\nwarning: stderr noise",
+                    stdout: "Update value\n\n- Preserve verification details\n", stderr: "warning: stderr noise",
+                    timedOut: false)
             }, dataDirectory: data,
             reviewer: FakeHarness { _ in
                 CommandResult(
@@ -156,6 +157,8 @@ final class ReviewExecutionTests: RepositoryTestCase {
         XCTAssertEqual(record.outcome, .committed, record.detail ?? "")
         XCTAssertEqual(record.review?.reason, "Verified fenced verdict")
         XCTAssertEqual(try git(["log", "-1", "--format=%s", record.branch]), "swag: Update value")
+        XCTAssertEqual(
+            try git(["log", "-1", "--format=%B", record.branch]), "swag: Update value\n\n- Preserve verification details")
     }
 
     func testProgressOutputIdentifiesHarnessReviewerAndSkipReason() async throws {

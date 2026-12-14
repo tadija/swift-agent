@@ -237,6 +237,36 @@ final class WorkspaceTests: RepositoryTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: outside.appendingPathComponent("output").path))
     }
 
+    func testGitIOSymlinkSeedOutputParentIsRejected() async throws {
+        let outside = temporary.appendingPathComponent("outside-seed")
+        try FileManager.default.createDirectory(at: outside.appendingPathComponent("output"), withIntermediateDirectories: true)
+        try write("output/secret.txt", "outside-secret", at: outside)
+        try FileManager.default.createSymbolicLink(at: checkout.appendingPathComponent("linked"), withDestinationURL: outside)
+        var config = configuration(.git, io: true)
+        config.git.branch = "main"
+        config.modes.io.outputDir = "linked/output"
+        let record = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { _ in
+                XCTFail("Symlink seed output path invoked harness")
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertFalse(record.succeeded)
+        XCTAssertTrue(record.detail?.contains("symlink") == true, record.detail ?? "")
+        XCTAssertEqual(try git(["rev-list", "--all", "--count"]), "1")
+    }
+
+    func testValidatePathRejectsEscapeOutsideRoot() throws {
+        let escaped = checkout.appendingPathComponent("../outside/output")
+        XCTAssertThrowsError(try WorkspaceFiles.validatePath(escaped, within: checkout))
+        let sibling = temporary.appendingPathComponent("other/output")
+        XCTAssertThrowsError(try WorkspaceFiles.validatePath(sibling, within: checkout))
+        let valid = checkout.appendingPathComponent("nested/output")
+        XCTAssertNoThrow(try WorkspaceFiles.validatePath(valid, within: checkout))
+        let trailingSlashRoot = URL(fileURLWithPath: checkout.path + "/", isDirectory: true)
+        XCTAssertNoThrow(try WorkspaceFiles.validatePath(valid, within: trailingSlashRoot))
+    }
+
     func testGitIOConsumesUntrackedIgnoredInputWithoutDeliveringIt() async throws {
         try write(".gitignore", "input/\n")
         try git(["add", ".gitignore"])

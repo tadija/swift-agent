@@ -108,11 +108,7 @@ do {
             """
     }
     let output = URL(fileURLWithPath: args[3])
-    let data = Data((source + "\n").utf8)
-    if (try? Data(contentsOf: output)) != data {
-        try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: output, options: .atomic)
-    }
+    try writeGenerated(source + "\n", to: output)
 } catch {
     FileHandle.standardError.write(Data("TemplateGenerator: \(error)\n".utf8))
     exit(1)

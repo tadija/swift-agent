@@ -2,6 +2,9 @@
 {{mode_contract}}
 {{delivery}}
 
+# Response format
+{{response}}
+
 # Mission
 {{mission}}
 

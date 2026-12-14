@@ -87,7 +87,7 @@ public enum AgentCLI {
                 Execution & output:
                   --sandbox MODE                    off (default) or workspace OS write sandbox
                   --skip-checks                     Skip both baseline and verification commands
-                  --verbose                         Stream live harness output to stderr
+                  --verbose                         Print full commit messages per iteration
                   --format FORMAT                   text (default) or jsonl lifecycle events
 
                 Defaults:

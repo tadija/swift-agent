@@ -126,6 +126,8 @@ grep -q 'Harness' "$fixture/progress"
 grep -q 'Verification' "$fixture/progress"
 grep -q 'Time: .*Harness: .*Verification:' "$fixture/run"
 grep -q 'committed on swag/project' "$fixture/run"
+grep -q '^Commit: swag: ' "$fixture/run"
+grep -q '^Started .*, finished .* (total .*)\.$' "$fixture/run"
 grep -q 'Outcome: committed' "$fixture/status"
 [ "$(git rev-list --all --count)" = 2 ]
 [ "$(cat value.txt)" = 'uncommitted user work' ]
@@ -262,6 +264,8 @@ grep -q -- "--count '3'" "$XDG_DATA_HOME/swag/schedules/$schedule_id.sh"
 [ ! -s "$fixture/schedules" ]
 "$agent" doctor --check > "$fixture/doctor-check"
 grep -q '\[verification\] test -s value.txt: exit 0' "$fixture/doctor-check"
+(cd nested && "$agent" doctor --check) > "$fixture/doctor-check-nested"
+grep -q '\[verification\] test -s value.txt: exit 0' "$fixture/doctor-check-nested"
 if "$agent" run --until 25:00 > "$fixture/invalid" 2>&1; then exit 1; fi
 if "$agent" stop > "$fixture/stop" 2>&1; then exit 1; fi
 printf '%s\n' '{"baseline":[],"verification":[]}' > swag.json
@@ -303,6 +307,11 @@ printf '%s\n' 'Fixture manifest for detection only' > Package.swift
 "$agent" doctor > "$fixture/doctor-swift" 2> "$fixture/doctor-swift-stderr"
 grep -q 'Verification: swift test (automatic)' "$fixture/doctor-swift"
 if grep -q 'No verification configured' "$fixture/doctor-swift-stderr"; then exit 1; fi
+(cd nested && "$agent" doctor) > "$fixture/doctor-swift-nested" 2> "$fixture/doctor-swift-nested-stderr"
+grep -q 'Verification: swift test (automatic)' "$fixture/doctor-swift-nested"
+if grep -q 'No verification configured' "$fixture/doctor-swift-nested-stderr"; then exit 1; fi
+(cd nested && "$agent" doctor --format json) > "$fixture/doctor-swift-nested-json"
+grep -q '"swift test"' "$fixture/doctor-swift-nested-json"
 printf '%s\n' '{"verification":[]}' > swag.json
 "$agent" doctor > "$fixture/doctor-swift-skipped" 2> "$fixture/doctor-swift-skipped-stderr"
 grep -q 'Verification: skipped' "$fixture/doctor-swift-skipped"
