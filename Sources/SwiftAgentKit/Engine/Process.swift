@@ -67,6 +67,7 @@ public enum ExecutionContext {
     @TaskLocal static var cancellationNotifier: CancellationNotifier?
     @TaskLocal static var onOutput: (@Sendable (String) -> Void)?
     @TaskLocal static var sandboxMode: SandboxMode = .off
+    @TaskLocal static var sandboxImage: String?
     public static var isCancellationRequested: Bool {
         Task.isCancelled || (cancellationNotifier?.isCancelled == true) || isRequested()
             || stopFile.map { FileManager.default.fileExists(atPath: $0.path) } == true

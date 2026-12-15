@@ -8,7 +8,7 @@ accepted changes. Improve a project, refine artifacts, or process queued tasks i
 a Git repository or an ordinary directory.
 
 Choose Codex, Claude Code, Pi, OpenCode, Gemini, Antigravity, Copilot,
-native [Ollama](Docs/Configuration.md#ollama) or [OpenAI](Docs/Configuration.md#openai-compatible-endpoints), or any custom tools. 
+native [Ollama](Docs/Configuration.md#ollama), [OpenAI](Docs/Configuration.md#openai-compatible-endpoints), or [Anthropic](Docs/Configuration.md#anthropic-messages-api), or any custom tools. 
 The toolkit has no external Swift package dependencies.
 
 [Install SwiftAgent](Docs/Installation.md) with Homebrew, a binary download, or a source build.
@@ -30,8 +30,8 @@ swag doctor --check
 
 Changes stay local by default—isolated worktrees in Git repos, direct edits in
 ordinary directories. Pass `--verbose` to print full per-iteration commit
-messages, `--sandbox workspace` to confine writes, or run `swag <command> --help`
-for full options.
+messages, `--stream` to stream live harness/provider output, `--sandbox workspace|strict|container`
+to confine execution, or run `swag <command> --help` for full options.
 See [configuration](Docs/Configuration.md) (and
 [swag-complete.json](Docs/Examples/swag-complete.json)) for checks and delivery,
 and [operations](Docs/Operations.md) for monitoring, schedules, and recovery.
@@ -82,9 +82,11 @@ swag run --mission documentation --delivery git --action pr --forge auto
 swag run --mission documentation --count 6 --harness codex,claude --reviewer gemini
 swag run --mission code-review --sandbox workspace --format jsonl
 
-# Schedule daily runs with native launchd/systemd timers.
-swag schedule add --at 02:00 --duration 2h --mission documentation --count 5
+# Schedule daily or weekday runs with native launchd/systemd timers.
+swag schedule add --at 02:00 --days weekdays --duration 2h --mission documentation --count 5
 swag schedule install <schedule-id>
+swag schedule status
+swag schedule logs <schedule-id> --tail 50
 ```
 
 See [workflows](Docs/Workflows.md) for IO directories, task queues, independent

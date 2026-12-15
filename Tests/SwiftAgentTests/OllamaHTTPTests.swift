@@ -27,7 +27,7 @@ final class OllamaHTTPTests: XCTestCase {
         let response = try await HTTPTransport.post(
             provider: "Ollama", host: "http://192.168.1.50:11434", endpoint: "api/show", body: ["model": "fixture"], timeout: 2,
             configuration: config, maxRetries: 0)
-        XCTAssertEqual(response["capabilities"] as? [String], ["tools"])
+        XCTAssertEqual(response["capabilities"]?.arrayValue?.compactMap(\.stringValue), ["tools"])
     }
 
     func testHTTPErrorsUseProviderNameAndDoNotRetryClientErrors() async throws {
@@ -87,7 +87,7 @@ final class OllamaHTTPTests: XCTestCase {
             provider: "OpenAI", host: "http://127.0.0.1:8080/v1", endpoint: "chat/completions", body: [:], timeout: 5,
             configuration: config, maxRetries: 3, baseDelay: 0.01)
         XCTAssertEqual(attempts.value, 3)
-        XCTAssertEqual(result["ok"] as? Bool, true)
+        XCTAssertEqual(result["ok"]?.boolValue, true)
     }
 
     func testStalledRequestsRespectTimeoutAndCancellation() async throws {
@@ -132,13 +132,13 @@ final class OllamaHTTPTests: XCTestCase {
         let result = try await HTTPTransport.postNDJSONStream(
             provider: "Ollama", host: "http://127.0.0.1:11434", endpoint: "api/chat", body: ["stream": true], timeout: 5,
             configuration: config, maxRetries: 0)
-        XCTAssertEqual(result["done"] as? Bool, true)
-        XCTAssertEqual(result["prompt_eval_count"] as? Int, 120)
-        XCTAssertEqual(result["eval_count"] as? Int, 45)
-        let message = try XCTUnwrap(result["message"] as? [String: Any])
-        XCTAssertEqual(message["content"] as? String, "Hello world!")
-        XCTAssertEqual(message["thinking"] as? String, "Think ")
-        XCTAssertEqual((message["tool_calls"] as? [[String: Any]])?.count, 1)
+        XCTAssertEqual(result["done"]?.boolValue, true)
+        XCTAssertEqual(result["prompt_eval_count"]?.intValue, 120)
+        XCTAssertEqual(result["eval_count"]?.intValue, 45)
+        let message = try XCTUnwrap(result["message"]?.objectValue)
+        XCTAssertEqual(message["content"]?.stringValue, "Hello world!")
+        XCTAssertEqual(message["thinking"]?.stringValue, "Think ")
+        XCTAssertEqual(message["tool_calls"]?.arrayValue?.count, 1)
     }
 
     func testPostOpenAISSEStreamAccumulatesContentToolCallDeltasAndUsage() async throws {
@@ -166,18 +166,73 @@ final class OllamaHTTPTests: XCTestCase {
         let result = try await HTTPTransport.postOpenAISSEStream(
             provider: "OpenAI", host: "http://127.0.0.1:8080/v1", endpoint: "chat/completions", body: ["stream": true],
             timeout: 5, configuration: config, maxRetries: 0)
-        let choices = try XCTUnwrap(result["choices"] as? [[String: Any]])
-        let message = try XCTUnwrap(choices.first?["message"] as? [String: Any])
-        XCTAssertEqual(message["content"] as? String, "Inspecting file")
-        let calls = try XCTUnwrap(message["tool_calls"] as? [[String: Any]])
+        let choices = try XCTUnwrap(result["choices"]?.arrayValue)
+        let message = try XCTUnwrap(choices.first?["message"]?.objectValue)
+        XCTAssertEqual(message["content"]?.stringValue, "Inspecting file")
+        let calls = try XCTUnwrap(message["tool_calls"]?.arrayValue)
         XCTAssertEqual(calls.count, 1)
-        XCTAssertEqual(calls[0]["id"] as? String, "call_42")
-        let fn = try XCTUnwrap(calls[0]["function"] as? [String: Any])
-        XCTAssertEqual(fn["name"] as? String, "read_file")
-        XCTAssertEqual(fn["arguments"] as? String, #"{"path":"value.txt"}"#)
-        let usage = try XCTUnwrap(result["usage"] as? [String: Any])
-        XCTAssertEqual(usage["prompt_tokens"] as? Int, 210)
-        XCTAssertEqual(usage["completion_tokens"] as? Int, 34)
+        XCTAssertEqual(calls[0]["id"]?.stringValue, "call_42")
+        let fn = try XCTUnwrap(calls[0]["function"]?.objectValue)
+        XCTAssertEqual(fn["name"]?.stringValue, "read_file")
+        XCTAssertEqual(fn["arguments"]?.stringValue, #"{"path":"value.txt"}"#)
+        let usage = try XCTUnwrap(result["usage"]?.objectValue)
+        XCTAssertEqual(usage["prompt_tokens"]?.intValue, 210)
+        XCTAssertEqual(usage["completion_tokens"]?.intValue, 34)
+    }
+
+    func testPostAnthropicSSEStreamAccumulatesTextToolUseAndUsage() async throws {
+        final class Collector: @unchecked Sendable {
+            private let lock = NSLock()
+            private var parts: [String] = []
+            func append(_ s: String) { lock.withLock { parts.append(s) } }
+            var values: [String] { lock.withLock { parts } }
+        }
+        let collector = Collector()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockURLProtocol.self]
+        MockURLProtocol.handler = { request, client, stub in
+            XCTAssertEqual(request.url?.absoluteString, "http://127.0.0.1:8080/v1/messages")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "anthropic-version"), "2023-06-01")
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!
+            client.urlProtocol(stub, didReceive: response, cacheStoragePolicy: .notAllowed)
+            let chunks = [
+                "event: message_start\ndata: " + #"{"type":"message_start","message":{"usage":{"input_tokens":180}}}"# + "\n\n",
+                "event: content_block_start\ndata: "
+                    + #"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"# + "\n\n",
+                "event: content_block_delta\ndata: "
+                    + #"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Checking "}}"# + "\n\n",
+                "event: content_block_delta\ndata: "
+                    + #"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"file"}}"# + "\n\n",
+                "event: content_block_start\ndata: "
+                    + #"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"read_file","input":{}}}"#
+                    + "\n\n",
+                "event: content_block_delta\ndata: "
+                    + #"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"path\":"}}"#
+                    + "\n\n",
+                "event: content_block_delta\ndata: "
+                    + #"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"\"value.txt\"}"}}"#
+                    + "\n\n",
+                "event: message_delta\ndata: " + #"{"type":"message_delta","usage":{"output_tokens":42}}"# + "\n\n",
+                "event: message_stop\ndata: " + #"{"type":"message_stop"}"# + "\n\n",
+            ]
+            for chunk in chunks { client.urlProtocol(stub, didLoad: Data(chunk.utf8)) }
+            client.urlProtocolDidFinishLoading(stub)
+        }
+        let result = try await ExecutionContext.$onOutput.withValue({ collector.append($0) }) {
+            try await HTTPTransport.postAnthropicSSEStream(
+                provider: "Anthropic", host: "http://127.0.0.1:8080/v1", endpoint: "messages", body: ["stream": true],
+                timeout: 5, configuration: config, headers: ["anthropic-version": "2023-06-01"], maxRetries: 0)
+        }
+        XCTAssertEqual(collector.values, ["Checking ", "file"])
+        let content = try XCTUnwrap(result["content"]?.arrayValue)
+        XCTAssertEqual(content.count, 2)
+        XCTAssertEqual(content[0]["text"]?.stringValue, "Checking file")
+        XCTAssertEqual(content[1]["id"]?.stringValue, "toolu_1")
+        XCTAssertEqual(content[1]["name"]?.stringValue, "read_file")
+        XCTAssertEqual(content[1]["input"]?["path"]?.stringValue, "value.txt")
+        XCTAssertEqual(result["usage"]?["input_tokens"]?.intValue, 180)
+        XCTAssertEqual(result["usage"]?["output_tokens"]?.intValue, 42)
     }
 
     func testNullErrorFieldsAreIgnoredAcrossJSONAndStreamingResponses() async throws {
@@ -194,7 +249,7 @@ final class OllamaHTTPTests: XCTestCase {
         let jsonResult = try await HTTPTransport.post(
             provider: "Ollama", host: "http://127.0.0.1:11434", endpoint: "api/show", body: [:], timeout: 2,
             configuration: config, maxRetries: 0)
-        XCTAssertEqual(jsonResult["ok"] as? Bool, true)
+        XCTAssertEqual(jsonResult["ok"]?.boolValue, true)
 
         MockURLProtocol.handler = { request, client, stub in
             client.urlProtocol(
@@ -207,7 +262,7 @@ final class OllamaHTTPTests: XCTestCase {
         let ndjsonResult = try await HTTPTransport.postNDJSONStream(
             provider: "Ollama", host: "http://127.0.0.1:11434", endpoint: "api/chat", body: ["stream": true], timeout: 2,
             configuration: config, maxRetries: 0)
-        XCTAssertEqual((ndjsonResult["message"] as? [String: Any])?["content"] as? String, "ok")
+        XCTAssertEqual(ndjsonResult["message"]?["content"]?.stringValue, "ok")
 
         MockURLProtocol.handler = { request, client, stub in
             let response = HTTPURLResponse(
@@ -220,8 +275,8 @@ final class OllamaHTTPTests: XCTestCase {
         let sseResult = try await HTTPTransport.postOpenAISSEStream(
             provider: "OpenAI", host: "http://127.0.0.1:8080/v1", endpoint: "chat/completions", body: ["stream": true],
             timeout: 2, configuration: config, maxRetries: 0)
-        let sseChoices = try XCTUnwrap(sseResult["choices"] as? [[String: Any]])
-        XCTAssertEqual((sseChoices.first?["message"] as? [String: Any])?["content"] as? String, "ok")
+        let sseChoices = try XCTUnwrap(sseResult["choices"]?.arrayValue)
+        XCTAssertEqual(sseChoices.first?["message"]?["content"]?.stringValue, "ok")
 
         MockURLProtocol.handler = { request, client, stub in
             let response = HTTPURLResponse(
@@ -234,8 +289,89 @@ final class OllamaHTTPTests: XCTestCase {
         let fallbackResult = try await HTTPTransport.postOpenAISSEStream(
             provider: "OpenAI", host: "http://127.0.0.1:8080/v1", endpoint: "chat/completions", body: ["stream": true],
             timeout: 2, configuration: config, maxRetries: 0)
-        let fallbackChoices = try XCTUnwrap(fallbackResult["choices"] as? [[String: Any]])
-        XCTAssertEqual((fallbackChoices.first?["message"] as? [String: Any])?["content"] as? String, "ok")
+        let fallbackChoices = try XCTUnwrap(fallbackResult["choices"]?.arrayValue)
+        XCTAssertEqual(fallbackChoices.first?["message"]?["content"]?.stringValue, "ok")
+    }
+
+    func testStreamLineBufferSplitsChunksUTF8AndEnforcesLimit() {
+        var buffer = StreamLineBuffer(maxBytes: 64)
+        // Multi-byte UTF-8 emoji split across chunks + CRLF + trailing partial line.
+        let bytes = Array("line1\r\nhello 🌍\nlast".utf8)
+        let split = bytes.count / 2
+        var lines = buffer.append(Data(bytes[..<split]))
+        lines += buffer.append(Data(bytes[split...]))
+        if let tail = buffer.finish() { lines.append(tail) }
+        XCTAssertEqual(lines, ["line1", "hello 🌍", "last"])
+        XCTAssertFalse(buffer.exceededLimit)
+
+        var capped = StreamLineBuffer(maxBytes: 10)
+        XCTAssertEqual(capped.append(Data("12345\n".utf8)), ["12345"])
+        XCTAssertEqual(capped.append(Data("678901\n".utf8)), [])
+        XCTAssertTrue(capped.exceededLimit)
+        XCTAssertNil(capped.finish())
+    }
+
+    func testStreamingForwardsTextDeltasToExecutionContextOnOutputAndHonorsCancellationNotifier() async throws {
+        final class Collector: @unchecked Sendable {
+            private let lock = NSLock()
+            private var parts: [String] = []
+            func append(_ s: String) { lock.withLock { parts.append(s) } }
+            var values: [String] { lock.withLock { parts } }
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockURLProtocol.self]
+
+        let ollamaCollector = Collector()
+        MockURLProtocol.handler = { request, client, stub in
+            client.urlProtocol(
+                stub, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                cacheStoragePolicy: .notAllowed)
+            for chunk in [
+                #"{"done":false,"message":{"role":"assistant","content":"Hel"}}"# + "\n",
+                #"{"done":true,"message":{"role":"assistant","content":"lo"}}"# + "\n",
+            ] { client.urlProtocol(stub, didLoad: Data(chunk.utf8)) }
+            client.urlProtocolDidFinishLoading(stub)
+        }
+        _ = try await ExecutionContext.$onOutput.withValue({ ollamaCollector.append($0) }) {
+            try await HTTPTransport.postNDJSONStream(
+                provider: "Ollama", host: "http://127.0.0.1:11434", endpoint: "api/chat", body: ["stream": true], timeout: 5,
+                configuration: config, maxRetries: 0)
+        }
+        XCTAssertEqual(ollamaCollector.values, ["Hel", "lo"])
+
+        let openaiCollector = Collector()
+        MockURLProtocol.handler = { request, client, stub in
+            client.urlProtocol(
+                stub,
+                didReceive: HTTPURLResponse(
+                    url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!,
+                cacheStoragePolicy: .notAllowed)
+            for chunk in [
+                "data: " + #"{"choices":[{"delta":{"content":"Stream "}}]}"# + "\n\n",
+                "data: " + #"{"choices":[{"delta":{"content":"live"}}]}"# + "\n\n", "data: [DONE]\n\n",
+            ] { client.urlProtocol(stub, didLoad: Data(chunk.utf8)) }
+            client.urlProtocolDidFinishLoading(stub)
+        }
+        _ = try await ExecutionContext.$onOutput.withValue({ openaiCollector.append($0) }) {
+            try await HTTPTransport.postOpenAISSEStream(
+                provider: "OpenAI", host: "http://127.0.0.1:8080/v1", endpoint: "chat/completions", body: ["stream": true],
+                timeout: 5, configuration: config, maxRetries: 0)
+        }
+        XCTAssertEqual(openaiCollector.values, ["Stream ", "live"])
+
+        // Verify CancellationNotifier cancels stalled HTTP requests promptly without waiting for timeout.
+        MockURLProtocol.handler = { _, _, _ in }
+        let notifier = CancellationNotifier()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { notifier.cancel() }
+        let start = ProcessInfo.processInfo.systemUptime
+        await assertThrowsAsync {
+            try await ExecutionContext.$cancellationNotifier.withValue(notifier) {
+                _ = try await HTTPTransport.post(
+                    provider: "Ollama", host: "http://127.0.0.1:11434", endpoint: "api/chat", body: [:], timeout: 10,
+                    configuration: config, maxRetries: 0)
+            }
+        }
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 2.0)
     }
 }
 

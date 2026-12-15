@@ -88,14 +88,23 @@ extension AgentCLI {
             configuration = Configuration(agent: agent)
             probeDirectory = directory
         }
-        var statuses: [HarnessStatusReport] = []
-        for adapter in Harnesses.inspectable(configuration: configuration) {
-            do {
-                try await adapter.detect(in: probeDirectory)
-                statuses.append(HarnessStatusReport(name: adapter.name, available: true, detail: nil))
-            } catch {
-                statuses.append(HarnessStatusReport(name: adapter.name, available: false, detail: String(describing: error)))
+        let adapters = Harnesses.inspectable(configuration: configuration)
+        let statuses = await withTaskGroup(of: (Int, HarnessStatusReport).self) { group in
+            for (index, adapter) in adapters.enumerated() {
+                group.addTask {
+                    do {
+                        try await adapter.detect(in: probeDirectory)
+                        return (index, HarnessStatusReport(name: adapter.name, available: true, detail: nil))
+                    } catch {
+                        return (
+                            index, HarnessStatusReport(name: adapter.name, available: false, detail: String(describing: error))
+                        )
+                    }
+                }
             }
+            var ordered = [HarnessStatusReport?](repeating: nil, count: adapters.count)
+            for await (index, report) in group { ordered[index] = report }
+            return ordered.compactMap { $0 }
         }
         if format == .json {
             print(try CLIOptions.encodeJSON(statuses))

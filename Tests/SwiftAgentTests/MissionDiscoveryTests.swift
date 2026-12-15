@@ -94,4 +94,77 @@ final class MissionDiscoveryTests: RepositoryTestCase {
         XCTAssertThrowsError(try Missions.discover(workspace: Workspace(at: checkout)))
         XCTAssertThrowsError(try Missions.named("../escape", workspace: Workspace(at: checkout)))
     }
+
+    func testMissionFrontmatterParsesSummaryCriteriaModeAndRejectsUnknownKeys() throws {
+        let workspace = try Workspace(at: checkout)
+        let local = checkout.appendingPathComponent("missions")
+        try FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
+        let validFrontmatter = """
+            ---
+            summary: "Audit error handling"
+            completionCriteria: All error paths are covered by unit tests.
+            mode: standard
+            ---
+
+            # Audit
+
+            Inspect error paths and add missing unit tests.
+            """
+        try Data(validFrontmatter.utf8).write(to: local.appendingPathComponent("audit.md"))
+        let mission = try Missions.named("audit", workspace: workspace)
+        XCTAssertEqual(mission.summary, "Audit error handling")
+        XCTAssertEqual(mission.completionCriteria, "All error paths are covered by unit tests.")
+        XCTAssertEqual(mission.mode, .standard)
+        XCTAssertEqual(mission.markdown, "# Audit\n\nInspect error paths and add missing unit tests.")
+
+        // Explicit --prompt also parses frontmatter and allows runtime criteria override.
+        try write("custom-frontmatter.md", validFrontmatter)
+        var config = Configuration()
+        config.mission.prompt = "custom-frontmatter.md"
+        let resolved = try config.resolvedMission(workspace: workspace)
+        XCTAssertEqual(resolved.summary, "Audit error handling")
+        XCTAssertEqual(resolved.completionCriteria, "All error paths are covered by unit tests.")
+        config.mission.completionCriteria = "Runtime override"
+        XCTAssertEqual(try config.resolvedMission(workspace: workspace).completionCriteria, "Runtime override")
+
+        // Unknown keys and empty bodies are rejected.
+        try Data("---\nunknownKey: value\n---\nBody\n".utf8).write(to: local.appendingPathComponent("bad.md"))
+        XCTAssertThrowsError(try Missions.discover(workspace: workspace))
+        try FileManager.default.removeItem(at: local.appendingPathComponent("bad.md"))
+        try Data("---\nsummary: Only header\n---\n   \n".utf8).write(to: local.appendingPathComponent("empty-body.md"))
+        XCTAssertThrowsError(try Missions.discover(workspace: workspace))
+    }
+
+    func testMissionFrontmatterModeAppliesDuringExecution() async throws {
+        let local = checkout.appendingPathComponent("missions")
+        try FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: checkout.appendingPathComponent("input"), withIntermediateDirectories: true)
+        try write("input/source.txt", "hello")
+        let ioMission = """
+            ---
+            summary: Extract artifact
+            mode: io
+            completionCriteria: output/result.txt exists
+            ---
+
+            Write output/result.txt from input/source.txt.
+            """
+        try Data(ioMission.utf8).write(to: local.appendingPathComponent("extract.md"))
+        var config = Configuration(agent: .testAgent)
+        config.workspace.delivery = .local
+        config.mission.name = "extract"
+        config.verification = []
+        let renderedPrompt = try Runner(agent: .testAgent).prompt(at: checkout, configuration: config)
+        XCTAssertTrue(renderedPrompt.contains("input") && renderedPrompt.contains("output"))
+        let record = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                let source = try String(contentsOf: cwd.appendingPathComponent("input/source.txt"), encoding: .utf8)
+                try self.write("output/result.txt", source.uppercased() + "\n", at: cwd)
+                return CommandResult(status: 0, output: "Extract result\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
+            }, dataDirectory: data)
+        XCTAssertEqual(record.mode, .io)
+        XCTAssertEqual(record.outcome, .completed, record.detail ?? "")
+        XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent("output/result.txt"), encoding: .utf8), "HELLO\n")
+    }
 }

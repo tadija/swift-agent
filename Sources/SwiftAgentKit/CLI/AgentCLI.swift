@@ -1,10 +1,16 @@
 import Foundation
 import ProcessSupport
+#if os(Linux)
+    import Glibc
+#else
+    import Darwin
+#endif
 
 /// Shared command handling. The executable owns process termination and build metadata.
 public enum AgentCLI {
     static let allCommands: Set<String> = [
         "update", "init", "run", "config", "status", "history", "stop", "doctor", "harness", "mission", "task", "schedule",
+        "completion",
     ]
 
     static func helpText(agent: AgentDefinition, sourceUpdateEnabled: Bool, scaffoldingEnabled: Bool, help: CLIHelp) -> String {
@@ -23,7 +29,8 @@ public enum AgentCLI {
             "  doctor           Check workspace, mission, harness, and checks",
             "  mission          List discovered missions or print Markdown",
             "  task             Manage the workspace task queue", "  harness          List built-in harness availability",
-            "  schedule         Manage daily schedules and launchd/systemd timers",
+            "  schedule         Manage schedules and launchd/systemd timers",
+            "  completion       Print zsh, bash, or fish completion script",
             "  init             \(scaffoldingEnabled ? "Create runtime config (--preset), or scaffold an agent package (init NAME)" : "Create runtime configuration (--preset)")",
         ]
         if sourceUpdateEnabled { commandLines.append("  update           Update this executable from configured source") }
@@ -73,6 +80,9 @@ public enum AgentCLI {
                   --openai-model NAME               OpenAI-compatible chat model
                   --openai-host URL                 OpenAI-compatible base URL (default: https://api.openai.com/v1)
                   --openai-key-env NAME             Environment variable holding API key (default: OPENAI_API_KEY)
+                  --anthropic-model NAME            Anthropic Messages API model
+                  --anthropic-host URL              Anthropic API base URL (default: https://api.anthropic.com/v1)
+                  --anthropic-key-env NAME          Environment variable holding API key (default: ANTHROPIC_API_KEY)
                   --yolo                            Enable permissive harness permissions
 
                 Delivery & Git:
@@ -85,9 +95,10 @@ public enum AgentCLI {
                   --identity VALUE                  "Name <email>" or git for configured Git identity
 
                 Execution & output:
-                  --sandbox MODE                    off (default) or workspace OS write sandbox
+                  --sandbox MODE                    off (default), workspace, strict, or container sandbox
                   --skip-checks                     Skip both baseline and verification commands
-                  --verbose                         Print full commit messages per iteration
+                  --verbose                         Print full commit messages or local summaries per iteration
+                  --stream                          Stream live harness and model output to stderr
                   --format FORMAT                   text (default) or jsonl lifecycle events
 
                 Defaults:
@@ -173,17 +184,25 @@ public enum AgentCLI {
                 """
         case "schedule":
             return """
-                Usage: \(name) schedule <add|list|install|uninstall|remove> [options]
+                Usage: \(name) schedule <add|list|status|logs|install|uninstall|remove> [options]
 
-                Manage generated daily schedule files and native launchd/systemd timers.
+                Manage generated schedule files and native launchd/systemd timers.
 
                 Schedule subcommands:
-                  add --at HH:MM --duration DURATION [--mission NAME] [--count N] [--mode MODE] [--delivery DELIVERY] [--harness NAME] [--env-file PATH]
-                                                    Generate a daily schedule (host local time)
+                  add --at HH:MM --duration DURATION [--days DAYS] [--mission NAME] [--count N] [--mode MODE] [--delivery DELIVERY] [--harness NAME] [--env-file PATH]
+                                                    Generate a schedule (host local time; days: daily, weekdays, weekends, mon-fri, mon,wed,fri)
                   list [--format text|json]        List generated schedules
+                  status [ID] [--format text|json] Show installation status and log info
+                  logs ID [--tail N]               Print captured schedule log output
                   install ID                        Install and activate the native launchd/systemd timer
                   uninstall ID                      Deactivate and unload the native launchd/systemd timer
-                  remove ID                         Remove schedule files; unload native timers first
+                  remove ID                         Unload any active native timer and remove schedule files
+                """
+        case "completion":
+            return """
+                Usage: \(name) completion <zsh|bash|fish>
+
+                Print a shell completion script for \(name).
                 """
         case "init":
             if scaffoldingEnabled { return Scaffolding.help }
@@ -261,10 +280,29 @@ public enum AgentCLI {
             }
         }
         CLISignals.install()
-        return await ExecutionContext.$isRequested.withValue({ CLISignals.requested != 0 }) {
-            await execute(
-                agent: agent, arguments: arguments, version: version, sourceUpdate: sourceUpdate,
-                scaffoldingVersion: scaffoldingVersion, overview: overview, help: fullHelp, cliHelp: help)
+        let notifier = CancellationNotifier()
+        let signalQueue = DispatchQueue(label: "swag.cli.signals")
+        var sources: [DispatchSourceSignal] = []
+        for sig in [SIGINT, SIGTERM] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: signalQueue)
+            source.setEventHandler {
+                CLISignals.requested = sig
+                notifier.cancel()
+            }
+            source.resume()
+            sources.append(source)
+        }
+        defer {
+            for source in sources { source.cancel() }
+            CLISignals.install()
+        }
+        return await ExecutionContext.$cancellationNotifier.withValue(notifier) {
+            await ExecutionContext.$isRequested.withValue({ CLISignals.requested != 0 }) {
+                await execute(
+                    agent: agent, arguments: arguments, version: version, sourceUpdate: sourceUpdate,
+                    scaffoldingVersion: scaffoldingVersion, overview: overview, help: fullHelp, cliHelp: help)
+            }
         }
     }
 
@@ -274,7 +312,9 @@ public enum AgentCLI {
         if args.count == 2, allCommands.contains(args[0]) { return args[0] }
         if args.count == 3, args[0] == "mission", args[1] == "list" { return "mission" }
         if args.count == 3, args[0] == "task", ["list", "add", "retry", "skip"].contains(args[1]) { return "task" }
-        if args.count == 3, args[0] == "schedule", ["add", "list", "install", "uninstall", "remove"].contains(args[1]) {
+        if args.count == 3, args[0] == "schedule",
+            ["add", "list", "status", "logs", "install", "uninstall", "remove"].contains(args[1])
+        {
             return "schedule"
         }
         return nil
@@ -325,6 +365,7 @@ public enum AgentCLI {
                     args: args, directory: directory, agent: agent, runner: runner, writeEvent: writeEvent,
                     setStructured: { structuredOutput = $0 })
             case "schedule": try scheduleCommand(args: args, directory: directory, agent: agent)
+            case "completion": try completionCommand(args: args, agent: agent, sourceUpdateEnabled: sourceUpdate != nil)
             case "stop": try stopCommand(args: args, directory: directory, runner: runner)
             case "config": try configCommand(args: args, directory: directory, agent: agent, runner: runner)
             case "harness": try await harnessCommand(args: args, directory: directory, agent: agent)

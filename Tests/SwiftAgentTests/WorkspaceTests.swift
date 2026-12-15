@@ -350,4 +350,52 @@ final class WorkspaceTests: RepositoryTestCase {
         XCTAssertEqual(recovered.outcome, .interrupted)
         XCTAssertTrue(recovered.detail?.contains("Ordinary workspace edits may remain") == true)
     }
+
+    func testOrdinaryDirectoryEnforcesPatchGuardsAndProvidesUnifiedDiffToReviewer() async throws {
+        try ordinary()
+        var config = configuration()
+        config.verification = []
+
+        // Reviewer receives an actual unified diff of the modified text file, not just path names.
+        final class PromptBox: @unchecked Sendable { var text = "" }
+        let captured = PromptBox()
+        struct InspectingReviewer: HarnessAdapter {
+            let name = "reviewer"
+            let box: PromptBox
+            func detect(in directory: URL) async throws {}
+            func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult {
+                box.text = prompt
+                return CommandResult(status: 0, output: #"{"accepted":true,"reason":"Diff looks clean"}"#, timedOut: false)
+            }
+        }
+        let ok = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("value.txt", "after\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data, reviewer: InspectingReviewer(box: captured))
+        XCTAssertEqual(ok.outcome, .changed, ok.detail ?? "")
+        XCTAssertTrue(captured.text.contains("diff --git a/value.txt b/value.txt"), captured.text)
+        XCTAssertTrue(captured.text.contains("-before"), captured.text)
+        XCTAssertTrue(captured.text.contains("+after"), captured.text)
+
+        // Secret scanning also protects ordinary non-Git workspaces.
+        let blocked = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("leak.txt", "token=ghp_1234567890abcdef123456\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(blocked.outcome, .rejected)
+
+        // Binary writes in ordinary standard mode are also rejected for human review.
+        let binaryBlocked = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try Data([0x00, 0x01, 0x02, 0x03]).write(to: cwd.appendingPathComponent("blob.bin"))
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(binaryBlocked.outcome, .rejected)
+        XCTAssertTrue(binaryBlocked.detail?.contains("Binary changes require human review") == true)
+    }
 }

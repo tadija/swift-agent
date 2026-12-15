@@ -18,7 +18,7 @@ target branch. It does not invoke a harness. History changes after each iteratio
 Overrides passed to a previous `swag run --instructions` are not saved; this preview
 uses the current global and repository configuration.
 
-Automatic settings (such as `executor`, `reviewer`, `mission.name`, `mission.prompt`, `baseline`, `verification`, `workspace.inventorySkips`, `git.branch`, `git.base`, `providers.ollama.model`, and `providers.openai.model`) are written as `null`. For baseline and verification, `null` has the same automatic behavior as omitting the property; `[]` explicitly skips commands. The generated file uses built-in defaults (see [swag-defaults.json](Examples/swag-defaults.json)), independent of global settings, and its explicit values override global settings.
+Automatic settings (such as `executor`, `reviewer`, `mission.name`, `mission.prompt`, `baseline`, `verification`, `workspace.sandboxImage`, `workspace.inventorySkips`, `git.branch`, `git.base`, `providers.ollama.model`, `providers.openai.model`, `providers.anthropic.model`, and `limits.maxTokens`) are written as `null`. For baseline and verification, `null` has the same automatic behavior as omitting the property; `[]` explicitly skips commands. The generated file uses built-in defaults (see [swag-defaults.json](Examples/swag-defaults.json)), independent of global settings, and its explicit values override global settings.
 
 A minimal hand-written configuration also works (`//` and `/* ... */` comments are supported in `swag.json` and user `config.json`; see the [complete example](Examples/swag-complete.json) with every supported setting and custom `tools`):
 
@@ -31,7 +31,7 @@ A minimal hand-written configuration also works (`//` and `/* ... */` comments a
 
 | Setting | Default or behavior |
 | --- | --- |
-| `executor` | `null` (automatic discovery), a single harness name (`"codex"`), or an ordered array to rotate (`["codex", "claude"]`). Accepts built-ins (`codex`, `claude`, `pi`, `opencode`, `gemini`, `agy`, `copilot`, `ollama`, `openai`) or any tool defined in `tools`. Override with `--harness NAME[,NAME...]`. |
+| `executor` | `null` (automatic discovery), a single harness name (`"codex"`), or an ordered array to rotate (`["codex", "claude"]`). Accepts built-ins (`codex`, `claude`, `pi`, `opencode`, `gemini`, `agy`, `copilot`, `ollama`, `openai`, `anthropic`) or any tool defined in `tools`. Override with `--harness NAME[,NAME...]`. |
 | `reviewer` | `null` (disabled), or a single reviewer name selected independently of `executor` (built-in, provider, or `tools` entry); override with `--reviewer NAME`. |
 | `instructions` | Additional project preferences for the agent. Override for one run with `--instructions "..."`. |
 | `baseline` | Ordered shell commands before the harness. Defaults to the resolved `verification` commands. Set `[]` to skip baseline commands. |
@@ -41,9 +41,11 @@ A minimal hand-written configuration also works (`//` and `/* ... */` comments a
 | `mission.completionCriteria` | Optional completion criteria for finite missions (`--completion-criteria TEXT`). |
 | `workspace.mode` | `standard` (default), `io`, or `tasks`; override with `--mode`, independently of delivery. |
 | `workspace.delivery` | `local` by default, or an application default. `local` or `git`; override with `--delivery`. |
-| `workspace.sandbox` | `off` (default) or `workspace` for opt-in OS write sandboxing (`sandbox-exec` on macOS, `bwrap` on Linux) around harnesses, native `run_command`, and checks; override with `--sandbox`. |
+| `workspace.sandbox` | `off` (default), `workspace` (OS write confinement via `sandbox-exec` on macOS or `bwrap` on Linux), `strict` (adds credential read denylist and network denial on checks and native `run_command`), or `container` (Docker/Podman container isolation using `workspace.sandboxImage`); override with `--sandbox`. |
+| `workspace.sandboxImage` | `null`; required when `workspace.sandbox` is `"container"`. Container image name (e.g. `"swift:6.1"`) used to run harnesses and checks. |
 | `workspace.protectedPaths` | Additional case-sensitive POSIX glob patterns against repository-relative paths. `*` can match slashes, e.g. `vendor/*`. Standard mode also applies built-in protections; IO honors explicit globs while allowing arbitrary artifacts. |
 | `workspace.inventorySkips` | `null`; optional array of additional filenames or glob patterns to skip during ordinary-directory `inventory` scans (beyond `.git`, `.build`, `.swiftpm`, `node_modules`, and `DerivedData`). |
+| `workspace.secretAllowlist` | `[]`; optional array of POSIX path globs (`fnmatch`) or line-level regex patterns exempted from built-in secret scanning. |
 | `modes.standard` | `{}`; reserved section for standard-mode settings (rejects unknown keys). |
 | `modes.io.inputDir`, `modes.io.outputDir` | `input` and `output`; defaults auto-discover case-insensitive, optionally dot-prefixed variants. Other values select exact paths. Nonoverlapping relative directories without traversal or symlinks. IO and task directory paths reject empty, `.`, `..`, and `.git` components, including repeated or trailing slashes. The IO harness sees conventional `input/` and `output/` regardless of overrides. |
 | `modes.tasks.tasksDir` | `tasks`; auto-discovers a case-insensitive, optionally dot-prefixed workspace variant. Other values select an exact relative queue directory for tasks mode, with engine-managed `wip/` and `done/`. |
@@ -62,12 +64,18 @@ A minimal hand-written configuration also works (`//` and `/* ... */` comments a
 | `providers.openai.apiKeyEnv` | `OPENAI_API_KEY`; environment variable holding the API key (optional for loopback servers). Override with `--openai-key-env`. |
 | `providers.openai.maxTurns` | 40 model responses per iteration (1–200). |
 | `providers.openai.contextLength` | 32768 context tokens per request (4096–1048576). |
+| `providers.anthropic.model` | `null`; required when selecting `anthropic`. Override with `--anthropic-model`. |
+| `providers.anthropic.baseURL` | `https://api.anthropic.com/v1`; Anthropic Messages API base URL. Override with `--anthropic-host`. |
+| `providers.anthropic.apiKeyEnv` | `ANTHROPIC_API_KEY`; environment variable holding the API key (optional for loopback servers). Override with `--anthropic-key-env`. |
+| `providers.anthropic.maxTurns` | 40 model responses per iteration (1–200). |
+| `providers.anthropic.contextLength` | 32768 context tokens per request (4096–1048576). |
 | `tools` | `{}`; map of named custom CLI commands (e.g. `{"my-agent": ["my-agent", "{prompt}"]}`) usable in `executor` or `reviewer`. Use `{cwd}` for the worktree path. Arguments are passed directly without a shell; entries override built-in CLI names if matched. |
 | `limits.maxIterations` | 1 attempt per invocation. Override with `--count`. |
 | `limits.failureLimit`, `limits.saturationLimit` | 3 consecutive failures or 2 consecutive empty attempts. |
 | `limits.timeoutSeconds`, `limits.maxChangedFiles` | 1800 seconds per iteration and 12 changed files. |
 | `limits.maxPatchBytes` | 100000 bytes maximum Git patch size in standard mode (1000–10000000). |
-| `limits.strictVerificationGuard` | `true` by default (checks per-file net assertion/test balance and net skip additions so refactors that preserve checks are allowed, while net test removals are rejected). Set `false` to disable this heuristic. |
+| `limits.strictVerificationGuard` | `true` by default (checks patch-wide net assertion/test balance and net skip additions across the entire diff so cross-file test moves/refactors that preserve checks are allowed, while net test removals are rejected). Set `false` to disable this heuristic. |
+| `limits.maxTokens` | `null`; optional cumulative session token budget (`inputTokens + outputTokens`, positive integer). Stops the session with `token_budget` once reached. |
 
 Global defaults may be set in `$XDG_CONFIG_HOME/swag/config.json` (normally
 `~/.config/swag/config.json`). Empty or relative `XDG_CONFIG_HOME` values are ignored,
@@ -154,6 +162,7 @@ swag run --harness claude --yolo
 | GitHub Copilot (`copilot`) | `--yolo` instead of `--allow-tool write` | Enables all tool, path, and URL permissions without prompting (runs with `--silent`). |
 | Ollama | No additional effect | Shell commands are available by default. File tools retain path restrictions. |
 | OpenAI | Rejected | Built-in CLI harnesses only; omit `--yolo` for `openai`. |
+| Anthropic | Rejected | Built-in CLI harnesses only; omit `--yolo` for `anthropic`. |
 
 External CLI mappings are checked against each installed CLI's help output before execution. Older versions missing these flags are rejected. Custom tools must configure their own arguments in `tools`; combining them with `--yolo` is rejected.
 
@@ -249,6 +258,35 @@ To persist the settings in `swag.json` or `~/.config/swag/config.json`:
 ```
 
 The API key is read from the environment variable named by `providers.openai.apiKeyEnv` (never stored in `swag.json`). Loopback endpoints (`127.0.0.1`, `localhost`, `::1`) do not require an API key. `openai` uses the same workspace tools, SSE streaming (`stream: true`), transient `408`/`429`/`5xx` retry/backoff, token usage accounting, message compaction, and turn/context bounds as Ollama, and rejects `--yolo`. `swag harness` reports `openai` availability while keeping auto-discovery opt-in.
+
+## Anthropic Messages API
+
+Select `--harness anthropic` to run SwiftAgent's built-in tool-calling loop directly against the Anthropic `/messages` API (or a compatible local proxy):
+
+```sh
+swag run --mission documentation --harness anthropic --anthropic-model claude-sonnet-4-5
+swag run --mission documentation --harness anthropic --anthropic-host http://127.0.0.1:8080/v1 --anthropic-model claude-sonnet-4-5
+```
+
+To persist the settings in `swag.json` or `~/.config/swag/config.json`:
+
+```json
+{
+  "executor": "anthropic",
+  "providers": {
+    "anthropic": {
+      "model": "claude-sonnet-4-5",
+      "baseURL": "https://api.anthropic.com/v1",
+      "apiKeyEnv": "ANTHROPIC_API_KEY",
+      "maxTurns": 40,
+      "contextLength": 65536
+    }
+  },
+  "verification": ["swift test"]
+}
+```
+
+The API key is read from the environment variable named by `providers.anthropic.apiKeyEnv` (never stored in `swag.json`) and sent via `x-api-key` with `anthropic-version: 2023-06-01`. Loopback endpoints do not require an API key. `anthropic` shares the same workspace tools, SSE streaming (`stream: true`, live deltas with `--stream`), transient `408`/`429`/`5xx` retry/backoff, token usage accounting, message compaction, and turn/context bounds as Ollama and OpenAI, and rejects `--yolo`. `swag harness` reports `anthropic` availability while keeping auto-discovery opt-in.
 
 ## Instructions from the CLI
 
@@ -453,4 +491,4 @@ product metadata remains concerned with identity and delivery defaults.
 
 ## Workspace, modes, and Git setting names
 
-Runtime JSON groups workspace rules under `workspace` (`mode`, `delivery`, `sandbox`, `protectedPaths`, `inventorySkips`), mode-specific settings under `modes` (`standard`, `io.{inputDir,outputDir}`, `tasks.{tasksDir,generateReports}`), and Git settings under `git` (`identity`, `branch`, `base`, `action`, `forge`). CLI equivalents are `--mode`, `--delivery`, `--sandbox`, `--identity`, `--branch`, `--base`, `--action`, and `--forge`. Configuration Swift properties mirror this structure (`config.workspace.*`, `config.modes.*`, `config.git.*`). Build-time product metadata (`agent.json`) remains flat (`gitIdentity`, `gitBranch`, `gitAction`), and history/event `branch` fields are unchanged.
+Runtime JSON groups workspace rules under `workspace` (`mode`, `delivery`, `sandbox`, `sandboxImage`, `protectedPaths`, `inventorySkips`, `secretAllowlist`), mode-specific settings under `modes` (`standard`, `io.{inputDir,outputDir}`, `tasks.{tasksDir,generateReports}`), and Git settings under `git` (`identity`, `branch`, `base`, `action`, `forge`). CLI equivalents are `--mode`, `--delivery`, `--sandbox`, `--identity`, `--branch`, `--base`, `--action`, and `--forge`. Configuration Swift properties mirror this structure (`config.workspace.*`, `config.modes.*`, `config.git.*`). Build-time product metadata (`agent.json`) remains flat (`gitIdentity`, `gitBranch`, `gitAction`), and history/event `branch` fields are unchanged.

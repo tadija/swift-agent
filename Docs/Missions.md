@@ -92,7 +92,23 @@ Only direct regular `.md` files are discovered; symlink files are ignored.
 Markdown to stdout and origin/path information to stderr, so exporting a mission
 still produces a usable prompt file. A workspace name shadows the same user name;
 a user name shadows a bundled name. Custom missions do not inherit a shadowed
-bundled mission's completion criteria. Supply runtime criteria for finite work.
+bundled mission's completion criteria. Supply YAML frontmatter or runtime criteria for finite work.
+
+### Mission frontmatter metadata
+
+Workspace/user missions (`missions/NAME.md`) and explicit `--prompt` files may start with an optional YAML frontmatter block (`---` ... `---`) declaring any subset of `summary`, `completionCriteria`, and `mode` (`standard`, `io`, or `tasks`):
+
+```markdown
+---
+summary: Extract structured release metadata
+completionCriteria: output/records.json validates against input/schema.json
+mode: io
+---
+
+Read input/ and write output/records.json.
+```
+
+Unknown frontmatter keys or empty Markdown bodies fail validation. Runtime `mission.completionCriteria` / `--completion-criteria` takes precedence over frontmatter `completionCriteria`. When `workspace.mode` is the default (`standard`), frontmatter `mode` is applied automatically during prompt preview and execution.
 
 Explicit `--prompt` or configured `prompt` takes precedence over a selected name;
 an embedded product mission remains the fallback. The selected text and criteria
@@ -132,7 +148,8 @@ See [tasks mode](Workflows.md#tasks-mode) for reporting and delivery details.
 then bundled library. A bundled mission may include built-in completion criteria.
 `run --prompt PATH` reads that exact Markdown file, bypassing discovery and replacing
 the named or embedded mission. Relative CLI paths resolve from the invocation
-directory. A prompt file supplies text only; use `--completion-criteria TEXT` for
-finite completion. Runtime completion criteria can accompany either option.
+directory. A prompt file may declare optional YAML frontmatter (`summary`,
+`completionCriteria`, `mode`), and runtime `--completion-criteria TEXT` overrides
+frontmatter or bundled criteria.
 The two options cannot be supplied together on the CLI. Both use the same execution
-contract and neither selects mode or delivery.
+contract and neither selects delivery.

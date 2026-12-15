@@ -138,4 +138,36 @@ final class StateTests: XCTestCase {
         XCTAssertEqual(try store.latest?.phase, "Verification")
         XCTAssertEqual(try store.history().map(\.id), ["phase-rec"])
     }
+
+    func testReadOnlyHistoryAndRecentDoNotMutateIndexFile() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspaceDir = root.appendingPathComponent("workspace")
+        let dataDir = root.appendingPathComponent("data")
+        try FileManager.default.createDirectory(at: workspaceDir, withIntermediateDirectories: true)
+        let store = try StateStore(repository: Workspace(at: workspaceDir), dataDirectory: dataDir)
+
+        let first = Record(
+            id: "rec-a", sessionID: "sess-a", harness: "fixture", repository: workspaceDir.path, branch: "main",
+            started: Date(timeIntervalSince1970: 100), outcome: .committed)
+        try store.save(first)
+        let indexURL = store.directory.appendingPathComponent("index.json")
+        let beforeData = try Data(contentsOf: indexURL)
+        let beforeInode = (try FileManager.default.attributesOfItem(atPath: indexURL.path)[.systemFileNumber] as? NSNumber)?
+            .uint64Value
+
+        // Drop a second record directly on disk without updating index.json (simulating a concurrent writer).
+        let second = Record(
+            id: "rec-b", sessionID: "sess-b", harness: "fixture", repository: workspaceDir.path, branch: "main",
+            started: Date(timeIntervalSince1970: 200), outcome: .committed)
+        try JSONEncoder().encode(second).write(to: store.directory.appendingPathComponent("rec-b.json"))
+
+        XCTAssertEqual(try store.history().map(\.id), ["rec-b", "rec-a"])
+        XCTAssertEqual(try store.recent(branch: "main").map(\.id), ["rec-b", "rec-a"])
+        XCTAssertEqual(try Data(contentsOf: indexURL), beforeData)
+        let afterInode = (try FileManager.default.attributesOfItem(atPath: indexURL.path)[.systemFileNumber] as? NSNumber)?
+            .uint64Value
+        XCTAssertEqual(afterInode, beforeInode)
+    }
 }

@@ -16,6 +16,68 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertEqual(try git(["status", "--porcelain"]), "")
     }
 
+    func testScheduleRemoveUnloadsInstalledNativeTimerAndPreservesFilesOnUnloadFailure() throws {
+        let scheduler = try Scheduler(dataDirectory: data)
+        let schedule = try scheduler.add(repository: checkout, executable: "/usr/local/bin/swag", at: "03:00", duration: "1h")
+        #if os(macOS)
+            var failedCalls: [(String, [String])] = []
+            XCTAssertThrowsError(
+                try scheduler.remove(schedule.id) { exe, args in
+                    failedCalls.append((exe, args))
+                    if args.first == "print" { return CommandResult(status: 0, output: "loaded", timedOut: false) }
+                    return CommandResult(status: 1, output: "bootout failed", timedOut: false)
+                })
+            XCTAssertEqual(failedCalls.map(\.1.first), ["print", "bootout"])
+            XCTAssertEqual(try scheduler.list().map(\.id), [schedule.id])
+
+            var successCalls: [(String, [String])] = []
+            try scheduler.remove(schedule.id) { exe, args in
+                successCalls.append((exe, args))
+                return CommandResult(status: 0, output: "", timedOut: false)
+            }
+            XCTAssertEqual(successCalls.map(\.1.first), ["print", "bootout"])
+            XCTAssertTrue(try scheduler.list().isEmpty)
+        #else
+            try scheduler.remove(schedule.id) { _, _ in CommandResult(status: 0, output: "", timedOut: false) }
+            XCTAssertTrue(try scheduler.list().isEmpty)
+        #endif
+    }
+
+    func testScheduleSupportsWeekdayFiltersStatusAndLogs() throws {
+        XCTAssertEqual(try Scheduler.parseDays("mon-fri"), ["mon", "tue", "wed", "thu", "fri"])
+        XCTAssertEqual(try Scheduler.parseDays("weekdays"), ["mon", "tue", "wed", "thu", "fri"])
+        XCTAssertEqual(try Scheduler.parseDays("weekends"), ["sun", "sat"])
+        XCTAssertNil(try Scheduler.parseDays("daily"))
+        XCTAssertThrowsError(try Scheduler.parseDays("funday"))
+
+        let scheduler = try Scheduler(dataDirectory: data)
+        let schedule = try scheduler.add(
+            repository: checkout, executable: "/usr/local/bin/swag", at: "04:15", duration: "1h", days: "mon,wed,fri")
+        XCTAssertEqual(schedule.days, ["mon", "wed", "fri"])
+        #if os(macOS)
+            let plistData = try Data(contentsOf: scheduler.directory.appendingPathComponent(schedule.id + ".plist"))
+            let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any])
+            let intervals = try XCTUnwrap(plist["StartCalendarInterval"] as? [[String: Int]])
+            XCTAssertEqual(intervals.map { $0["Weekday"] }, [1, 3, 5])
+        #else
+            let timer = try String(
+                contentsOf: scheduler.directory.appendingPathComponent("swag-\(schedule.id).timer"), encoding: .utf8)
+            XCTAssertTrue(timer.contains("OnCalendar=Mon,Wed,Fri *-*-* 04:15:00"))
+        #endif
+
+        let logURL = scheduler.directory.appendingPathComponent(schedule.id + ".log")
+        try Data("line1\nline2\nline3\n".utf8).write(to: logURL)
+        XCTAssertEqual(try scheduler.logs(schedule.id, tail: 2), "line2\nline3")
+        XCTAssertEqual(try scheduler.logs(schedule.id), "line1\nline2\nline3\n")
+
+        let statuses = try scheduler.status(id: schedule.id) { _, _ in CommandResult(status: 0, output: "ok", timedOut: false) }
+        XCTAssertEqual(statuses.count, 1)
+        XCTAssertEqual(statuses[0].schedule, "mon,wed,fri 04:15")
+        XCTAssertTrue(statuses[0].logExists)
+        XCTAssertGreaterThan(statuses[0].logBytes, 0)
+        try scheduler.remove(schedule.id) { _, _ in CommandResult(status: 0, output: "", timedOut: false) }
+    }
+
     func testScheduleAddWithRunOptionsPopulatesScriptAndMetadata() async throws {
         let scheduler = try Scheduler(dataDirectory: data)
         let schedule = try scheduler.add(
@@ -742,4 +804,103 @@ final class RunnerTests: RepositoryTestCase {
             }, dataDirectory: data)
         XCTAssertEqual(relaxedRemoval.outcome, .committed, relaxedRemoval.detail ?? "")
     }
+
+    func testLargePatchAboveOneMiBRespectsConfiguredMaxPatchBytes() async throws {
+        var config = Configuration(agent: .testAgent)
+        config.verification = []
+        config.limits.maxPatchBytes = 2_000_000
+        let largeContent = String(repeating: "0123456789abcdef\n", count: 75_000)  // ~1.27 MiB (> 1 MiB CommandRunner cap)
+        let allowed = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("large.txt", largeContent, at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(allowed.outcome, .committed, allowed.detail ?? "")
+
+        var tighter = config
+        tighter.limits.maxPatchBytes = 500_000
+        let rejected = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: tighter,
+            harness: FakeHarness { cwd in
+                try self.write("large2.txt", largeContent, at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(rejected.outcome, .rejected)
+        XCTAssertTrue(rejected.detail?.contains("Diff exceeds safety limits") == true)
+    }
+
+    func testPatchWideVerificationGuardAllowsCrossFileTestMovesAndSecretAllowlistWorks() async throws {
+        var config = Configuration(agent: .testAgent)
+        config.verification = []
+        try write("OldTests.swift", "func testOld() { XCTAssertEqual(1, 1) }\n")
+        try git(["add", "OldTests.swift"])
+        try git(["commit", "-m", "Add OldTests"])
+
+        // Moving a test from OldTests.swift to NewTests.swift has zero net assertion removal across the patch.
+        let moved = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try FileManager.default.removeItem(at: cwd.appendingPathComponent("OldTests.swift"))
+                try self.write("NewTests.swift", "func testMoved() { XCTAssertEqual(1, 1) }\n", at: cwd)
+                // Prose mentioning short prefixes without token payload does not false-positive.
+                try self.write("Docs.md", "Never commit AKIA or AIza keys.\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(moved.outcome, .committed, moved.detail ?? "")
+
+        // Structured secret token is blocked unless matched by secretAllowlist.
+        let awsKey = "AKIA" + "0123456789ABCDEF"
+        let blocked = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try FileManager.default.createDirectory(
+                    at: cwd.appendingPathComponent("Fixtures"), withIntermediateDirectories: true)
+                try self.write("Fixtures/sample.txt", "key=\(awsKey)\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(blocked.outcome, .rejected)
+
+        var allowlisted = config
+        allowlisted.workspace.secretAllowlist = ["Fixtures/*"]
+        let allowed = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: allowlisted,
+            harness: FakeHarness { cwd in
+                try FileManager.default.createDirectory(
+                    at: cwd.appendingPathComponent("Fixtures"), withIntermediateDirectories: true)
+                try self.write("Fixtures/sample.txt", "key=\(awsKey)\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(allowed.outcome, .committed, allowed.detail ?? "")
+    }
+
+    func testTokenBudgetStopsSessionOnceCumulativeUsageReachesMaxTokens() async throws {
+        var config = Configuration(agent: .testAgent)
+        config.verification = []
+        config.limits.maxIterations = 5
+        config.limits.maxTokens = 1000
+        let count = Box(0)
+        struct UsageHarness: HarnessAdapter {
+            let name = "usage-fixture"
+            let counter: Box<Int>
+            func detect(in directory: URL) async throws {}
+            func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult {
+                counter.value += 1
+                try Data("iter-\(counter.value)\n".utf8).write(to: cwd.appendingPathComponent("value.txt"))
+                return CommandResult(
+                    status: 0, output: "Update iteration \(counter.value)", timedOut: false,
+                    usage: TokenUsage(inputTokens: 450, outputTokens: 100, turns: 1))
+            }
+        }
+        let result = try await Runner(agent: .testAgent).execute(
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
+            harnesses: [UsageHarness(counter: count)])
+        XCTAssertEqual(result.stopReason, .tokenBudget)
+        XCTAssertEqual(result.records.count, 2)
+    }
+}
+
+private final class Box<T>: @unchecked Sendable {
+    var value: T
+    init(_ value: T) { self.value = value }
 }

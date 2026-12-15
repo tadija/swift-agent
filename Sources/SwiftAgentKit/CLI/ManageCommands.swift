@@ -116,6 +116,13 @@ extension AgentCLI {
         }
     }
 
+    static func completionCommand(args: [String], agent: AgentDefinition, sourceUpdateEnabled: Bool) throws {
+        guard args.count == 2, let shell = ShellCompletion.Shell(rawValue: args[1]) else {
+            throw AgentError.message("Use completion <zsh|bash|fish>")
+        }
+        print(ShellCompletion.generate(for: shell, executable: agent.executableName, sourceUpdateEnabled: sourceUpdateEnabled))
+    }
+
     static func scheduleCommand(args rawArgs: [String], directory: URL, agent: AgentDefinition) throws {
         let args = CLIOptions.normalize(rawArgs)
         let scheduler = try Scheduler(agent: agent)
@@ -127,11 +134,40 @@ extension AgentCLI {
                 print(try CLIOptions.encodeJSON(schedules))
             } else {
                 for schedule in schedules {
+                    let dayLabel = schedule.days.map { $0.joined(separator: ",") } ?? "daily"
                     print(
-                        "\(schedule.id) daily \(schedule.at) for \(schedule.duration) [host local time; created in \(schedule.timezone)] \(schedule.repository)"
+                        "\(schedule.id) \(dayLabel) \(schedule.at) for \(schedule.duration) [host local time; created in \(schedule.timezone)] \(schedule.repository)"
                     )
                 }
             }
+        } else if args.count >= 2 && args[1] == "status" {
+            let (format, remaining) = try CLIOptions.extractFormat(from: Array(args.dropFirst(2)))
+            guard remaining.count <= 1 else { throw AgentError.message("Use schedule status [ID] [--format json]") }
+            let statuses = try scheduler.status(id: remaining.first)
+            if format == .json {
+                print(try CLIOptions.encodeJSON(statuses))
+            } else if statuses.isEmpty {
+                print("No schedules configured.")
+            } else {
+                for item in statuses {
+                    let state = item.installed ? "installed" : "not installed"
+                    let logNote = item.logExists ? "\(item.logBytes) bytes (\(item.logPath))" : "no log yet"
+                    print("\(item.id) [\(state)] \(item.schedule) for \(item.duration) — \(logNote)")
+                }
+            }
+        } else if args.count >= 3 && args[1] == "logs" {
+            let id = args[2]
+            var tail: Int?
+            if args.count == 5 && args[3] == "--tail" {
+                guard let parsed = Int(args[4]), parsed > 0 else {
+                    throw AgentError.message("--tail requires a positive integer")
+                }
+                tail = parsed
+            } else if args.count != 3 {
+                throw AgentError.message("Use schedule logs ID [--tail N]")
+            }
+            let content = try scheduler.logs(id, tail: tail)
+            if content.isEmpty { print("No log output yet for schedule \(id).") } else { print(content) }
         } else if args.count == 3 && args[1] == "install" {
             try scheduler.install(args[2])
             print("Installed native schedule \(args[2]).")
@@ -140,15 +176,14 @@ extension AgentCLI {
             print("Uninstalled native schedule \(args[2]).")
         } else if args.count == 3 && args[1] == "remove" {
             try scheduler.remove(args[2])
-            print(
-                "Removed schedule files. Run '\(agent.executableName) schedule uninstall \(args[2])' first if a native timer is installed."
-            )
+            print("Removed schedule \(args[2]).")
         } else if args.count >= 6 && args[1] == "add" {
             guard let executable = Bundle.main.executableURL?.path else {
                 throw AgentError.message("Cannot resolve executable path")
             }
             var at: String?
             var duration: String?
+            var days: String?
             var mission: String?
             var count: Int?
             var mode: ExecutionMode?
@@ -161,7 +196,7 @@ extension AgentCLI {
                 index += 1
                 guard index < args.count else {
                     throw AgentError.message(
-                        "Use schedule add --at HH:MM --duration 4h [--mission NAME] [--count N] [--mode MODE] [--delivery DELIVERY] [--harness NAME] [--env-file PATH]"
+                        "Use schedule add --at HH:MM --duration 4h [--days DAYS] [--mission NAME] [--count N] [--mode MODE] [--delivery DELIVERY] [--harness NAME] [--env-file PATH]"
                     )
                 }
                 let value = args[index]
@@ -169,6 +204,7 @@ extension AgentCLI {
                 switch option {
                 case "--at": at = value
                 case "--duration": duration = value
+                case "--days": days = value
                 case "--mission": mission = value
                 case "--count":
                     guard let parsed = Int(value), parsed > 0 else {
@@ -192,12 +228,12 @@ extension AgentCLI {
             }
             guard let at, let duration else {
                 throw AgentError.message(
-                    "Use schedule add --at HH:MM --duration 4h, schedule list, schedule install ID, schedule uninstall ID, or schedule remove ID"
+                    "Use schedule add --at HH:MM --duration 4h, schedule list, schedule status [ID], schedule logs ID, schedule install ID, schedule uninstall ID, or schedule remove ID"
                 )
             }
             let schedule = try scheduler.add(
-                repository: directory, executable: executable, at: at, duration: duration, mission: mission, count: count,
-                mode: mode, delivery: delivery, harness: harness, envFile: envFile)
+                repository: directory, executable: executable, at: at, duration: duration, days: days, mission: mission,
+                count: count, mode: mode, delivery: delivery, harness: harness, envFile: envFile)
             print(
                 "Created \(schedule.id) in \(scheduler.directory.path). Run '\(agent.executableName) schedule install \(schedule.id)' to activate it, or invoke its .sh manually."
             )

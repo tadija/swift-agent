@@ -206,8 +206,9 @@ extension Runner {
         let before = isIO ? try WorkspaceFiles.inventory(stage, excludingMetadata: false) : [:]
         for command in values {
             let wrapped = try Sandbox.wrap(
-                executable: "/bin/sh", arguments: ["-c", command], mode: ExecutionContext.sandboxMode, workspace: checkDirectory
-            )
+                executable: "/bin/sh", arguments: ["-c", command], mode: ExecutionContext.sandboxMode,
+                workspace: checkDirectory,
+                denyNetwork: ExecutionContext.sandboxMode == .strict || ExecutionContext.sandboxMode == .container)
             let response = try await CommandRunner().runAsync(
                 wrapped.executable, wrapped.arguments, cwd: checkDirectory, timeout: ExecutionContext.remaining(until: deadline)
             )
@@ -276,6 +277,8 @@ final class DirectIterationBackend: IterationBackend {
     private let workspace: URL
     private var before: [String: Int] = [:]
     private var after: [String: Int] = [:]
+    private var beforeText: [String: String] = [:]
+    private var candidateDiff: String = ""
     let recent: [Record]
     var record: Record
 
@@ -323,6 +326,59 @@ final class DirectIterationBackend: IterationBackend {
             }
         }
         before = try inventory()
+        if config.workspace.mode != .io { beforeText = captureTextSnapshots(for: Array(before.keys)) }
+    }
+
+    private func captureTextSnapshots(for paths: [String]) -> [String: String] {
+        let fm = FileManager.default
+        let perFileLimit = 262_144
+        let totalLimit = 4_194_304
+        var total = 0
+        var snapshots: [String: String] = [:]
+        for path in paths.sorted() where !path.hasSuffix("/") {
+            let url = workspace.appendingPathComponent(path)
+            guard let attrs = try? fm.attributesOfItem(atPath: url.path), attrs[.type] as? FileAttributeType == .typeRegular,
+                let size = (attrs[.size] as? NSNumber)?.intValue, size <= perFileLimit, total + size <= totalLimit,
+                let data = try? Data(contentsOf: url), !data.contains(0), let text = String(data: data, encoding: .utf8)
+            else { continue }
+            snapshots[path] = text
+            total += size
+        }
+        return snapshots
+    }
+
+    private func buildDiff(for paths: [String]) -> String {
+        let fm = FileManager.default
+        var sections: [String] = []
+        for path in paths where !path.hasSuffix("/") {
+            let oldText = beforeText[path]
+            let url = workspace.appendingPathComponent(path)
+            let newText: String?
+            if fm.fileExists(atPath: url.path), let attrs = try? fm.attributesOfItem(atPath: url.path),
+                attrs[.type] as? FileAttributeType == .typeRegular, let size = (attrs[.size] as? NSNumber)?.intValue,
+                size <= max(262_144, config.limits.maxPatchBytes), let data = try? Data(contentsOf: url), !data.contains(0),
+                let text = String(data: data, encoding: .utf8)
+            {
+                newText = text
+            } else {
+                newText = nil
+            }
+            if oldText == nil && newText == nil { continue }
+            var lines = [
+                "diff --git a/\(path) b/\(path)", "--- " + (oldText == nil ? "/dev/null" : "a/\(path)"),
+                "+++ " + (newText == nil ? "/dev/null" : "b/\(path)"),
+            ]
+            let oldLines = oldText?.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) ?? []
+            let newLines = newText?.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) ?? []
+            for change in newLines.difference(from: oldLines) {
+                switch change {
+                case .remove(_, let element, _): lines.append("-" + element)
+                case .insert(_, let element, _): lines.append("+" + element)
+                }
+            }
+            sections.append(lines.joined(separator: "\n"))
+        }
+        return sections.joined(separator: "\n")
     }
 
     func assertBaselineUnchanged() throws {
@@ -338,6 +394,27 @@ final class DirectIterationBackend: IterationBackend {
             throw AgentError.message("Change exceeds maxChangedFiles")
         }
         for path in paths { try WorkspaceFiles.validateChange(path: path, protectedPaths: config.workspace.protectedPaths) }
+        if !paths.isEmpty && config.workspace.mode != .io {
+            let fm = FileManager.default
+            for path in paths where !path.hasSuffix("/") {
+                let url = workspace.appendingPathComponent(path)
+                if fm.fileExists(atPath: url.path), let attrs = try? fm.attributesOfItem(atPath: url.path),
+                    attrs[.type] as? FileAttributeType == .typeRegular, let handle = try? FileHandle(forReadingFrom: url)
+                {
+                    defer { try? handle.close() }
+                    if let sample = try? handle.read(upToCount: 8192), sample.contains(0) {
+                        throw AgentError.message("Binary changes require human review")
+                    }
+                }
+            }
+            candidateDiff = buildDiff(for: paths)
+            try Runner.validatePatchText(
+                candidateDiff, paths: paths, maxPatchBytes: config.limits.maxPatchBytes,
+                strictVerificationGuard: config.limits.strictVerificationGuard,
+                secretAllowlist: config.workspace.secretAllowlist)
+        } else {
+            candidateDiff = ""
+        }
         return (paths, !paths.isEmpty || claimingCompletion)
     }
 
@@ -352,7 +429,11 @@ final class DirectIterationBackend: IterationBackend {
     }
 
     func reviewChanges(at verificationDirectory: URL) throws -> String {
-        "Changed paths: " + record.paths.joined(separator: ", ")
+        if !candidateDiff.isEmpty {
+            return candidateDiff.count > 100_000
+                ? String(candidateDiff.prefix(100_000)) + "\n[diff truncated to 100,000 characters]" : candidateDiff
+        }
+        return "Changed paths: " + record.paths.joined(separator: ", ")
     }
 
     func assertReviewUnchanged(verificationDirectory: URL) throws {

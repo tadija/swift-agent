@@ -1,5 +1,10 @@
 import XCTest
 @testable import SwiftAgentKit
+#if os(Linux)
+    import Glibc
+#else
+    import Darwin
+#endif
 
 final class ProcessTests: XCTestCase {
     override func invokeTest() { ExecutionContext.$isRequested.withValue({ CLISignals.requested != 0 }) { super.invokeTest() } }
@@ -133,5 +138,19 @@ final class ProcessTests: XCTestCase {
             _ = try await task.value
             XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 2.0, command)
         }
+    }
+
+    func testSpawnedChildResetsIgnoredTermSignalToDefault() throws {
+        let previous = signal(SIGTERM, SIG_IGN)
+        defer { _ = signal(SIGTERM, previous) }
+        let notifier = CancellationNotifier()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { notifier.cancel() }
+        let start = ProcessInfo.processInfo.systemUptime
+        let result = try ExecutionContext.$cancellationNotifier.withValue(notifier) {
+            try commands.run("/bin/sh", ["-c", "exec sleep 30"], cwd: directory, timeout: 10)
+        }
+        // If SIG_IGN leaked into the child, CommandRunner would wait the full 1s grace period and SIGKILL (128+9).
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 0.8)
+        XCTAssertEqual(result.status, 128 + SIGTERM)
     }
 }

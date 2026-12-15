@@ -5,7 +5,25 @@ import Foundation
     import Darwin
 #endif
 
-/// Workspace file and command tools exposed to native HTTP model harnesses (Ollama and OpenAI).
+/// Typed tool schema convertible to OpenAI/Ollama function format or Anthropic `input_schema` format.
+struct WorkspaceToolSchema: Sendable, Equatable {
+    let name: String
+    let description: String
+    let parameters: JSONValue
+
+    var openAISchema: JSONValue {
+        .object([
+            "type": "function",
+            "function": .object(["name": .string(name), "description": .string(description), "parameters": parameters]),
+        ])
+    }
+
+    var anthropicSchema: JSONValue {
+        .object(["name": .string(name), "description": .string(description), "input_schema": parameters])
+    }
+}
+
+/// Workspace file and command tools exposed to native HTTP model harnesses (Ollama, OpenAI, and Anthropic).
 struct WorkspaceTools {
     let root: URL
     let protectedPaths: [String]
@@ -13,21 +31,36 @@ struct WorkspaceTools {
     var mode: ExecutionMode = .standard
     private let commands = CommandRunner()
 
-    var schemas: [[String: Any]] {
-        func tool(_ name: String, _ description: String, _ properties: [String: Any], _ required: [String]) -> [String: Any] {
-            [
-                "type": "function",
-                "function": [
-                    "name": name, "description": description,
-                    "parameters": [
-                        "type": "object", "properties": properties, "required": required, "additionalProperties": false,
-                    ],
-                ],
-            ]
+    var schemas: [WorkspaceToolSchema] {
+        func tool(
+            _ name: String, _ description: String, _ properties: [String: JSONValue], _ required: [String]
+        ) -> WorkspaceToolSchema {
+            WorkspaceToolSchema(
+                name: name, description: description,
+                parameters: .object([
+                    "type": "object", "properties": .object(properties), "required": .array(required.map { .string($0) }),
+                    "additionalProperties": .bool(false),
+                ]))
         }
-        let path: [String: String] = ["type": "string", "description": "Path relative to the workspace root"]
-        let text: [String: String] = ["type": "string"]
-        let boolean: [String: String] = ["type": "boolean"]
+        let path: JSONValue = .object(["type": "string", "description": "Path relative to the workspace root"])
+        let text: JSONValue = .object(["type": "string"])
+        let boolean: JSONValue = .object(["type": "boolean"])
+        let integer: JSONValue = .object(["type": "integer"])
+        let runCommandDescription: String
+        switch ExecutionContext.sandboxMode {
+        case .off:
+            runCommandDescription =
+                "Execute a shell command in the worktree for Git inspection, builds, and tests. No filesystem sandbox; engine constraints still apply."
+        case .workspace:
+            runCommandDescription =
+                "Execute a shell command in the worktree for Git inspection, builds, and tests. Writes are confined by the active OS sandbox; engine constraints still apply."
+        case .strict:
+            runCommandDescription =
+                "Execute a shell command in the worktree for Git inspection, builds, and tests. Confined by the strict OS sandbox (workspace-only writes, credential read restrictions, and no network); engine constraints still apply."
+        case .container:
+            runCommandDescription =
+                "Execute a shell command inside the configured container sandbox; engine constraints still apply."
+        }
         return [
             tool(
                 "list_files",
@@ -36,13 +69,13 @@ struct WorkspaceTools {
             tool(
                 "read_file",
                 "Read UTF-8 file lines (at most 1 MiB per file). Defaults to the first 200 lines; use start_line and line_count to page.",
-                ["path": path, "start_line": ["type": "integer"], "line_count": ["type": "integer"]], ["path"]),
+                ["path": path, "start_line": integer, "line_count": integer], ["path"]),
             tool(
                 "search",
                 "Search files for a literal string or regular expression, optionally below a directory or matching a filename glob. Returns up to 100 matching lines.",
                 [
                     "query": text, "path": path, "regex": boolean, "case_insensitive": boolean,
-                    "file_pattern": ["type": "string", "description": "Optional glob pattern such as *.swift"],
+                    "file_pattern": .object(["type": "string", "description": "Optional glob pattern such as *.swift"]),
                 ], ["query"]),
             tool(
                 "write_file",
@@ -53,7 +86,7 @@ struct WorkspaceTools {
                 ["path": path, "old_text": text, "new_text": text], ["path", "old_text", "new_text"]),
             tool(
                 "edit_lines", "Replace an inclusive 1-based line range in a UTF-8 file with new_text. Read the file first.",
-                ["path": path, "start_line": ["type": "integer"], "end_line": ["type": "integer"], "new_text": text],
+                ["path": path, "start_line": integer, "end_line": integer, "new_text": text],
                 ["path", "start_line", "end_line", "new_text"]),
             tool(
                 "delete_file",
@@ -63,10 +96,7 @@ struct WorkspaceTools {
                 "move_file",
                 "Move or rename a regular file inside the workspace. Refuses overwriting existing targets, symlinks, and protected paths.",
                 ["from": path, "to": path], ["from", "to"]),
-            tool(
-                "run_command",
-                "Execute a shell command in the worktree for Git inspection, builds, and tests. No filesystem sandbox; engine constraints still apply.",
-                ["command": text], ["command"]),
+            tool("run_command", runCommandDescription, ["command": text], ["command"]),
         ]
     }
 
@@ -80,18 +110,18 @@ struct WorkspaceTools {
         return data.count <= 32_768 ? text : String(decoding: data.prefix(32_768), as: UTF8.self) + "\n[truncated]"
     }
 
-    func execute(_ name: String, arguments: [String: Any]) async throws -> String {
+    func execute(_ name: String, arguments: [String: JSONValue]) async throws -> String {
         try checkBudget()
         func string(_ key: String) throws -> String {
-            guard let value = arguments[key] as? String else { throw AgentError.message("Missing string argument: \(key)") }
+            guard let value = arguments[key]?.stringValue else { throw AgentError.message("Missing string argument: \(key)") }
             return value
         }
         switch name {
-        case "list_files": return Self.bounded(try files(below: arguments["path"] as? String ?? ".").joined(separator: "\n"))
+        case "list_files": return Self.bounded(try files(below: arguments["path"]?.stringValue ?? ".").joined(separator: "\n"))
         case "read_file":
             let lines = try read(path: string("path")).components(separatedBy: "\n")
-            let start = arguments["start_line"] as? Int ?? 1
-            let count = arguments["line_count"] as? Int ?? 200
+            let start = arguments["start_line"]?.intValue ?? 1
+            let count = arguments["line_count"]?.intValue ?? 200
             guard start > 0, count > 0, count <= 1000 else {
                 throw AgentError.message("Invalid line range (maximum 1000 lines)")
             }
@@ -102,15 +132,15 @@ struct WorkspaceTools {
             let query = try string("query")
             guard !query.isEmpty else { throw AgentError.message("Search query must not be empty") }
             func bool(_ key: String) throws -> Bool {
-                guard let raw = arguments[key] else { return false }
-                guard let value = raw as? Bool else { throw AgentError.message("Expected boolean argument: \(key)") }
+                guard let raw = arguments[key], !raw.isNull else { return false }
+                guard let value = raw.boolValue else { throw AgentError.message("Expected boolean argument: \(key)") }
                 return value
             }
             let useRegex = try bool("regex")
             let caseInsensitive = try bool("case_insensitive")
             let filePattern: String?
-            if let rawPattern = arguments["file_pattern"] {
-                guard let pattern = rawPattern as? String, !pattern.isEmpty else {
+            if let rawPattern = arguments["file_pattern"], !rawPattern.isNull {
+                guard let pattern = rawPattern.stringValue, !pattern.isEmpty else {
                     throw AgentError.message("file_pattern must be a nonempty string")
                 }
                 filePattern = pattern
@@ -126,7 +156,7 @@ struct WorkspaceTools {
                 expression = nil
             }
             var matches: [String] = []
-            for path in try files(below: arguments["path"] as? String ?? ".") {
+            for path in try files(below: arguments["path"]?.stringValue ?? ".") {
                 try checkBudget()
                 if let filePattern {
                     let filename = URL(fileURLWithPath: path).lastPathComponent
@@ -166,7 +196,8 @@ struct WorkspaceTools {
         case "edit_lines":
             let path = try string("path")
             let newText = try string("new_text")
-            guard let start = arguments["start_line"] as? Int, let end = arguments["end_line"] as? Int, start > 0, end >= start
+            guard let start = arguments["start_line"]?.intValue, let end = arguments["end_line"]?.intValue, start > 0,
+                end >= start
             else { throw AgentError.message("Invalid line range") }
             var lines = try read(path: path).components(separatedBy: "\n")
             guard end <= lines.count else {
@@ -205,7 +236,8 @@ struct WorkspaceTools {
         case "run_command":
             let wrapped = try Sandbox.wrap(
                 executable: "/bin/sh", arguments: ["-c", try string("command")], mode: ExecutionContext.sandboxMode,
-                workspace: root)
+                workspace: root,
+                denyNetwork: ExecutionContext.sandboxMode == .strict || ExecutionContext.sandboxMode == .container)
             let result = try await commands.runAsync(
                 wrapped.executable, wrapped.arguments, cwd: root,
                 timeout: max(0.001, deadline - ProcessInfo.processInfo.systemUptime))

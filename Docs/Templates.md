@@ -24,7 +24,9 @@ help, and generated Swift code stay in Swift.
 The shared `Planner/response.md` defaults to an imperative subject of at most
 50 characters before the agent prefix, followed by optional `- ` detail bullets.
 Git delivery preserves the subject and bullets, excluding other prose and the
-completion marker. Length and wording are prompt guidance, not hard truncation.
+completion marker, and defensively strips control characters, markdown formatting,
+and duplicate prefixes from the subject. Length and wording are prompt guidance,
+not hard truncation.
 Products can override `planner.response` (via `Templates/Planner/response.md` or
 `TemplateCatalog`) without replacing the execution contract.
 

@@ -223,7 +223,7 @@ struct StateStore {
 
     private var indexURL: URL { directory.appendingPathComponent("index.json") }
 
-    private func loadAndReconcileIndex() throws -> [String: HistoryIndexEntry] {
+    private func loadAndReconcileIndex(persist: Bool = false) throws -> [String: HistoryIndexEntry] {
         let decoder = JSONDecoder()
         var index: [String: HistoryIndexEntry] =
             (try? Data(contentsOf: indexURL)).flatMap { try? decoder.decode([String: HistoryIndexEntry].self, from: $0) } ?? [:]
@@ -245,13 +245,13 @@ struct StateStore {
             index[name] = HistoryIndexEntry(id: record.id, branch: record.branch, started: record.started, filename: name)
             dirty = true
         }
-        if dirty, let data = try? JSONEncoder().encode(index) { try? data.write(to: indexURL, options: .atomic) }
+        if persist, dirty, let data = try? JSONEncoder().encode(index) { try? data.write(to: indexURL, options: .atomic) }
         return index
     }
 
     func history(limit: Int? = nil) throws -> [Record] {
         let decoder = JSONDecoder()
-        let entries = try loadAndReconcileIndex().values.sorted { $0.started > $1.started }
+        let entries = try loadAndReconcileIndex(persist: false).values.sorted { $0.started > $1.started }
         let selected = limit.map { Array(entries.prefix(max(0, $0))) } ?? entries
         return selected.compactMap { entry in
             let url = directory.appendingPathComponent(entry.filename)
@@ -262,8 +262,9 @@ struct StateStore {
 
     func recent(branch: String) throws -> [Record] {
         let decoder = JSONDecoder()
-        let entries = try loadAndReconcileIndex().values.filter { $0.branch == branch }.sorted { $0.started > $1.started }
-            .prefix(10)
+        let entries = try loadAndReconcileIndex(persist: false).values.filter { $0.branch == branch }.sorted {
+            $0.started > $1.started
+        }.prefix(10)
         return entries.compactMap { entry in
             let url = directory.appendingPathComponent(entry.filename)
             guard let data = try? Data(contentsOf: url) else { return nil }
@@ -278,7 +279,7 @@ struct StateStore {
         guard records.count > count else { return 0 }
         var kept = 0
         var removed = 0
-        var index = try loadAndReconcileIndex()
+        var index = try loadAndReconcileIndex(persist: true)
         for record in records {
             let protect = record.id == latestID || record.outcome == .running
             if protect || kept < count {

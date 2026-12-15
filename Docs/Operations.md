@@ -2,9 +2,9 @@
 
 ## Inspect a run
 
-Use `swag status` for the latest outcome, branch, commit candidate, token usage, and diagnostic log path. Per-iteration JSON records and full per-iteration `.log` transcripts (`Record.logPath`) live under `$XDG_DATA_HOME/swag` (default `~/.local/share/swag`). Pass `--format json` to `status`, `history`, `doctor`, `harness`, `mission list`, `task list`, or `schedule list` for machine-readable output, and `--verbose` to `swag run` to print each iteration's full commit message instead of only its subject. After an interrupted publication, inspect the record and Git branch before attempting recovery.
+Use `swag status` for the latest outcome, branch, commit candidate, token usage, and diagnostic log path. Per-iteration JSON records and full per-iteration `.log` transcripts (`Record.logPath`) live under `$XDG_DATA_HOME/swag` (default `~/.local/share/swag`). Pass `--format json` to `status`, `history`, `doctor`, `harness`, `mission list`, `task list`, `schedule list`, or `schedule status` for machine-readable output. Pass `--verbose` to `swag run` to print each iteration's full commit message or local-delivery summary instead of only its subject, or `--stream` to stream live harness and native-provider output to stdout. After an interrupted publication, inspect the record and Git branch before attempting recovery.
 
-Worktrees isolate proposed edits. Harnesses and verification commands run with your account's permissions by default; pass `--sandbox workspace` (or set `"workspace": { "sandbox": "workspace" }`) to enable opt-in OS write sandboxing (`sandbox-exec` on macOS, `bwrap` on Linux) scoped to the active worktree and temp directories.
+Worktrees isolate proposed edits. Harnesses and verification commands run with your account's permissions by default; pass `--sandbox workspace`, `--sandbox strict`, or `--sandbox container` (or configure `workspace.sandbox` and `workspace.sandboxImage`) for opt-in sandboxing: `workspace` confines writes to the active worktree and temp directories (`sandbox-exec` on macOS, `bwrap` on Linux), `strict` adds a credential read denylist (e.g. `~/.ssh`, `~/.aws`, `~/.gnupg`) plus network denial on checks and native `run_command`, and `container` runs commands inside Docker or Podman using `workspace.sandboxImage` with `--network none` on checks.
 
 Each iteration starts a fresh agent with recent tasks, failures and changed paths from the target branch. SwiftAgent stops after two consecutive empty attempts, three consecutive failures, cancellation, timeout, or an error that needs attention. Running again uses the selected delivery and branch; local delivery defaults to the current branch. Specialized products may choose a default commit branch. To use a different target, pass `--branch`; see recovery below for branch ownership checks.
 
@@ -37,21 +37,24 @@ TERM grace period before KILL. Repository locks cover all branches and linked
 worktrees, including runs using different data directories; kernel locks release
 on process exit and require no stale PID deletion.
 
-Cost budgets are unavailable because the adapters do not expose reliable normalized cost data. Use count and time bounds.
+Normalized monetary cost budgets remain unavailable because adapters do not expose reliable pricing data, but `limits.maxTokens` caps cumulative session tokens (`inputTokens + outputTokens`) across native providers (`ollama`, `openai`, `anthropic`) and CLI harnesses that report usage, stopping cleanly with `token_budget`. Combine it with count and time bounds.
 
 ## Recurring schedules
 
 ```sh
 swag schedule add --at 00:00 --duration 4h
-swag schedule add --at 02:00 --duration 2h --mission documentation --count 5 --delivery git
+swag schedule add --at 02:00 --days weekdays --duration 2h --mission documentation --count 5 --delivery git
 swag schedule list
 swag schedule install ID
+swag schedule status [ID]
+swag schedule logs ID --tail 50
 swag schedule uninstall ID
 ```
 
 Definitions and executable wrappers live in `$XDG_DATA_HOME/swag/schedules`.
 Creation prepares files without enabling a service. `schedule add` accepts optional
-`--mission`, `--count`, `--mode`, `--delivery`, `--harness`, and `--env-file` flags.
+`--days` (e.g. `weekdays`, `weekends`, `mon-fri`, `mon,wed,fri`), `--mission`, `--count`,
+`--mode`, `--delivery`, `--harness`, and `--env-file` flags.
 API keys are never embedded in generated wrapper scripts; instead, wrappers source `--env-file`
 (or `$XDG_CONFIG_HOME/swag/env` if present) at execution time. The wrapper captures the
 repository and executable paths, honors the configured `limits.maxIterations` (default 1) and uses the current
@@ -60,7 +63,7 @@ a stable absolute path. Native services need the harness executable on their PAT
 and existing noninteractive authentication. Test the generated `.sh` manually
 before enabling overnight execution.
 
-Use `swag schedule install ID` to install and activate the native `launchd` (macOS) or `systemd --user` (Linux) timer, and `swag schedule uninstall ID` to deactivate and unload it before removing the schedule. You can also manage the generated files manually:
+Use `swag schedule install ID` to install and activate the native `launchd` (macOS) or `systemd --user` (Linux) timer, `swag schedule status [ID]` to inspect whether timers are active and when they last ran, `swag schedule logs ID [--tail N]` to inspect recent stdout/stderr log output, and `swag schedule uninstall ID` to deactivate and unload a timer. You can also manage the generated files manually:
 
 On macOS, enable the generated plist with:
 
@@ -80,7 +83,7 @@ systemctl --user enable --now swag-ID.timer
 systemctl --user disable --now swag-ID.timer
 ```
 
-After disabling, use `swag schedule remove ID` to delete the definition and wrapper.
+Use `swag schedule remove ID` to delete the definition, wrapper, and native service files (automatically unloading any active `launchd` or `systemd --user` timer first).
 Where no user service manager is available, run the wrapper from your existing
 scheduler. Schedules use host local time; the creation timezone is recorded for
 reference. Native launchd/systemd DST and sleeping-host behavior applies; missed
@@ -120,7 +123,7 @@ Normal rejected attempts discard their isolated
 changes after saving bounded diagnostics, as required by the verification contract.
 
 History JSON records retain bounded harness summaries and check outputs, IDs,
-SHAs, paths, token usage, timings, and a pointer to the per-iteration `.log` file (`logPath`), indexed in `index.json` (updated on iteration creation, finalization, and pruning) for fast `recent` and `history --limit N`
+SHAs, paths, token usage, timings, and a pointer to the per-iteration `.log` file (`logPath`), indexed in `index.json` (updated on iteration creation, finalization, and pruning; read-only during `status` and `history` queries) for fast `recent` and `history --limit N`
 queries. Records and their `.log` files are retained until pruned with `swag history --prune N` (which preserves
 the latest record and any active `"running"` record); native
 schedule output logs should be rotated by the operator. They may contain sensitive
@@ -182,3 +185,13 @@ commit before the task finishes. A terminal `task_transition_failed` means deliv
 may already have succeeded: inspect the active task and destination collision,
 then rerun to verify completion. Never overwrite a done file to hide a collision.
 See [workflows](Workflows.md) for queue locks, filesystem state, and JSONL events.
+
+## Shell completions
+
+Generate shell completion scripts for `zsh`, `bash`, or `fish`:
+
+```sh
+swag completion zsh > "${fpath[1]}/_swag"
+swag completion bash > ~/.local/share/bash-completion/completions/swag
+swag completion fish > ~/.config/fish/completions/swag.fish
+```

@@ -145,4 +145,21 @@ final class CLIHelpTests: XCTestCase {
         XCTAssertEqual(AgentCLI.formatDuration(245), "4m 05s")
         XCTAssertEqual(AgentCLI.formatDuration(3723.4), "1h 02m 03s")
     }
+
+    func testShellCompletionGeneratesScriptsForZshBashAndFish() {
+        for shell in ShellCompletion.Shell.allCases {
+            let script = ShellCompletion.generate(for: shell, executable: "swag", sourceUpdateEnabled: true)
+            XCTAssertTrue(script.contains("swag"), "\(shell)")
+            XCTAssertTrue(script.contains("schedule"), "\(shell)")
+            XCTAssertTrue(script.contains("completion"), "\(shell)")
+            XCTAssertTrue(script.contains("update"), "\(shell)")
+            XCTAssertTrue(script.contains(shell == .fish ? "stream" : "--stream"), "\(shell)")
+        }
+        let withoutUpdate = ShellCompletion.generate(for: .zsh, executable: "scout", sourceUpdateEnabled: false)
+        XCTAssertTrue(withoutUpdate.contains("#compdef scout"))
+        XCTAssertFalse(withoutUpdate.contains("'update'"))
+        XCTAssertEqual(AgentCLI.helpTarget(for: ["completion", "--help"]), "completion")
+        XCTAssertEqual(AgentCLI.helpTarget(for: ["schedule", "status", "--help"]), "schedule")
+        XCTAssertEqual(AgentCLI.helpTarget(for: ["schedule", "logs", "--help"]), "schedule")
+    }
 }

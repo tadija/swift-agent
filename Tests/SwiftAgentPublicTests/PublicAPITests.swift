@@ -145,7 +145,54 @@ private struct TaskHarness: HarnessAdapter, Sendable {
     }
 }
 
+private struct StubPRProvider: PullRequestProvider {
+    let url: String
+    func check(repository: Workspace, timeout: TimeInterval) async throws {}
+    func publish(
+        repository: Workspace, branch: String, base: String, title: String, bodyFile: URL, timeout: TimeInterval
+    ) async throws -> String { url }
+}
+
 extension PublicAPITests {
+    func testStartPreservesCustomPullRequestProvider() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let origin = root.appendingPathComponent("origin.git")
+        let checkout = root.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: checkout, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let commands = CommandRunner()
+        func git(_ args: [String], at cwd: URL = checkout) throws {
+            let result = try commands.run("/usr/bin/env", ["git"] + args, cwd: cwd)
+            XCTAssertEqual(result.status, 0, result.output)
+        }
+        try git(["init", "--bare", origin.path], at: root)
+        try git(["init", "-b", "main"])
+        try git(["config", "user.name", "Fixture"])
+        try git(["config", "user.email", "fixture@example.invalid"])
+        try git(["remote", "add", "origin", origin.path])
+        try Data("Initial\n".utf8).write(to: checkout.appendingPathComponent("README.md"))
+        try git(["add", "."])
+        try git(["commit", "-m", "Initial"])
+        try git(["push", "-u", "origin", "main"])
+
+        let mission = "Improve documentation."
+        let agent = AgentDefinition(name: "Doc Agent", executableName: "doc-agent", mission: mission)
+        var config = Configuration(agent: agent)
+        config.workspace.delivery = .git
+        config.git.action = .pr
+        config.git.branch = "doc-agent/pr-test"
+        config.verification = ["test -s README.md"]
+
+        let runner = Runner(agent: agent)
+        runner.pullRequestProvider = StubPRProvider(url: "https://example.com/org/repo/pull/42")
+        let session = runner.start(
+            RunRequest(directory: checkout, configuration: config, dataDirectory: root.appendingPathComponent("state")),
+            harnesses: [DocumentationHarness(mission: mission, path: "README.md")])
+        let result = try await session.result.value
+        XCTAssertEqual(result.records.first?.outcome, .prOpened, result.records.first?.detail ?? "")
+        XCTAssertEqual(result.records.first?.pullRequest, "https://example.com/org/repo/pull/42")
+    }
+
     func testNativeTaskSessionRotatesExecutorsAndReviewsBeforeCompletion() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

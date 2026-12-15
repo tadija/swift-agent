@@ -1,13 +1,13 @@
 import Foundation
 
-/// Shared tool-calling execution loop for native HTTP model harnesses (Ollama and OpenAI-compatible).
+/// Shared tool-calling execution loop for native HTTP model harnesses (Ollama, OpenAI, and Anthropic).
 enum NativeToolLoop {
     static let systemPrompt =
         "You are a workspace agent in a tool-calling loop. Follow the supplied execution contract and mission. Use the supplied tools to inspect and edit the workspace. Tool errors are recoverable: correct the arguments and retry. Finish with a concise explanation after completing your work. Use run_command for Git inspection, builds, and tests. The orchestrator also runs baseline and final verification independently."
 
-    struct ToolCall {
-        enum Arguments {
-            case valid([String: Any])
+    struct ToolCall: Sendable {
+        enum Arguments: Sendable {
+            case valid([String: JSONValue])
             case invalid(String)
         }
         let id: String?
@@ -15,15 +15,15 @@ enum NativeToolLoop {
         let arguments: Arguments
     }
 
-    struct TurnResponse {
-        let assistantMessage: [String: Any]
+    struct TurnResponse: Sendable {
+        let assistantMessage: [String: JSONValue]
         let content: String?
         let toolCalls: [ToolCall]
         let inputTokens: Int?
         let outputTokens: Int?
 
         init(
-            assistantMessage: [String: Any], content: String?, toolCalls: [ToolCall], inputTokens: Int? = nil,
+            assistantMessage: [String: JSONValue], content: String?, toolCalls: [ToolCall], inputTokens: Int? = nil,
             outputTokens: Int? = nil
         ) {
             self.assistantMessage = assistantMessage
@@ -34,35 +34,62 @@ enum NativeToolLoop {
         }
     }
 
-    static func compactMessages(_ messages: [[String: Any]], contextLength: Int) -> [[String: Any]] {
+    static func compactMessages(_ messages: [[String: JSONValue]], contextLength: Int) -> [[String: JSONValue]] {
         let characterBudget = max(4096, contextLength * 3)
-        func messageLength(_ message: [String: Any]) -> Int { (message["content"] as? String)?.count ?? 0 }
+        func messageLength(_ message: [String: JSONValue]) -> Int {
+            if let text = message["content"]?.stringValue { return text.count }
+            if let blocks = message["content"]?.arrayValue {
+                return blocks.reduce(0) { sum, block in
+                    sum + (block["content"]?.stringValue?.count ?? block["text"]?.stringValue?.count ?? 0)
+                }
+            }
+            return 0
+        }
         var total = messages.reduce(0) { $0 + messageLength($1) }
         guard total > characterBudget, messages.count > 8 else { return messages }
         var result = messages
+        let protectedHead = result.first?["role"]?.stringValue == "system" ? 2 : 1
         let protectedTailStart = result.count - 6
-        for index in 2..<protectedTailStart where total > characterBudget {
-            guard result[index]["role"] as? String == "tool", let content = result[index]["content"] as? String,
+        guard protectedHead < protectedTailStart else { return result }
+        for index in protectedHead..<protectedTailStart where total > characterBudget {
+            if result[index]["role"]?.stringValue == "tool", let content = result[index]["content"]?.stringValue,
                 content.count > 256
-            else { continue }
-            let compacted = String(content.prefix(200)) + "\n[earlier tool output compacted]"
-            total -= content.count - compacted.count
-            result[index]["content"] = compacted
+            {
+                let compacted = String(content.prefix(200)) + "\n[earlier tool output compacted]"
+                total -= content.count - compacted.count
+                result[index]["content"] = .string(compacted)
+            } else if result[index]["role"]?.stringValue == "user", var blocks = result[index]["content"]?.arrayValue {
+                var changed = false
+                for blockIndex in blocks.indices where total > characterBudget {
+                    guard var obj = blocks[blockIndex].objectValue, obj["type"]?.stringValue == "tool_result",
+                        let content = obj["content"]?.stringValue, content.count > 256
+                    else { continue }
+                    let compacted = String(content.prefix(200)) + "\n[earlier tool output compacted]"
+                    total -= content.count - compacted.count
+                    obj["content"] = .string(compacted)
+                    blocks[blockIndex] = .object(obj)
+                    changed = true
+                }
+                if changed { result[index]["content"] = .array(blocks) }
+            }
         }
         return result
     }
 
     static func run(
         provider: String, prompt: String, cwd: URL, timeout: TimeInterval, maxTurns: Int, contextLength: Int,
-        configuration: Configuration,
-        sendTurn: (_ messages: [[String: Any]], _ tools: [[String: Any]], _ remaining: TimeInterval) async throws ->
-            TurnResponse, formatToolMessage: (_ call: ToolCall, _ output: String) -> [String: Any]
+        configuration: Configuration, includeSystemMessageInHistory: Bool = true,
+        sendTurn: (_ messages: [[String: JSONValue]], _ tools: [WorkspaceToolSchema], _ remaining: TimeInterval) async throws ->
+            TurnResponse, formatToolResults: (_ results: [(call: ToolCall, output: String)]) -> [[String: JSONValue]]
     ) async throws -> CommandResult {
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         let tools = WorkspaceTools(
             root: cwd, protectedPaths: configuration.workspace.protectedPaths, deadline: deadline,
             mode: configuration.workspace.mode)
-        var messages: [[String: Any]] = [["role": "system", "content": systemPrompt], ["role": "user", "content": prompt]]
+        var messages: [[String: JSONValue]] =
+            includeSystemMessageInHistory
+            ? [["role": "system", "content": .string(systemPrompt)], ["role": "user", "content": .string(prompt)]]
+            : [["role": "user", "content": .string(prompt)]]
         var totalInputTokens = 0
         var totalOutputTokens = 0
         var turns = 0
@@ -77,6 +104,7 @@ enum NativeToolLoop {
                 totalInputTokens += turn.inputTokens ?? 0
                 totalOutputTokens += turn.outputTokens ?? 0
                 messages.append(turn.assistantMessage)
+                if let text = turn.content, !text.isEmpty, !text.hasSuffix("\n") { ExecutionContext.onOutput?("\n") }
                 if turn.toolCalls.isEmpty {
                     guard let content = turn.content, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                         throw AgentError.message("\(provider) returned neither tool calls nor a final response")
@@ -88,6 +116,7 @@ enum NativeToolLoop {
                 guard turn.toolCalls.count <= 16 else {
                     throw AgentError.message("\(provider) requested more than 16 tools in one turn")
                 }
+                var results: [(call: ToolCall, output: String)] = []
                 for call in turn.toolCalls {
                     try tools.checkBudget()
                     ExecutionContext.onOutput?("[\(provider) turn \(turns)] tool: \(call.name)\n")
@@ -100,8 +129,9 @@ enum NativeToolLoop {
                             output = "Tool error: \(error)"
                         }
                     }
-                    messages.append(formatToolMessage(call, WorkspaceTools.bounded(output)))
+                    results.append((call: call, output: WorkspaceTools.bounded(output)))
                 }
+                messages.append(contentsOf: formatToolResults(results))
             }
             let usage = TokenUsage(inputTokens: totalInputTokens, outputTokens: totalOutputTokens, turns: turns)
             return CommandResult(

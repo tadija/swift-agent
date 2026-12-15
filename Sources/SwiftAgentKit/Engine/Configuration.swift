@@ -140,11 +140,11 @@ public struct Configuration: Codable, Sendable, Equatable {
         return config
     }
 
-    private static func deepMerge(_ base: [String: Any], _ override: [String: Any]) -> [String: Any] {
+    private static func deepMerge(_ base: [String: JSONValue], _ override: [String: JSONValue]) -> [String: JSONValue] {
         var result = base
         for (key, value) in override {
-            if let baseNested = result[key] as? [String: Any], let overrideNested = value as? [String: Any] {
-                result[key] = deepMerge(baseNested, overrideNested)
+            if let baseNested = result[key]?.objectValue, let overrideNested = value.objectValue {
+                result[key] = .object(deepMerge(baseNested, overrideNested))
             } else {
                 result[key] = value
             }
@@ -203,27 +203,23 @@ public struct Configuration: Codable, Sendable, Equatable {
             (userDirectory ?? directory(for: agent)).appendingPathComponent("config.json"),
             workspace.root.appendingPathComponent(agent.executableName + ".json"),
         ]
-        var dictionary: [String: Any] = [:]
+        var dictionary: [String: JSONValue] = [:]
         var sources: [String] = []
         for url in urls where FileManager.default.fileExists(atPath: url.path) {
-            let values: [String: Any]
+            let values: [String: JSONValue]
             do {
                 let data = stripJSONComments(try Data(contentsOf: url))
-                guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                    throw AgentError.message("Expected a JSON object")
-                }
+                let object = try JSONValue.decodeObject(from: data)
                 _ = try JSONDecoder().decode(Configuration.self, from: data)
                 values = object
             } catch { throw AgentError.message("Cannot load configuration at \(url.path): \(error)") }
             sources.append(url.path)
             dictionary = deepMerge(dictionary, values)
         }
-        let defaults =
-            try JSONSerialization.jsonObject(with: JSONEncoder().encode(Configuration(agent: agent))) as! [String: Any]
+        let defaults = try JSONValue.decodeObject(from: JSONEncoder().encode(Configuration(agent: agent)))
         let merged = deepMerge(defaults, dictionary)
         do {
-            let configuration = try JSONDecoder().decode(
-                Configuration.self, from: JSONSerialization.data(withJSONObject: merged))
+            let configuration = try JSONDecoder().decode(Configuration.self, from: JSONValue.encodeObject(merged))
             try configuration.validate()
             return configuration
         } catch { throw AgentError.message("Invalid configuration (\(sources.joined(separator: ", "))): \(error)") }
@@ -279,7 +275,7 @@ public struct Configuration: Codable, Sendable, Equatable {
         guard name.range(of: "^[A-Za-z0-9][A-Za-z0-9_-]*$", options: .regularExpression) != nil else {
             throw AgentError.message("Invalid tool name: \(name)")
         }
-        guard !["ollama", "openai"].contains(name) else {
+        guard !["ollama", "openai", "anthropic"].contains(name) else {
             throw AgentError.message("tools.\(name) cannot override native HTTP provider '\(name)'")
         }
         guard let executable = command.first, !executable.isEmpty, !executable.hasPrefix("-"), !executable.contains("="),

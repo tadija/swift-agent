@@ -21,7 +21,7 @@ reviewer command when its CLI requires additional flags. The engine does not
 initialize Git metadata in the evaluation copy.
 
 The reviewer receives the mission and completion criteria, executor report,
-changed paths/diff (Git diff capped at 100,000 characters), verification commands
+changed paths/diff (unified diff capped at 100,000 characters in both Git and ordinary-directory workspaces), verification commands
 and their results (each output capped at 8,000 characters), and delivery/mode/task
 context. It reads a disposable filesystem copy of the verified candidate, without
 Git metadata, build directories, or symlinks. It must return only:
@@ -38,13 +38,13 @@ reasoning and harness identity are stored in `Record.review`, displayed in run
 and status output, and summarized in history. Explicit reviewer adapters can also
 be injected through the Runner API.
 
-For a custom reviewer, configure its command separately from the executor:
+For a custom reviewer, declare the command in `tools` and select it by name in `reviewer`:
 
 ```json
 {
-  "reviewer": {
-    "harness": "custom",
-    "command": ["my-reviewer", "{prompt}"]
+  "reviewer": "my-reviewer",
+  "tools": {
+    "my-reviewer": ["my-reviewer", "--read-only", "{prompt}"]
   }
 }
 ```
@@ -100,9 +100,9 @@ local operational data.
 
 Every event has `schemaVersion: 2`, `type`, ISO-8601 `timestamp`, `sessionID`, and
 `workspace`. Iteration events also have `iterationID`, `branch`, `harness`, `delivery`,
-`mode`, optional `gitAction`, `outcome`, `terminal`, `checkCount`, `failedCheckCount`, `baselineCheckCount`, and `failedBaselineCheckCount`; `phase`, `taskPath`, and `usage` (for native Ollama/OpenAI runs)
+`mode`, optional `gitAction`, `outcome`, `terminal`, `checkCount`, `failedCheckCount`, `baselineCheckCount`, and `failedBaselineCheckCount`; `phase`, `taskPath`, and `usage` (for native providers and CLI harnesses reporting token counts)
 appear when applicable. Optional fields are omitted rather than encoded as null.
-Inspection commands (`status`, `history`, `doctor`, `harness`, `mission list`, `task list`, `schedule list`) also accept `--format json` for scriptable JSON output.
+Inspection commands (`status`, `history`, `doctor`, `harness`, `mission list`, `task list`, `schedule list`, `schedule status`) also accept `--format json` for scriptable JSON output.
 Consumers should ignore unknown fields and event types.
 
 | Event | Meaning |
@@ -145,7 +145,7 @@ swag run --mode tasks --count 10
 swag run --mode tasks --delivery git --action push --count 10
 ```
 
-Reports are enabled by default. Set `"tasks": {"reports": false}` in `swag.json`
+Reports are enabled by default. Set `"modes": {"tasks": {"generateReports": false}}` in `swag.json`
 to disable both per-task reports and `tasks-report.md`. Existing reports are left
 untouched, and report templates are not loaded when reporting is disabled.
 Task execution, lifecycle moves, and execution history still work normally.

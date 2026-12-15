@@ -1,6 +1,6 @@
 {
   // Executor harness: null (auto-detect), a single name, or an array to rotate.
-  // Built-ins: codex, claude, pi, opencode, gemini, agy, copilot, ollama, openai, or any key in "tools".
+  // Built-ins: codex, claude, pi, opencode, gemini, agy, copilot, ollama, openai, anthropic, or any key in "tools".
   "executor": ["codex", "claude"],
   // Optional independent reviewer: null (disabled), a built-in/provider name, or a key in "tools".
   "reviewer": "gemini",
@@ -26,8 +26,10 @@
     "mode": "standard",
     // How accepted changes are saved: "local" | "git".
     "delivery": "git",
-    // OS write sandbox around harnesses and checks: "off" | "workspace" (sandbox-exec on macOS, bwrap on Linux).
+    // Sandbox around harnesses and checks: "off" | "workspace" | "strict" | "container".
     "sandbox": "workspace",
+    // Container image used when workspace.sandbox is "container" (null otherwise).
+    "sandboxImage": "swift:6.1",
     // Extra glob patterns that cannot be modified by the agent.
     "protectedPaths": [
       "vendor/*"
@@ -36,6 +38,10 @@
     "inventorySkips": [
       "dist",
       ".cache"
+    ],
+    // Optional path globs or regex patterns exempted from secret scanning.
+    "secretAllowlist": [
+      "Tests/Fixtures/*"
     ]
   },
   "modes": {
@@ -76,6 +82,13 @@
       "apiKeyEnv": "OPENAI_API_KEY",
       "maxTurns": 40,
       "contextLength": 32768
+    },
+    "anthropic": {
+      "model": "claude-sonnet-4-5",
+      "baseURL": "https://api.anthropic.com/v1",
+      "apiKeyEnv": "ANTHROPIC_API_KEY",
+      "maxTurns": 40,
+      "contextLength": 65536
     }
   },
   // Named custom CLI tools usable in "executor" or "reviewer" (argv array, no shell; must include "{prompt}", optional "{cwd}").
@@ -91,6 +104,8 @@
     "maxChangedFiles": 12,
     "maxPatchBytes": 100000,
     // Reject net removals of test assertions or additions of skipped tests (true | false).
-    "strictVerificationGuard": true
+    "strictVerificationGuard": true,
+    // Optional cumulative token budget across a session (null = unlimited).
+    "maxTokens": 250000
   }
 }

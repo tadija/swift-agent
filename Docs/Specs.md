@@ -13,8 +13,10 @@ separately.
 
 A workspace automatically detects Git capabilities. Ordinary directories run
 standard missions directly without initializing Git. Lightweight file fingerprints
-track outcomes; failed, cancelled, or rejected iterations can leave filesystem
-changes. There are no filesystem snapshots, comprehensive rollback, or conflict
+track outcomes, generate bounded unified diffs for validation and independent review,
+and enforce standard patch guards (protected paths, binary changes, file/patch-size limits,
+secret scanning, and strict verification guard); failed, cancelled, or rejected iterations
+can still leave filesystem changes. There are no filesystem snapshots, comprehensive rollback, or conflict
 synchronization. Git delivery fails early outside a valid committed repository,
 before CLI harness discovery. Branch/base settings require Git.
 
@@ -72,7 +74,7 @@ bypasses concurrent-ref/checkout guards.
 
 ## Sessions and operations
 
-Count, per-iteration timeout, duration/local deadline, consecutive failure, and
+Count, per-iteration timeout, duration/local deadline, cumulative session token budget (`limits.maxTokens`), consecutive failure, and
 consecutive no-candidate bounds stop work. Cancellation terminates process groups
 with a bounded TERM grace period followed by KILL. Dirty implementation worktrees
 are preserved on cancellation/timeouts; interrupted candidates require inspection.
@@ -95,10 +97,10 @@ are CLI > repository > global > product defaults. A generic run requires an expl
 mission; blank/invalid files fail.
 The engine contract cannot be overridden by mission or project instructions.
 
-Worktrees isolate Git contents, not account privileges. Harnesses, native Ollama/OpenAI shell
-tools, and checks can execute arbitrary commands. Pass `--sandbox workspace` (or configure
-`"workspace": { "sandbox": "workspace" }`) for opt-in OS write sandboxing (`sandbox-exec` on macOS, `bwrap` on Linux),
-or run inside an external container/VM. Protected paths and diff heuristics are conservative mechanical checks,
+Worktrees isolate Git contents, not account privileges. Harnesses, native Ollama/OpenAI/Anthropic shell
+tools, and checks can execute arbitrary commands. Pass `--sandbox workspace`, `--sandbox strict`, or `--sandbox container` (or configure
+`workspace.sandbox` and `workspace.sandboxImage`) for opt-in OS write confinement, credential read denylist + network denial,
+or Docker/Podman container isolation, or run inside an external VM. Protected paths and diff heuristics are conservative mechanical checks,
 not proof of semantic correctness.
 
 ## Public surface and implementation constraints
@@ -115,7 +117,7 @@ remain separate; the entry point maps product defaults into `AgentDefinition`,
 and runtime overrides retain precedence. The generic executable has no default mission.
 
 The CLI exposes init, run, config, status, history, stop, doctor, mission, task, harness,
-schedule, and an optional source updater owned by SwiftAgentKit. `doctor` validates
+schedule, completion, and an optional source updater owned by SwiftAgentKit. `doctor` validates
 the resolved mission and configuration before probing the
 harness; without `--check`, it does not run checks or verify authentication (`doctor --check`
 executes resolved baseline and verification commands). Configuration diagnostics
@@ -153,7 +155,7 @@ Markdown files under `missions/` in the invocation workspace and
 Nondefault runtime path overrides select exact paths. The missions directory
 is shared across products in the workspace. Workspace names shadow user names,
 which shadow bundled names. Explicit prompt files and embedded fallback missions
-remain supported. Discovered missions never inherit shadowed bundled criteria.
+remain supported. Discovered missions never inherit shadowed bundled criteria, though workspace/user missions and explicit prompt files may declare optional YAML frontmatter (`summary`, `completionCriteria`, `mode`).
 Session resolution freezes both selected mission text and criteria.
 
 [Workflows](Workflows.md) defines optional independent review, the versioned JSONL

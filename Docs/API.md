@@ -7,12 +7,12 @@ your-agent / swag ─── SwiftAgentKit ─── ProcessSupport (C)
 `SwiftAgentKit` provides the engine and CLI APIs through one library product and
 one `import SwiftAgentKit`. The module contains the execution engine, product tooling and reusable CLI.
 
-The engine handles the workspace lifecycle, harnesses, native Ollama and OpenAI tool loops,
+The engine handles the workspace lifecycle, harnesses, native Ollama, OpenAI, and Anthropic tool loops,
 processes, checks, commits, limits, history, recovery, and schedules. The CLI
 handles parsing, terminal output, signal installation and return codes. Executables own process exit. `AgentProductPlugin` provides embedded
 missions and typed product metadata. The library depends only on Foundation,
 platform facilities, and internal C process support.
-There is no dependency on a specialized application.
+There is no dependency on a specialized application. A DocC documentation catalog is included under `Sources/SwiftAgentKit/SwiftAgentKit.docc/`.
 
 ## Create a specialized executable
 
@@ -55,12 +55,12 @@ Implement `HarnessAdapter` for a custom harness, or use `Harnesses` for built-in
 CLI integrations and Ollama. `CommandRunner` and `CommandResult` provide bounded
 subprocess execution. Errors use `AgentError`.
 
-`Runner` is a non-Sendable object whose execution methods (`run`, `execute`) are `async throws`. Keep an instance on its owning actor, or call `start(_:)` for a `Sendable` `RunSession` handle that can be shared for observation and cancellation.
+`Runner` is `Sendable` and its execution methods (`run`, `execute`) are `async throws`. Call `start(_:)` for a `Sendable` `RunSession` handle that can be shared for observation and cancellation (preserving custom `pullRequestProvider` injections).
 Each `start` creates a session with its own engine callbacks and cancellation state.
 Execution runs natively with Swift Concurrency (`async/await`, `URLSession.bytes`, and event-driven subprocess monitoring). The single-reader
 event stream buffers events until consumed and finishes on success or error.
 Setup errors propagate through the result and can occur before the first lifecycle event.
-The result distinguishes an empty task queue, deadline, cancellation, iteration and
+The result distinguishes an empty task queue, deadline, cancellation, iteration, token-budget (`tokenBudget`), and
 consecutive-stop limits, mission completion, timeout and terminal failure.
 Call `session.cancel()` to request cancellation, then await the result for cleanup.
 A custom harness can observe `Task.isCancelled` or poll `ExecutionContext.isCancellationRequested`.
@@ -144,8 +144,8 @@ Set `configuration.mission.name`, `configuration.mission.completionCriteria`, or
 `Runner.execute(_:)` selects configured adapters;
 supply `harnesses:` for an explicit, ordered collection of adapters.
 `Record.outcome` is a typed `Record.Outcome` enum; `Record.succeeded`
-includes `.completed`, and `Record.usage` reports native `TokenUsage` (`inputTokens`, `outputTokens`, `turns`) when available.
-Completion does not set `terminal`, which continues to indicate an operational stop.
+includes `.completed`, and `Record.usage` reports `TokenUsage` (`inputTokens`, `outputTokens`, `turns`) for native providers (`Ollama`, `OpenAI`, `Anthropic`) and CLI harnesses that emit token usage.
+Completion does not set `terminal`, which continues to indicate an operational stop. `Scheduler.status(id:)` returns typed `ScheduleStatus` snapshots and `Scheduler.logs(id:tail:)` reads bounded schedule logs.
 
 ## Product CLI help
 

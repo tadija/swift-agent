@@ -8,10 +8,14 @@ import Foundation
 public enum SandboxMode: String, Codable, Sendable, CaseIterable {
     case off
     case workspace
+    case strict
+    case container
 }
 
-/// Optional OS-level filesystem write sandboxing for harness and check subprocesses.
+/// Optional OS-level filesystem/network sandboxing and container wrapping for harness and check subprocesses.
 enum Sandbox {
+    static let defaultDeniedHomeEntries = [".ssh", ".aws", ".gnupg", ".kube", ".netrc", ".config/gh", ".config/glab-cli"]
+
     private static func escapeSBPL(_ path: String) -> String {
         path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
     }
@@ -25,30 +29,46 @@ enum Sandbox {
         return url.standardizedFileURL.resolvingSymlinksInPath().path
     }
 
-    static func macOSProfile(workspace: URL, extraWritablePaths: [URL] = [], allowTempDirectory: Bool = true) -> String {
+    static func defaultDeniedReadPaths(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [URL] {
+        defaultDeniedHomeEntries.map { home.appendingPathComponent($0) }
+    }
+
+    static func macOSProfile(
+        workspace: URL, extraWritablePaths: [URL] = [], allowTempDirectory: Bool = true, deniedReadPaths: [URL] = [],
+        denyNetwork: Bool = false
+    ) -> String {
         var allowedSubpaths: [String] = []
-        func addSubpath(_ url: URL) {
+        func addPaths(_ url: URL, into list: inout [String]) {
             for path in [
                 url.standardizedFileURL.path, url.standardizedFileURL.resolvingSymlinksInPath().path,
                 canonicalKernelPath(for: url),
-            ] where !allowedSubpaths.contains(path) { allowedSubpaths.append(path) }
+            ] where !list.contains(path) { list.append(path) }
         }
-        addSubpath(workspace)
-        for extra in extraWritablePaths { addSubpath(extra) }
+        addPaths(workspace, into: &allowedSubpaths)
+        for extra in extraWritablePaths { addPaths(extra, into: &allowedSubpaths) }
         if allowTempDirectory {
-            addSubpath(FileManager.default.temporaryDirectory)
-            addSubpath(URL(fileURLWithPath: "/private/tmp"))
-            addSubpath(URL(fileURLWithPath: "/tmp"))
+            addPaths(FileManager.default.temporaryDirectory, into: &allowedSubpaths)
+            addPaths(URL(fileURLWithPath: "/private/tmp"), into: &allowedSubpaths)
+            addPaths(URL(fileURLWithPath: "/tmp"), into: &allowedSubpaths)
         }
         let subpathRules = allowedSubpaths.map { "(subpath \"\(escapeSBPL($0))\")" }.joined(separator: " ")
         let deviceRules = ["/dev/null", "/dev/zero", "/dev/urandom", "/dev/tty", "/dev/dtracehelper"].map {
             "(literal \"\($0)\")"
         }.joined(separator: " ")
-        return "(version 1)(allow default)(deny file-write*)(allow file-write* \(subpathRules) \(deviceRules))"
+        var profile = "(version 1)(allow default)(deny file-write*)(allow file-write* \(subpathRules) \(deviceRules))"
+        if !deniedReadPaths.isEmpty {
+            var denied: [String] = []
+            for url in deniedReadPaths { addPaths(url, into: &denied) }
+            let readRules = denied.map { "(subpath \"\(escapeSBPL($0))\")" }.joined(separator: " ")
+            profile += "(deny file-read* \(readRules))"
+        }
+        if denyNetwork { profile += "(deny network*)" }
+        return profile
     }
 
     static func linuxArguments(
-        executable: String, arguments: [String], workspace: URL, extraWritablePaths: [URL] = [], allowTempDirectory: Bool = true
+        executable: String, arguments: [String], workspace: URL, extraWritablePaths: [URL] = [],
+        allowTempDirectory: Bool = true, deniedReadPaths: [URL] = [], denyNetwork: Bool = false
     ) -> [String] {
         let resolvedWorkspace = workspace.standardizedFileURL.resolvingSymlinksInPath().path
         var args = [
@@ -61,7 +81,31 @@ enum Sandbox {
             if bound.insert(path).inserted, FileManager.default.fileExists(atPath: path) { args += ["--bind", path, path] }
         }
         if allowTempDirectory, bound.insert("/tmp").inserted { args += ["--bind", "/tmp", "/tmp"] }
+        var masked: Set<String> = []
+        for denied in deniedReadPaths {
+            let path = denied.standardizedFileURL.resolvingSymlinksInPath().path
+            guard !path.hasPrefix(resolvedWorkspace + "/"), path != resolvedWorkspace, masked.insert(path).inserted else {
+                continue
+            }
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: path, isDirectory: &isDir) {
+                if isDir.boolValue { args += ["--tmpfs", path] } else { args += ["--ro-bind", "/dev/null", path] }
+            }
+        }
+        if denyNetwork { args.append("--unshare-net") }
         args.append("--")
+        args.append(executable)
+        args.append(contentsOf: arguments)
+        return args
+    }
+
+    static func containerArguments(
+        executable: String, arguments: [String], workspace: URL, image: String, denyNetwork: Bool = false
+    ) -> [String] {
+        let resolvedWorkspace = workspace.standardizedFileURL.resolvingSymlinksInPath().path
+        var args = ["run", "--rm", "-i", "-v", "\(resolvedWorkspace):/workspace", "-w", "/workspace"]
+        if denyNetwork { args += ["--network", "none"] }
+        args.append(image)
         args.append(executable)
         args.append(contentsOf: arguments)
         return args
@@ -78,29 +122,49 @@ enum Sandbox {
 
     static func wrap(
         executable: String, arguments: [String], mode: SandboxMode, workspace: URL, extraWritablePaths: [URL] = [],
-        allowTempDirectory: Bool = true
+        allowTempDirectory: Bool = true, deniedReadPaths: [URL]? = nil, denyNetwork: Bool = false, containerImage: String? = nil
     ) throws -> (executable: String, arguments: [String]) {
-        guard mode == .workspace else { return (executable, arguments) }
-        #if os(macOS)
-            let sandboxExec = "/usr/bin/sandbox-exec"
-            guard FileManager.default.isExecutableFile(atPath: sandboxExec) else {
-                throw AgentError.message("Workspace sandbox requires /usr/bin/sandbox-exec on macOS")
+        switch mode {
+        case .off: return (executable, arguments)
+        case .container:
+            let image = containerImage ?? ExecutionContext.sandboxImage
+            guard let image, !image.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw AgentError.message("Container sandbox requires workspace.sandboxImage to be configured")
             }
-            let profile = macOSProfile(
-                workspace: workspace, extraWritablePaths: extraWritablePaths, allowTempDirectory: allowTempDirectory)
-            return (sandboxExec, ["-p", profile, executable] + arguments)
-        #elseif os(Linux)
-            guard let bwrap = findExecutable(named: "bwrap") else {
-                throw AgentError.message("Workspace sandbox requires bubblewrap (bwrap) on Linux")
+            guard let runtime = ["docker", "podman", "container"].compactMap(findExecutable(named:)).first else {
+                throw AgentError.message("Container sandbox requires docker, podman, or container on PATH")
             }
             return (
-                bwrap,
-                linuxArguments(
-                    executable: executable, arguments: arguments, workspace: workspace, extraWritablePaths: extraWritablePaths,
-                    allowTempDirectory: allowTempDirectory)
+                runtime,
+                containerArguments(
+                    executable: executable, arguments: arguments, workspace: workspace, image: image, denyNetwork: denyNetwork)
             )
-        #else
-            throw AgentError.message("Workspace sandbox is not supported on this platform")
-        #endif
+        case .workspace, .strict:
+            let readDenylist = deniedReadPaths ?? (mode == .strict ? defaultDeniedReadPaths() : [])
+            let blockNetwork = denyNetwork && mode == .strict
+            #if os(macOS)
+                let sandboxExec = "/usr/bin/sandbox-exec"
+                guard FileManager.default.isExecutableFile(atPath: sandboxExec) else {
+                    throw AgentError.message("Workspace sandbox requires /usr/bin/sandbox-exec on macOS")
+                }
+                let profile = macOSProfile(
+                    workspace: workspace, extraWritablePaths: extraWritablePaths, allowTempDirectory: allowTempDirectory,
+                    deniedReadPaths: readDenylist, denyNetwork: blockNetwork)
+                return (sandboxExec, ["-p", profile, executable] + arguments)
+            #elseif os(Linux)
+                guard let bwrap = findExecutable(named: "bwrap") else {
+                    throw AgentError.message("Workspace sandbox requires bubblewrap (bwrap) on Linux")
+                }
+                return (
+                    bwrap,
+                    linuxArguments(
+                        executable: executable, arguments: arguments, workspace: workspace,
+                        extraWritablePaths: extraWritablePaths, allowTempDirectory: allowTempDirectory,
+                        deniedReadPaths: readDenylist, denyNetwork: blockNetwork)
+                )
+            #else
+                throw AgentError.message("Workspace sandbox is not supported on this platform")
+            #endif
+        }
     }
 }

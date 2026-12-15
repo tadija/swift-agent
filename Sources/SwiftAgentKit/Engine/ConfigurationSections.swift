@@ -219,15 +219,72 @@ public struct OpenAIConfiguration: Codable, Sendable, Equatable {
     }
 }
 
+public struct AnthropicConfiguration: Codable, Sendable, Equatable {
+    public var model: String?
+    public var baseURL: String = "https://api.anthropic.com/v1"
+    public var apiKeyEnv: String = "ANTHROPIC_API_KEY"
+    public var maxTurns: Int = 40
+    public var contextLength: Int = 65536
+
+    private enum CodingKeys: String, CodingKey, CaseIterable { case model, baseURL, apiKeyEnv, maxTurns, contextLength }
+
+    public init(
+        model: String? = nil, baseURL: String = "https://api.anthropic.com/v1", apiKeyEnv: String = "ANTHROPIC_API_KEY",
+        maxTurns: Int = 40, contextLength: Int = 65536
+    ) {
+        self.model = model
+        self.baseURL = baseURL
+        self.apiKeyEnv = apiKeyEnv
+        self.maxTurns = maxTurns
+        self.contextLength = contextLength
+    }
+
+    public init(from decoder: Decoder) throws {
+        try rejectUnknownConfigurationKeys(in: decoder, allowed: CodingKeys.self)
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = AnthropicConfiguration()
+        model = try values.decodeIfPresent(String.self, forKey: .model)
+        baseURL = try values.decodeIfPresent(String.self, forKey: .baseURL) ?? defaults.baseURL
+        apiKeyEnv = try values.decodeIfPresent(String.self, forKey: .apiKeyEnv) ?? defaults.apiKeyEnv
+        maxTurns = try values.decodeIfPresent(Int.self, forKey: .maxTurns) ?? defaults.maxTurns
+        contextLength = try values.decodeIfPresent(Int.self, forKey: .contextLength) ?? defaults.contextLength
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(model, forKey: .model)
+        try container.encode(baseURL, forKey: .baseURL)
+        try container.encode(apiKeyEnv, forKey: .apiKeyEnv)
+        try container.encode(maxTurns, forKey: .maxTurns)
+        try container.encode(contextLength, forKey: .contextLength)
+    }
+
+    func validate() throws {
+        guard isValidHTTPBaseURL(baseURL), model.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? true,
+            apiKeyEnv.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil, maxTurns > 0, maxTurns <= 200,
+            contextLength >= 4096, contextLength <= 1_048_576
+        else {
+            throw AgentError.message(
+                "Invalid Anthropic settings: use an HTTP(S) baseURL, a nonempty model, a valid apiKeyEnv name, 1–200 turns, and 4096–1048576 context tokens"
+            )
+        }
+    }
+}
+
 public struct ProvidersConfiguration: Codable, Sendable, Equatable {
     public var ollama: OllamaConfiguration = .init()
     public var openai: OpenAIConfiguration = .init()
+    public var anthropic: AnthropicConfiguration = .init()
 
-    private enum CodingKeys: String, CodingKey, CaseIterable { case ollama, openai }
+    private enum CodingKeys: String, CodingKey, CaseIterable { case ollama, openai, anthropic }
 
-    public init(ollama: OllamaConfiguration = .init(), openai: OpenAIConfiguration = .init()) {
+    public init(
+        ollama: OllamaConfiguration = .init(), openai: OpenAIConfiguration = .init(),
+        anthropic: AnthropicConfiguration = .init()
+    ) {
         self.ollama = ollama
         self.openai = openai
+        self.anthropic = anthropic
     }
 
     public init(from decoder: Decoder) throws {
@@ -236,17 +293,22 @@ public struct ProvidersConfiguration: Codable, Sendable, Equatable {
         let defaults = ProvidersConfiguration()
         ollama = values.contains(.ollama) ? try values.decode(OllamaConfiguration.self, forKey: .ollama) : defaults.ollama
         openai = values.contains(.openai) ? try values.decode(OpenAIConfiguration.self, forKey: .openai) : defaults.openai
+        anthropic =
+            values.contains(.anthropic)
+            ? try values.decode(AnthropicConfiguration.self, forKey: .anthropic) : defaults.anthropic
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(ollama, forKey: .ollama)
         try container.encode(openai, forKey: .openai)
+        try container.encode(anthropic, forKey: .anthropic)
     }
 
     func validate() throws {
         try ollama.validate()
         try openai.validate()
+        try anthropic.validate()
     }
 }
 
@@ -254,20 +316,26 @@ public struct WorkspaceConfiguration: Codable, Sendable, Equatable {
     public var mode: ExecutionMode = .standard
     public var delivery: Delivery = .local
     public var sandbox: SandboxMode = .off
+    public var sandboxImage: String?
     public var protectedPaths: [String] = []
     public var inventorySkips: [String]?
+    public var secretAllowlist: [String] = []
 
-    private enum CodingKeys: String, CodingKey, CaseIterable { case mode, delivery, sandbox, protectedPaths, inventorySkips }
+    private enum CodingKeys: String, CodingKey, CaseIterable {
+        case mode, delivery, sandbox, sandboxImage, protectedPaths, inventorySkips, secretAllowlist
+    }
 
     public init(
-        mode: ExecutionMode = .standard, delivery: Delivery = .local, sandbox: SandboxMode = .off,
-        protectedPaths: [String] = [], inventorySkips: [String]? = nil
+        mode: ExecutionMode = .standard, delivery: Delivery = .local, sandbox: SandboxMode = .off, sandboxImage: String? = nil,
+        protectedPaths: [String] = [], inventorySkips: [String]? = nil, secretAllowlist: [String] = []
     ) {
         self.mode = mode
         self.delivery = delivery
         self.sandbox = sandbox
+        self.sandboxImage = sandboxImage
         self.protectedPaths = protectedPaths
         self.inventorySkips = inventorySkips
+        self.secretAllowlist = secretAllowlist
     }
 
     public init(from decoder: Decoder) throws {
@@ -277,8 +345,10 @@ public struct WorkspaceConfiguration: Codable, Sendable, Equatable {
         mode = try values.decodeIfPresent(ExecutionMode.self, forKey: .mode) ?? defaults.mode
         delivery = try values.decodeIfPresent(Delivery.self, forKey: .delivery) ?? defaults.delivery
         sandbox = try values.decodeIfPresent(SandboxMode.self, forKey: .sandbox) ?? defaults.sandbox
+        sandboxImage = try values.decodeIfPresent(String.self, forKey: .sandboxImage)
         protectedPaths = try values.decodeIfPresent([String].self, forKey: .protectedPaths) ?? defaults.protectedPaths
         inventorySkips = try values.decodeIfPresent([String].self, forKey: .inventorySkips)
+        secretAllowlist = try values.decodeIfPresent([String].self, forKey: .secretAllowlist) ?? defaults.secretAllowlist
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -286,13 +356,30 @@ public struct WorkspaceConfiguration: Codable, Sendable, Equatable {
         try container.encode(mode, forKey: .mode)
         try container.encode(delivery, forKey: .delivery)
         try container.encode(sandbox, forKey: .sandbox)
+        try container.encode(sandboxImage, forKey: .sandboxImage)
         try container.encode(protectedPaths, forKey: .protectedPaths)
         try container.encode(inventorySkips, forKey: .inventorySkips)
+        try container.encode(secretAllowlist, forKey: .secretAllowlist)
     }
 
     func validate() throws {
         guard inventorySkips?.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? true else {
             throw AgentError.message("Invalid empty command or inventory skip in repository configuration")
+        }
+        guard secretAllowlist.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+            throw AgentError.message("workspace.secretAllowlist entries must be nonempty patterns")
+        }
+        if let sandboxImage {
+            guard !sandboxImage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                !sandboxImage.unicodeScalars.contains(where: {
+                    CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0)
+                })
+            else {
+                throw AgentError.message("workspace.sandboxImage must be a nonempty container image name without whitespace")
+            }
+        }
+        if sandbox == .container && sandboxImage == nil {
+            throw AgentError.message("workspace.sandbox 'container' requires workspace.sandboxImage")
         }
     }
 }
@@ -356,16 +443,17 @@ public struct LimitsConfiguration: Codable, Sendable, Equatable {
     public var maxChangedFiles: Int = 12
     public var maxPatchBytes: Int = 100_000
     public var strictVerificationGuard: Bool = true
+    public var maxTokens: Int?
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case maxIterations, failureLimit, saturationLimit, timeoutSeconds, maxChangedFiles, maxPatchBytes,
-            strictVerificationGuard
+            strictVerificationGuard, maxTokens
     }
 
     public init(
         maxIterations: Int = 1, failureLimit: Int = 3, saturationLimit: Int = AgentDefinition.generic.saturationLimit,
         timeoutSeconds: Double = 1800, maxChangedFiles: Int = 12, maxPatchBytes: Int = 100_000,
-        strictVerificationGuard: Bool = true
+        strictVerificationGuard: Bool = true, maxTokens: Int? = nil
     ) {
         self.maxIterations = maxIterations
         self.failureLimit = failureLimit
@@ -374,6 +462,7 @@ public struct LimitsConfiguration: Codable, Sendable, Equatable {
         self.maxChangedFiles = maxChangedFiles
         self.maxPatchBytes = maxPatchBytes
         self.strictVerificationGuard = strictVerificationGuard
+        self.maxTokens = maxTokens
     }
 
     public init(from decoder: Decoder) throws {
@@ -388,6 +477,7 @@ public struct LimitsConfiguration: Codable, Sendable, Equatable {
         maxPatchBytes = try values.decodeIfPresent(Int.self, forKey: .maxPatchBytes) ?? defaults.maxPatchBytes
         strictVerificationGuard =
             try values.decodeIfPresent(Bool.self, forKey: .strictVerificationGuard) ?? defaults.strictVerificationGuard
+        maxTokens = try values.decodeIfPresent(Int.self, forKey: .maxTokens)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -399,12 +489,13 @@ public struct LimitsConfiguration: Codable, Sendable, Equatable {
         try container.encode(maxChangedFiles, forKey: .maxChangedFiles)
         try container.encode(maxPatchBytes, forKey: .maxPatchBytes)
         try container.encode(strictVerificationGuard, forKey: .strictVerificationGuard)
+        try container.encode(maxTokens, forKey: .maxTokens)
     }
 
     func validate() throws {
         guard maxIterations > 0, failureLimit > 0, saturationLimit > 0, timeoutSeconds.isFinite, timeoutSeconds > 0,
             timeoutSeconds <= 86400, maxChangedFiles > 0, maxChangedFiles <= 100, maxPatchBytes >= 1_000,
-            maxPatchBytes <= 10_000_000
+            maxPatchBytes <= 10_000_000, maxTokens.map({ $0 > 0 }) ?? true
         else { throw AgentError.message("Invalid limits in repository configuration") }
     }
 }

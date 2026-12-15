@@ -18,17 +18,42 @@ struct Planner {
         return lines.last == "SWIFT_AGENT_MISSION_COMPLETE"
     }
 
-    static func summary(from response: String) -> String {
+    static func sanitizeSubject(_ raw: String, prefix: String? = nil) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while text.hasPrefix("#") { text = String(text.dropFirst()).trimmingCharacters(in: .whitespaces) }
+        if text.hasPrefix("**"), text.hasSuffix("**"), text.count > 4 {
+            text = String(text.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces)
+        } else if text.hasPrefix("`"), text.hasSuffix("`"), text.count > 2 {
+            text = String(text.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+        }
+        if let prefix, !prefix.isEmpty {
+            let duplicatePrefix = prefix.lowercased() + ":"
+            if text.lowercased().hasPrefix(duplicatePrefix) {
+                text = String(text.dropFirst(duplicatePrefix.count)).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        text = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if text.count > 100 { text = String(text.prefix(100)).trimmingCharacters(in: .whitespaces) }
+        return text.isEmpty ? "Improve workspace" : text
+    }
+
+    static func summary(from response: String, prefix: String? = nil) -> String {
         let first = response.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first {
             !$0.isEmpty && $0 != "SWIFT_AGENT_MISSION_COMPLETE"
         }
-        return first ?? "Improve workspace"
+        return first.map { sanitizeSubject($0, prefix: prefix) } ?? "Improve workspace"
     }
 
     static func commitMessage(from response: String, prefix: String) -> String {
         let lines = response.split(separator: "\n", omittingEmptySubsequences: false)
-        let details = lines.dropFirst().map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.hasPrefix("- ") }
-        let subject = prefix + ": " + summary(from: response)
+        let subjectIndex = lines.firstIndex {
+            let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !trimmed.isEmpty && trimmed != "SWIFT_AGENT_MISSION_COMPLETE"
+        }
+        let subjectText = subjectIndex.map { sanitizeSubject(String(lines[$0]), prefix: prefix) } ?? "Improve workspace"
+        let tail = subjectIndex.map { lines.dropFirst(lines.distance(from: lines.startIndex, to: $0) + 1) } ?? []
+        let details = tail.map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.hasPrefix("- ") }
+        let subject = prefix + ": " + subjectText
         return details.isEmpty ? subject : subject + "\n\n" + details.joined(separator: "\n")
     }
 

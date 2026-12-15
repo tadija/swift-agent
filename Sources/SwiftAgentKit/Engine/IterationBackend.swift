@@ -322,7 +322,7 @@ final class GitIterationBackend: IterationBackend {
             if config.git.action == .pr {
                 let body = store.directory.appendingPathComponent("pr-" + record.id + ".md")
                 defer { try? FileManager.default.removeItem(at: body) }
-                let summary = Planner.summary(from: record.task ?? "")
+                let summary = Planner.summary(from: record.task ?? "", prefix: agent.executableName)
                 try Data(
                     "\(summary)\n\nAutomated change by \(agent.name).\n\nVerification: \(record.checks.count) checks passed.\n"
                         .utf8

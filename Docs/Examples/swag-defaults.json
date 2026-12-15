@@ -13,8 +13,10 @@
     "mode": "standard",
     "delivery": "local",
     "sandbox": "off",
+    "sandboxImage": null,
     "protectedPaths": [],
-    "inventorySkips": null
+    "inventorySkips": null,
+    "secretAllowlist": []
   },
   "modes": {
     "standard": {},
@@ -47,6 +49,13 @@
       "apiKeyEnv": "OPENAI_API_KEY",
       "maxTurns": 40,
       "contextLength": 32768
+    },
+    "anthropic": {
+      "model": null,
+      "baseURL": "https://api.anthropic.com/v1",
+      "apiKeyEnv": "ANTHROPIC_API_KEY",
+      "maxTurns": 40,
+      "contextLength": 65536
     }
   },
   "tools": {},
@@ -57,6 +66,7 @@
     "timeoutSeconds": 1800,
     "maxChangedFiles": 12,
     "maxPatchBytes": 100000,
-    "strictVerificationGuard": true
+    "strictVerificationGuard": true,
+    "maxTokens": null
   }
 }

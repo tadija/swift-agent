@@ -191,6 +191,24 @@ final class PromptTests: RepositoryTestCase {
         let unrelated = try runner.prompt(at: checkout, configuration: configuration, dataDirectory: data)
         XCTAssertFalse(unrelated.contains("Correct preview fixture"))
     }
+
+    func testCommitMessageSkipsLeadingBlankLinesBeforeCollectingDetails() {
+        let withLeadingBlank = "\n\n- First bullet as subject\n\n- Kept detail\n"
+        XCTAssertEqual(
+            Planner.commitMessage(from: withLeadingBlank, prefix: "swag"), "swag: - First bullet as subject\n\n- Kept detail")
+        let withMarkerFirst = "SWIFT_AGENT_MISSION_COMPLETE\nFix parser\n- Added unit test\n"
+        XCTAssertEqual(Planner.commitMessage(from: withMarkerFirst, prefix: "swag"), "swag: Fix parser\n\n- Added unit test")
+    }
+
+    func testCommitSubjectSanitizationStripsMarkdownDuplicatePrefixAndCapsLength() {
+        XCTAssertEqual(
+            Planner.commitMessage(from: "## **swag: Fix edge case**\n- Checked", prefix: "swag"),
+            "swag: Fix edge case\n\n- Checked")
+        XCTAssertEqual(Planner.commitMessage(from: "`Update docs`", prefix: "swag"), "swag: Update docs")
+        let longLine = String(repeating: "a", count: 140)
+        let summary = Planner.summary(from: longLine, prefix: "swag")
+        XCTAssertEqual(summary.count, 100)
+    }
 }
 
 private struct FakeHarnessPromptAdapter: HarnessAdapter, @unchecked Sendable {

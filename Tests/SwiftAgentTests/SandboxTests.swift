@@ -23,12 +23,53 @@ final class SandboxTests: RepositoryTestCase {
         XCTAssertTrue(linux.contains("--ro-bind"))
         XCTAssertTrue(linux.contains("--die-with-parent"))
         XCTAssertEqual(linux.suffix(4), ["--", "/bin/sh", "-c", "true"])
+
+        let deniedDir = temporary.appendingPathComponent("secret-creds")
+        try FileManager.default.createDirectory(at: deniedDir, withIntermediateDirectories: true)
+        let strictProfile = Sandbox.macOSProfile(
+            workspace: checkout, allowTempDirectory: false, deniedReadPaths: [deniedDir], denyNetwork: true)
+        XCTAssertTrue(strictProfile.contains("(deny file-read*"))
+        XCTAssertTrue(strictProfile.contains("secret-creds"))
+        XCTAssertTrue(strictProfile.contains("(deny network*)"))
+
+        let strictLinux = Sandbox.linuxArguments(
+            executable: "/bin/sh", arguments: ["-c", "true"], workspace: checkout, allowTempDirectory: true,
+            deniedReadPaths: [deniedDir], denyNetwork: true)
+        XCTAssertTrue(strictLinux.contains("--tmpfs"))
+        XCTAssertTrue(strictLinux.contains("--unshare-net"))
+
+        let containerArgs = Sandbox.containerArguments(
+            executable: "/bin/sh", arguments: ["-c", "swift test"], workspace: checkout, image: "swift:6.1", denyNetwork: true)
+        XCTAssertEqual(containerArgs.prefix(3), ["run", "--rm", "-i"])
+        XCTAssertTrue(containerArgs.contains("--network"))
+        XCTAssertTrue(containerArgs.contains("none"))
+        XCTAssertTrue(containerArgs.contains("swift:6.1"))
+
+        var containerConfig = Configuration()
+        containerConfig.workspace.sandbox = .container
+        XCTAssertThrowsError(try containerConfig.validate())
+        containerConfig.workspace.sandboxImage = "swift:6.1"
+        XCTAssertNoThrow(try containerConfig.validate())
     }
 
     func testSandboxOffReturnsUnmodifiedCommand() throws {
         let wrapped = try Sandbox.wrap(executable: "/bin/sh", arguments: ["-c", "echo hi"], mode: .off, workspace: checkout)
         XCTAssertEqual(wrapped.executable, "/bin/sh")
         XCTAssertEqual(wrapped.arguments, ["-c", "echo hi"])
+    }
+
+    func testWorkspaceToolsRunCommandDescriptionReflectsSandboxMode() {
+        let tools = WorkspaceTools(root: checkout, protectedPaths: [], deadline: ProcessInfo.processInfo.systemUptime + 60)
+        func runCommandDescription() -> String? { tools.schemas.first { $0.name == "run_command" }?.description }
+        let unsandboxed = ExecutionContext.$sandboxMode.withValue(.off) { runCommandDescription() }
+        XCTAssertTrue(unsandboxed?.contains("No filesystem sandbox") == true)
+        let sandboxed = ExecutionContext.$sandboxMode.withValue(.workspace) { runCommandDescription() }
+        XCTAssertTrue(sandboxed?.contains("confined by the active OS sandbox") == true)
+        XCTAssertFalse(sandboxed?.contains("No filesystem sandbox") == true)
+        let strict = ExecutionContext.$sandboxMode.withValue(.strict) { runCommandDescription() }
+        XCTAssertTrue(strict?.contains("strict OS sandbox") == true)
+        let container = ExecutionContext.$sandboxMode.withValue(.container) { runCommandDescription() }
+        XCTAssertTrue(container?.contains("container sandbox") == true)
     }
 
     #if os(macOS)
@@ -51,6 +92,17 @@ final class SandboxTests: RepositoryTestCase {
             let blockResult = try CommandRunner().run(blockWrapped.executable, blockWrapped.arguments, cwd: checkout)
             XCTAssertNotEqual(blockResult.status, 0)
             XCTAssertFalse(FileManager.default.fileExists(atPath: outsideFile.path))
+
+            let secretDir = temporary.appendingPathComponent("denied-read")
+            try FileManager.default.createDirectory(at: secretDir, withIntermediateDirectories: true)
+            let secretFile = secretDir.appendingPathComponent("id_rsa")
+            try Data("top-secret".utf8).write(to: secretFile)
+            let strictWrapped = try Sandbox.wrap(
+                executable: "/bin/sh", arguments: ["-c", "cat '\(secretFile.path)'"], mode: .strict, workspace: checkout,
+                allowTempDirectory: false, deniedReadPaths: [secretDir], denyNetwork: true)
+            let strictResult = try CommandRunner().run(strictWrapped.executable, strictWrapped.arguments, cwd: checkout)
+            XCTAssertNotEqual(strictResult.status, 0)
+            XCTAssertFalse(strictResult.output.contains("top-secret"))
         }
 
         func testRunnerAppliesWorkspaceSandboxToChecks() async throws {

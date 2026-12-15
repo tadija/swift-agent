@@ -64,9 +64,54 @@ struct CommandAdapter: HarnessAdapter {
             extraWritablePaths: extraWritable)
         let result = try await CommandRunner().runAsync(
             wrapped.executable, wrapped.arguments, cwd: cwd, timeout: timeout, streamOutput: true)
-        guard let message, let final = try? String(contentsOf: message, encoding: .utf8) else { return result }
+        let usage = result.usage ?? Self.parseUsage(from: result.stdout, stderr: result.stderr)
+        guard let message, let final = try? String(contentsOf: message, encoding: .utf8) else {
+            return CommandResult(
+                status: result.status, output: result.output, stdout: result.stdout, stderr: result.stderr,
+                timedOut: result.timedOut, outputTruncated: result.outputTruncated, outputIsUTF8: result.outputIsUTF8,
+                usage: usage)
+        }
         return CommandResult(
-            status: result.status, output: final, stdout: final, stderr: result.stderr, timedOut: result.timedOut)
+            status: result.status, output: final, stdout: final, stderr: result.stderr, timedOut: result.timedOut, usage: usage)
+    }
+
+    /// Best-effort extraction of token usage from JSON or summary lines emitted by CLI harnesses.
+    static func parseUsage(from stdout: String, stderr: String = "") -> TokenUsage? {
+        func extractFromObject(_ object: [String: JSONValue]) -> TokenUsage? {
+            let source = object["usage"]?.objectValue ?? object
+            let input = source["input_tokens"]?.intValue ?? source["prompt_tokens"]?.intValue
+            let output = source["output_tokens"]?.intValue ?? source["completion_tokens"]?.intValue
+            guard input != nil || output != nil else { return nil }
+            let turns = object["num_turns"]?.intValue ?? object["turns"]?.intValue ?? 1
+            return TokenUsage(inputTokens: input ?? 0, outputTokens: output ?? 0, turns: max(1, turns))
+        }
+        for candidate in [stdout, stderr] where !candidate.isEmpty {
+            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("{"), let obj = try? JSONValue.decodeObject(from: Data(trimmed.utf8)),
+                let usage = extractFromObject(obj)
+            {
+                return usage
+            }
+            for line in candidate.split(separator: "\n").reversed() {
+                let text = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if text.hasPrefix("{"), let obj = try? JSONValue.decodeObject(from: Data(text.utf8)),
+                    let usage = extractFromObject(obj)
+                {
+                    return usage
+                }
+            }
+        }
+        let combined = stderr + "\n" + stdout
+        let pattern = try! NSRegularExpression(
+            pattern: #"(?i)(?:input|prompt)[ _]tokens[:=\s]+([0-9,]+).*?(?:output|completion)[ _]tokens[:=\s]+([0-9,]+)"#)
+        if let match = pattern.firstMatch(in: combined, range: NSRange(combined.startIndex..., in: combined)),
+            let inRange = Range(match.range(at: 1), in: combined), let outRange = Range(match.range(at: 2), in: combined),
+            let input = Int(combined[inRange].replacingOccurrences(of: ",", with: "")),
+            let output = Int(combined[outRange].replacingOccurrences(of: ",", with: ""))
+        {
+            return TokenUsage(inputTokens: input, outputTokens: output, turns: 1)
+        }
+        return nil
     }
 }
 
@@ -75,7 +120,10 @@ public enum Harnesses {
 
     /// Built-in harnesses and configured custom tools inspected by CLI status listings.
     public static func inspectable(configuration: Configuration = Configuration()) -> [any HarnessAdapter] {
-        var list = builtins(yolo: false, configuration: configuration) + [OpenAIAdapter(configuration: configuration)]
+        var list =
+            builtins(yolo: false, configuration: configuration) + [
+                OpenAIAdapter(configuration: configuration), AnthropicAdapter(configuration: configuration),
+            ]
         for name in configuration.tools.keys.sorted() {
             guard let command = configuration.tools[name], (try? Configuration.validateToolCommand(command, name: name)) != nil
             else { continue }
@@ -162,14 +210,48 @@ public enum Harnesses {
                 }
                 return OpenAIAdapter(configuration: configuration)
             }
+            if name == "anthropic" {
+                guard !yolo else {
+                    throw AgentError.message("--yolo only supports built-in CLI harnesses; omit --yolo for anthropic")
+                }
+                return AnthropicAdapter(configuration: configuration)
+            }
             guard let adapter = adapters.first(where: { $0.name == name }) else {
                 throw AgentError.message("Unknown harness: \(name)")
             }
             return adapter
         }
-        for adapter in adapters { if (try? await adapter.detect(in: directory)) != nil { return adapter } }
+        if let adapter = await selectFirstAvailable(from: adapters, directory: directory) { return adapter }
         throw AgentError.message(
-            "Install Codex, Claude Code, Pi, OpenCode, Gemini, Antigravity or Copilot, or configure Ollama, OpenAI or a custom harness"
+            "Install Codex, Claude Code, Pi, OpenCode, Gemini, Antigravity or Copilot, or configure Ollama, OpenAI, Anthropic or a custom harness"
         )
+    }
+
+    static func selectFirstAvailable(from adapters: [any HarnessAdapter], directory: URL) async -> (any HarnessAdapter)? {
+        await withTaskGroup(of: (Int, Bool).self) { group in
+            for (index, adapter) in adapters.enumerated() {
+                group.addTask {
+                    let available = (try? await adapter.detect(in: directory)) != nil
+                    return (index, available)
+                }
+            }
+            var outcomes = [Bool?](repeating: nil, count: adapters.count)
+            for await (index, available) in group {
+                outcomes[index] = available
+                if let winner = firstResolvedWinner(in: outcomes) {
+                    group.cancelAll()
+                    return adapters[winner]
+                }
+            }
+            return outcomes.firstIndex(of: true).map { adapters[$0] }
+        }
+    }
+
+    private static func firstResolvedWinner(in outcomes: [Bool?]) -> Int? {
+        for (index, outcome) in outcomes.enumerated() {
+            guard let outcome else { return nil }
+            if outcome { return index }
+        }
+        return nil
     }
 }

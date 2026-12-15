@@ -1,11 +1,17 @@
 import Foundation
+#if os(Linux)
+    import Glibc
+#else
+    import Darwin
+#endif
 
 extension AgentCLI {
-    static let runFlags: Set<String> = ["--skip-checks", "--yolo", "--force", "--verbose"]
+    static let runFlags: Set<String> = ["--skip-checks", "--yolo", "--force", "--verbose", "--stream"]
     static let runValueOptions: Set<String> = [
         "--format", "--reviewer", "--duration", "--until", "--mode", "--sandbox", "--action", "--forge", "--delivery",
         "--branch", "--base", "--prompt", "--instructions", "--identity", "--ollama-model", "--ollama-host", "--openai-model",
-        "--openai-host", "--openai-key-env", "--completion-criteria", "--mission", "--harness", "--count",
+        "--openai-host", "--openai-key-env", "--anthropic-model", "--anthropic-host", "--anthropic-key-env",
+        "--completion-criteria", "--mission", "--harness", "--count",
     ]
 
     static func detectStructuredFormat(in arguments: [String]) -> Bool {
@@ -45,6 +51,7 @@ extension AgentCLI {
         var force = false
         var skipChecks = false
         var verbose = false
+        var stream = false
         var deadline: Date?
         var options: Set<String> = []
         var index = 1
@@ -58,6 +65,7 @@ extension AgentCLI {
                 case "--yolo": yolo = true
                 case "--force": force = true
                 case "--verbose": verbose = true
+                case "--stream": stream = true
                 default: break
                 }
                 continue
@@ -85,7 +93,7 @@ extension AgentCLI {
                 configuration.workspace.mode = mode
             case "--sandbox":
                 guard let sandbox = SandboxMode(rawValue: value) else {
-                    throw AgentError.message("--sandbox must be off or workspace")
+                    throw AgentError.message("--sandbox must be off, workspace, strict, or container")
                 }
                 configuration.workspace.sandbox = sandbox
             case "--action":
@@ -117,6 +125,9 @@ extension AgentCLI {
             case "--openai-model": configuration.providers.openai.model = value
             case "--openai-host": configuration.providers.openai.baseURL = value
             case "--openai-key-env": configuration.providers.openai.apiKeyEnv = value
+            case "--anthropic-model": configuration.providers.anthropic.model = value
+            case "--anthropic-host": configuration.providers.anthropic.baseURL = value
+            case "--anthropic-key-env": configuration.providers.anthropic.apiKeyEnv = value
             case "--completion-criteria": configuration.mission.completionCriteria = value
             case "--mission":
                 configuration.mission.name = value
@@ -138,6 +149,8 @@ extension AgentCLI {
         let request = RunRequest(
             directory: directory, configuration: configuration, deadline: deadline, force: force, skipChecks: skipChecks,
             yolo: yolo, verbose: verbose)
+        let liveOutput: (@Sendable (String) -> Void)? =
+            stream && !structuredOutput ? { @Sendable chunk in FileHandle.standardError.write(Data(chunk.utf8)) } : nil
         let runStarted = Date()
         let result = try await runner.execute(
             request, onEvent: { event in if structuredOutput { writeEvent(event) } },
@@ -148,7 +161,7 @@ extension AgentCLI {
                 // Separate iterations so multi-iteration runs read as distinct blocks.
                 let separator = message.hasPrefix("Iteration ") ? "\n" : ""
                 FileHandle.standardError.write(Data((separator + message + "\n").utf8))
-            }, onOutput: nil
+            }, onOutput: liveOutput
         ) { record in
             report(
                 "\(record.outcome) on \(record.branch)\(record.commit.map { " (\($0.prefix(12)))" } ?? "") [\(record.harness)]")
@@ -157,6 +170,14 @@ extension AgentCLI {
                 let body = lines.dropFirst().filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
                 report("Commit: \(lines.first ?? "")")
                 if verbose { for line in body { report("  " + line) } }
+            } else if verbose, let task = record.task {
+                let lines = task.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter {
+                    !$0.isEmpty && $0 != "SWIFT_AGENT_MISSION_COMPLETE"
+                }
+                if let first = lines.first {
+                    report("Summary: \(first)")
+                    for line in lines.dropFirst().filter({ $0.hasPrefix("- ") }) { report("  " + line) }
+                }
             }
             if let checkout = record.checkout, record.delivery == .local && !record.paths.isEmpty && record.succeeded {
                 report("Changes left in \(checkout)")
@@ -209,6 +230,10 @@ extension AgentCLI {
             case .saturationLimit:
                 report("Stopped after \(configuration.limits.saturationLimit) consecutive attempts without a candidate.")
             case .failureLimit: report("Stopped after \(configuration.limits.failureLimit) consecutive failures.")
+            case .tokenBudget:
+                if let budget = configuration.limits.maxTokens {
+                    report("Stopped after reaching the session token budget (\(budget) tokens).")
+                }
             default: break
             }
         }

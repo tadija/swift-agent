@@ -15,13 +15,13 @@ final class OllamaTests: RepositoryTestCase {
         var adapter = OllamaAdapter(configuration: configuration)
         let turn = TurnCounter()
         adapter.request = { endpoint, body, _ in
-            XCTAssertEqual(body["model"] as? String, "fixture")
+            XCTAssertEqual(body["model"]?.stringValue, "fixture")
             if endpoint == "api/show" { return ["capabilities": ["completion", "tools"]] }
             XCTAssertEqual(endpoint, "api/chat")
-            XCTAssertEqual(body["stream"] as? Bool, false)
-            let messages = try XCTUnwrap(body["messages"] as? [[String: Any]])
-            let tools = try XCTUnwrap(body["tools"] as? [[String: Any]])
-            XCTAssertTrue(tools.contains { ($0["function"] as? [String: Any])?["name"] as? String == "run_command" })
+            XCTAssertEqual(body["stream"]?.boolValue, false)
+            let messages = try XCTUnwrap(body["messages"]?.arrayValue)
+            let tools = try XCTUnwrap(body["tools"]?.arrayValue)
+            XCTAssertTrue(tools.contains { $0["function"]?["name"]?.stringValue == "run_command" })
             turn.value += 1
             switch turn.value {
             case 1:
@@ -30,13 +30,13 @@ final class OllamaTests: RepositoryTestCase {
                     Self.call("run_command", ["command": "git diff --stat"]),
                 ])
             case 2:
-                XCTAssertTrue(messages.contains { ($0["content"] as? String)?.contains("1: before") == true })
+                XCTAssertTrue(messages.contains { $0["content"]?.stringValue?.contains("1: before") == true })
                 return Self.reply(calls: [
                     Self.call("replace_text", ["path": "value.txt", "old_text": "before", "new_text": "after"])
                 ])
             default:
-                XCTAssertEqual(messages.last?["tool_name"] as? String, "replace_text")
-                XCTAssertTrue(messages.contains { $0["thinking"] as? String == "Inspect the fixture" })
+                XCTAssertEqual(messages.last?["tool_name"]?.stringValue, "replace_text")
+                XCTAssertTrue(messages.contains { $0["thinking"]?.stringValue == "Inspect the fixture" })
                 return Self.reply(content: "Correct fixture value\nVerified via SwiftAgent.")
             }
         }
@@ -55,13 +55,13 @@ final class OllamaTests: RepositoryTestCase {
         try Data("outside".utf8).write(to: outside)
         try FileManager.default.createSymbolicLink(at: checkout.appendingPathComponent("link"), withDestinationURL: temporary)
         for path in ["../outside.txt", outside.path, "link/outside.txt", ".git/config"] {
-            await assertThrowsAsync({ try await tools.execute("read_file", arguments: ["path": path]) }, path)
+            await assertThrowsAsync({ try await tools.execute("read_file", arguments: ["path": .string(path)]) }, path)
             await assertThrowsAsync(
-                { try await tools.execute("write_file", arguments: ["path": path, "content": "bad"]) }, path)
+                { try await tools.execute("write_file", arguments: ["path": .string(path), "content": "bad"]) }, path)
         }
         for path in ["value.txt", "swag.json"] {
             await assertThrowsAsync(
-                { try await tools.execute("write_file", arguments: ["path": path, "content": "bad"]) }, path)
+                { try await tools.execute("write_file", arguments: ["path": .string(path), "content": "bad"]) }, path)
         }
         XCTAssertEqual(try String(contentsOf: outside, encoding: .utf8), "outside")
     }
@@ -70,13 +70,13 @@ final class OllamaTests: RepositoryTestCase {
         let tools = WorkspaceTools(root: checkout, protectedPaths: [], deadline: ProcessInfo.processInfo.systemUptime + 10)
         let nested = "fixtures/.git/config"
         XCTAssertNoThrow(try WorkspaceFiles.validateChange(path: nested, protectedPaths: []))
-        _ = try await tools.execute("write_file", arguments: ["path": nested, "content": "fixture metadata"])
-        let readResult = try await tools.execute("read_file", arguments: ["path": nested])
+        _ = try await tools.execute("write_file", arguments: ["path": .string(nested), "content": "fixture metadata"])
+        let readResult = try await tools.execute("read_file", arguments: ["path": .string(nested)])
         XCTAssertEqual(readResult, "1: fixture metadata")
         for path in [".git", ".git/config", "./.git/config"] {
-            await assertThrowsAsync({ try await tools.execute("read_file", arguments: ["path": path]) }, path)
+            await assertThrowsAsync({ try await tools.execute("read_file", arguments: ["path": .string(path)]) }, path)
             await assertThrowsAsync(
-                { try await tools.execute("write_file", arguments: ["path": path, "content": "bad"]) }, path)
+                { try await tools.execute("write_file", arguments: ["path": .string(path), "content": "bad"]) }, path)
         }
         XCTAssertThrowsError(try WorkspaceFiles.validateChange(path: nested, protectedPaths: ["fixtures/*"]))
     }
@@ -85,15 +85,17 @@ final class OllamaTests: RepositoryTestCase {
         let path = ".github/workflows/ci.yml"
         let tools = WorkspaceTools(root: checkout, protectedPaths: [], deadline: ProcessInfo.processInfo.systemUptime + 10)
         for editable in ["Package.swift", ".env.example"] {
-            _ = try await tools.execute("write_file", arguments: ["path": editable, "content": "fixture"])
+            _ = try await tools.execute("write_file", arguments: ["path": .string(editable), "content": "fixture"])
         }
-        _ = try await tools.execute("write_file", arguments: ["path": path, "content": "name: CI\n"])
+        _ = try await tools.execute("write_file", arguments: ["path": .string(path), "content": "name: CI\n"])
         XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent(path), encoding: .utf8), "name: CI\n")
         XCTAssertNoThrow(try WorkspaceFiles.validateChange(path: path, protectedPaths: []))
         XCTAssertThrowsError(try WorkspaceFiles.validateChange(path: path, protectedPaths: [".github/*"]))
         let protected = WorkspaceTools(
             root: checkout, protectedPaths: [".github/*"], deadline: ProcessInfo.processInfo.systemUptime + 10)
-        await assertThrowsAsync { try await protected.execute("write_file", arguments: ["path": path, "content": "changed"]) }
+        await assertThrowsAsync {
+            try await protected.execute("write_file", arguments: ["path": .string(path), "content": "changed"])
+        }
     }
 
     func testToolsSearchCreateReplaceAndPreserveExecutablePermissions() async throws {
@@ -134,7 +136,7 @@ final class OllamaTests: RepositoryTestCase {
 
     func testShellAndGitAreAvailableWithoutYoloInWorktree() async throws {
         let tools = WorkspaceTools(root: checkout, protectedPaths: [], deadline: ProcessInfo.processInfo.systemUptime + 10)
-        XCTAssertTrue(tools.schemas.contains { ($0["function"] as? [String: Any])?["name"] as? String == "run_command" })
+        XCTAssertTrue(tools.schemas.contains { $0.name == "run_command" })
         let git = try await tools.execute("run_command", arguments: ["command": "git status --short"])
         XCTAssertTrue(git.contains("Exit status: 0"))
         let output = try await tools.execute("run_command", arguments: ["command": "printf shell > shell.txt"])
@@ -186,8 +188,8 @@ final class OllamaTests: RepositoryTestCase {
         adapter.request = { _, body, _ in
             turn.value += 1
             if turn.value == 1 { return Self.reply(calls: [Self.call("unknown_tool", [:])]) }
-            let messages = try XCTUnwrap(body["messages"] as? [[String: Any]])
-            XCTAssertTrue((messages.last?["content"] as? String)?.contains("Unknown tool: unknown_tool") == true)
+            let messages = try XCTUnwrap(body["messages"]?.arrayValue)
+            XCTAssertTrue(messages.last?["content"]?.stringValue?.contains("Unknown tool: unknown_tool") == true)
             return Self.reply(content: "No candidate")
         }
         let result = try await adapter.run(prompt: "test", cwd: checkout, timeout: 10)
@@ -230,18 +232,39 @@ final class OllamaTests: RepositoryTestCase {
     }
 
     func testCompactMessagesPreservesSystemUserAndRecentTurns() {
-        var messages: [[String: Any]] = [
+        var messages: [[String: JSONValue]] = [
             ["role": "system", "content": "system prompt"], ["role": "user", "content": "mission prompt"],
         ]
         for turn in 0..<8 {
-            messages.append(["role": "assistant", "content": "step \(turn)"])
-            messages.append(["role": "tool", "tool_name": "read_file", "content": String(repeating: "x", count: 2000)])
+            messages.append(["role": "assistant", "content": .string("step \(turn)")])
+            messages.append(["role": "tool", "tool_name": "read_file", "content": .string(String(repeating: "x", count: 2000))])
         }
         let compacted = NativeToolLoop.compactMessages(messages, contextLength: 4096)
-        XCTAssertEqual(compacted[0]["content"] as? String, "system prompt")
-        XCTAssertEqual(compacted[1]["content"] as? String, "mission prompt")
-        XCTAssertTrue((compacted[3]["content"] as? String)?.contains("[earlier tool output compacted]") == true)
-        XCTAssertEqual((compacted.last?["content"] as? String)?.count, 2000)
+        XCTAssertEqual(compacted[0]["content"]?.stringValue, "system prompt")
+        XCTAssertEqual(compacted[1]["content"]?.stringValue, "mission prompt")
+        XCTAssertTrue(compacted[3]["content"]?.stringValue?.contains("[earlier tool output compacted]") == true)
+        XCTAssertEqual(compacted.last?["content"]?.stringValue?.count, 2000)
+
+        // Also verify Anthropic tool_result blocks are compacted while keeping initial user prompt and tail intact.
+        var anthropicMessages: [[String: JSONValue]] = [["role": "user", "content": "mission prompt"]]
+        for turn in 0..<8 {
+            anthropicMessages.append(["role": "assistant", "content": [["type": "text", "text": .string("step \(turn)")]]])
+            anthropicMessages.append([
+                "role": "user",
+                "content": [
+                    [
+                        "type": "tool_result", "tool_use_id": .string("t\(turn)"),
+                        "content": .string(String(repeating: "y", count: 2000)),
+                    ]
+                ],
+            ])
+        }
+        let compactedAnthropic = NativeToolLoop.compactMessages(anthropicMessages, contextLength: 4096)
+        XCTAssertEqual(compactedAnthropic[0]["content"]?.stringValue, "mission prompt")
+        let earlierBlock = compactedAnthropic[2]["content"]?.arrayValue?.first
+        XCTAssertTrue(earlierBlock?["content"]?.stringValue?.contains("[earlier tool output compacted]") == true)
+        let recentBlock = compactedAnthropic.last?["content"]?.arrayValue?.first
+        XCTAssertEqual(recentBlock?["content"]?.stringValue?.count, 2000)
     }
 
     func testEditLinesToolReplacesInclusiveRangeAndValidatesBounds() async throws {
@@ -276,7 +299,7 @@ final class OllamaTests: RepositoryTestCase {
         let turn = TurnCounter()
         adapter.request = { endpoint, body, _ in
             XCTAssertEqual(endpoint, "chat/completions")
-            XCTAssertEqual(body["model"] as? String, "local-coder")
+            XCTAssertEqual(body["model"]?.stringValue, "local-coder")
             turn.value += 1
             if turn.value == 1 {
                 return [
@@ -298,8 +321,8 @@ final class OllamaTests: RepositoryTestCase {
                     ]
                 ]
             }
-            let messages = try XCTUnwrap(body["messages"] as? [[String: Any]])
-            XCTAssertEqual(messages.last?["tool_call_id"] as? String, "call_1")
+            let messages = try XCTUnwrap(body["messages"]?.arrayValue)
+            XCTAssertEqual(messages.last?["tool_call_id"]?.stringValue, "call_1")
             return [
                 "choices": [["message": ["role": "assistant", "content": "Updated value via OpenAI tool loop"]]],
                 "usage": ["prompt_tokens": 150, "completion_tokens": 25],
@@ -313,6 +336,54 @@ final class OllamaTests: RepositoryTestCase {
         XCTAssertEqual(record.outcome, .committed, record.detail ?? "")
         XCTAssertEqual(record.usage, TokenUsage(inputTokens: 150, outputTokens: 25, turns: 2))
         XCTAssertEqual(harnessUsage, record.usage)
+        XCTAssertEqual(try git(["show", record.branch + ":value.txt"]), "after")
+    }
+
+    func testAnthropicAdapterExecutesToolLoopAndTracksUsage() async throws {
+        var config = Configuration(agent: .testAgent)
+        config.executor = ["anthropic"]
+        config.providers.anthropic.baseURL = "http://127.0.0.1:8080/v1"
+        config.providers.anthropic.model = "claude-fixture"
+        config.verification = ["test \"$(cat value.txt)\" = after"]
+
+        var adapter = AnthropicAdapter(configuration: config)
+        let detectAdapter = adapter
+        await assertNoThrowAsync { try await detectAdapter.detect(in: self.checkout) }
+
+        let turn = TurnCounter()
+        adapter.request = { endpoint, body, _ in
+            XCTAssertEqual(endpoint, "messages")
+            XCTAssertEqual(body["model"]?.stringValue, "claude-fixture")
+            XCTAssertNotNil(body["system"]?.stringValue)
+            let tools = try XCTUnwrap(body["tools"]?.arrayValue)
+            XCTAssertTrue(tools.contains { $0["name"]?.stringValue == "replace_text" && $0["input_schema"] != nil })
+            turn.value += 1
+            if turn.value == 1 {
+                return [
+                    "role": "assistant",
+                    "content": [
+                        ["type": "text", "text": "Updating value.txt"],
+                        [
+                            "type": "tool_use", "id": "toolu_99", "name": "replace_text",
+                            "input": ["path": "value.txt", "old_text": "before", "new_text": "after"],
+                        ],
+                    ], "usage": ["input_tokens": 100, "output_tokens": 30],
+                ]
+            }
+            let messages = try XCTUnwrap(body["messages"]?.arrayValue)
+            let lastContent = try XCTUnwrap(messages.last?["content"]?.arrayValue)
+            XCTAssertEqual(lastContent.first?["type"]?.stringValue, "tool_result")
+            XCTAssertEqual(lastContent.first?["tool_use_id"]?.stringValue, "toolu_99")
+            return [
+                "role": "assistant", "content": [["type": "text", "text": "Update value via Anthropic tool loop"]],
+                "usage": ["input_tokens": 140, "output_tokens": 20],
+            ]
+        }
+
+        let record = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config, harness: adapter, dataDirectory: data)
+        XCTAssertEqual(record.outcome, .committed, record.detail ?? "")
+        XCTAssertEqual(record.usage, TokenUsage(inputTokens: 240, outputTokens: 50, turns: 2))
         XCTAssertEqual(try git(["show", record.branch + ":value.txt"]), "after")
     }
 
@@ -407,9 +478,7 @@ final class OllamaTests: RepositoryTestCase {
         var openAIConfig = Configuration(agent: .testAgent)
         openAIConfig.providers.openai.model = "local-coder"
         var openAI = OpenAIAdapter(configuration: openAIConfig)
-        openAI.request = { _, _, _ in
-            ["choices": [["message": ["role": "assistant", "content": "Done", "tool_calls": NSNull()]]]]
-        }
+        openAI.request = { _, _, _ in ["choices": [["message": ["role": "assistant", "content": "Done", "tool_calls": nil]]]] }
         let openAIResult = try await openAI.run(prompt: "test", cwd: checkout, timeout: 10)
         XCTAssertEqual(openAIResult.status, 0)
         XCTAssertEqual(openAIResult.output, "Done")
@@ -423,9 +492,7 @@ final class OllamaTests: RepositoryTestCase {
         var ollamaConfig = Configuration(agent: .testAgent)
         ollamaConfig.providers.ollama.model = "fixture"
         var ollama = OllamaAdapter(configuration: ollamaConfig)
-        ollama.request = { _, _, _ in
-            ["done": true, "message": ["role": "assistant", "content": "Done", "tool_calls": NSNull()]]
-        }
+        ollama.request = { _, _, _ in ["done": true, "message": ["role": "assistant", "content": "Done", "tool_calls": nil]] }
         let ollamaResult = try await ollama.run(prompt: "test", cwd: checkout, timeout: 10)
         XCTAssertEqual(ollamaResult.status, 0)
         XCTAssertEqual(ollamaResult.output, "Done")
@@ -437,13 +504,16 @@ final class OllamaTests: RepositoryTestCase {
         await assertThrowsAsync { try await malformedOllama.run(prompt: "test", cwd: self.checkout, timeout: 10) }
     }
 
-    private static func call(_ name: String, _ arguments: [String: Any]) -> [String: Any] {
-        ["function": ["name": name, "arguments": arguments]]
+    private static func call(_ name: String, _ arguments: [String: JSONValue]) -> JSONValue {
+        .object(["function": .object(["name": .string(name), "arguments": .object(arguments)])])
     }
-    private static func reply(content: String = "", calls: [[String: Any]] = []) -> [String: Any] {
+    private static func reply(content: String = "", calls: [JSONValue] = []) -> [String: JSONValue] {
         [
             "done": true,
-            "message": ["role": "assistant", "content": content, "thinking": "Inspect the fixture", "tool_calls": calls],
+            "message": [
+                "role": "assistant", "content": .string(content), "thinking": "Inspect the fixture",
+                "tool_calls": .array(calls),
+            ],
         ]
     }
 }

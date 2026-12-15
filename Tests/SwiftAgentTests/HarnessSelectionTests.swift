@@ -93,5 +93,59 @@ final class HarnessSelectionTests: XCTestCase {
         XCTAssertEqual(openAI.configuration.providers.openai.model, "gpt-test")
         await assertThrowsAsync { try await Harnesses.select(configuration: configuration, directory: directory, yolo: true) }
         XCTAssertTrue(Harnesses.inspectable(configuration: configuration).map(\.name).contains("openai"))
+
+        do {
+            try await OllamaAdapter(configuration: Configuration()).detect(in: directory)
+            XCTFail("Expected missing ollama model error")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("providers.ollama.model"))
+            XCTAssertFalse(String(describing: error).contains("harness.ollama.model"))
+        }
+        do {
+            try await OpenAIAdapter(configuration: Configuration()).detect(in: directory)
+            XCTFail("Expected missing openai model error")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("providers.openai.model"))
+            XCTAssertFalse(String(describing: error).contains("harness.openai.model"))
+        }
+
+        configuration.executor = ["anthropic"]
+        configuration.providers.anthropic.model = "claude-test"
+        configuration.providers.anthropic.baseURL = "http://127.0.0.1:8080/v1"
+        let rawAnthropic = try await Harnesses.select(configuration: configuration, directory: directory)
+        let anthropic = try XCTUnwrap(rawAnthropic as? AnthropicAdapter)
+        XCTAssertEqual(anthropic.configuration.providers.anthropic.model, "claude-test")
+        await assertThrowsAsync { try await Harnesses.select(configuration: configuration, directory: directory, yolo: true) }
+        XCTAssertTrue(Harnesses.inspectable(configuration: configuration).map(\.name).contains("anthropic"))
+        do {
+            try await AnthropicAdapter(configuration: Configuration()).detect(in: directory)
+            XCTFail("Expected missing anthropic model error")
+        } catch { XCTAssertTrue(String(describing: error).contains("providers.anthropic.model")) }
+    }
+
+    func testParallelAutoDetectionPreservesPriorityOrderAndRunsConcurrently() async throws {
+        struct DelayedAdapter: HarnessAdapter {
+            let name: String
+            let delayNs: UInt64
+            let available: Bool
+            func detect(in directory: URL) async throws {
+                try await Task.sleep(nanoseconds: delayNs)
+                if !available { throw AgentError.message("unavailable") }
+            }
+            func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult {
+                CommandResult(status: 0, output: "", timedOut: false)
+            }
+        }
+        let adapters: [any HarnessAdapter] = [
+            DelayedAdapter(name: "first-unavailable", delayNs: 80_000_000, available: false),
+            DelayedAdapter(name: "second-winner", delayNs: 120_000_000, available: true),
+            DelayedAdapter(name: "third-faster", delayNs: 10_000_000, available: true),
+            DelayedAdapter(name: "fourth-slow", delayNs: 2_000_000_000, available: true),
+        ]
+        let start = ProcessInfo.processInfo.systemUptime
+        let selected = await Harnesses.selectFirstAvailable(from: adapters, directory: FileManager.default.temporaryDirectory)
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        XCTAssertEqual(selected?.name, "second-winner")
+        XCTAssertLessThan(elapsed, 1.0, "Parallel probing should cancel slow lower-priority probes early")
     }
 }

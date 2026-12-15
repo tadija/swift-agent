@@ -13,6 +13,7 @@ public struct LocalSchedule: Codable, Sendable {
     public let at: String
     public let duration: String
     public let timezone: String
+    public let days: [String]?
     public let mission: String?
     public let count: Int?
     public let mode: ExecutionMode?
@@ -22,7 +23,7 @@ public struct LocalSchedule: Codable, Sendable {
 
     public init(
         id: String, repository: String, executable: String, at: String, duration: String, timezone: String,
-        mission: String? = nil, count: Int? = nil, mode: ExecutionMode? = nil, delivery: Delivery? = nil,
+        days: [String]? = nil, mission: String? = nil, count: Int? = nil, mode: ExecutionMode? = nil, delivery: Delivery? = nil,
         harness: String? = nil, envFile: String? = nil
     ) {
         self.id = id
@@ -31,6 +32,7 @@ public struct LocalSchedule: Codable, Sendable {
         self.at = at
         self.duration = duration
         self.timezone = timezone
+        self.days = days
         self.mission = mission
         self.count = count
         self.mode = mode
@@ -38,6 +40,17 @@ public struct LocalSchedule: Codable, Sendable {
         self.harness = harness
         self.envFile = envFile
     }
+}
+
+public struct ScheduleStatus: Codable, Sendable {
+    public let id: String
+    public let repository: String
+    public let schedule: String
+    public let duration: String
+    public let installed: Bool
+    public let logPath: String
+    public let logExists: Bool
+    public let logBytes: Int
 }
 
 public struct Scheduler {
@@ -54,12 +67,51 @@ public struct Scheduler {
             $0.pathExtension == "json"
         }.map { try JSONDecoder().decode(LocalSchedule.self, from: Data(contentsOf: $0)) }.sorted { $0.id < $1.id }
     }
+    private static let weekdayOrder = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+    private static let systemdDayNames: [String: String] = [
+        "sun": "Sun", "mon": "Mon", "tue": "Tue", "wed": "Wed", "thu": "Thu", "fri": "Fri", "sat": "Sat",
+    ]
+
+    /// Parse `--days` specs such as `daily`, `weekdays`, `weekends`, `mon-fri`, or `mon,wed,fri`.
+    static func parseDays(_ raw: String) throws -> [String]? {
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !cleaned.isEmpty else { throw AgentError.message("--days must not be empty") }
+        if cleaned == "daily" || cleaned == "*" { return nil }
+        if cleaned == "weekdays" { return ["mon", "tue", "wed", "thu", "fri"] }
+        if cleaned == "weekends" { return ["sun", "sat"] }
+        var selected: Set<Int> = []
+        for token in cleaned.split(separator: ",", omittingEmptySubsequences: false) {
+            let part = token.trimmingCharacters(in: .whitespaces)
+            guard !part.isEmpty else { throw AgentError.message("Invalid --days specification: \(raw)") }
+            if part.contains("-") {
+                let bounds = part.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
+                guard bounds.count == 2, let start = weekdayOrder.firstIndex(of: bounds[0]),
+                    let end = weekdayOrder.firstIndex(of: bounds[1])
+                else { throw AgentError.message("Invalid --days range: \(part)") }
+                var idx = start
+                while true {
+                    selected.insert(idx)
+                    if idx == end { break }
+                    idx = (idx + 1) % 7
+                }
+            } else {
+                guard let idx = weekdayOrder.firstIndex(of: part) else {
+                    throw AgentError.message("Invalid weekday in --days: \(part). Use sun,mon,tue,wed,thu,fri,sat")
+                }
+                selected.insert(idx)
+            }
+        }
+        if selected.count == 7 { return nil }
+        return selected.sorted().map { weekdayOrder[$0] }
+    }
+
     public func add(
-        repository: URL, executable: String, at: String, duration: String, mission: String? = nil, count: Int? = nil,
-        mode: ExecutionMode? = nil, delivery: Delivery? = nil, harness: String? = nil, envFile: String? = nil
+        repository: URL, executable: String, at: String, duration: String, days: String? = nil, mission: String? = nil,
+        count: Int? = nil, mode: ExecutionMode? = nil, delivery: Delivery? = nil, harness: String? = nil, envFile: String? = nil
     ) throws -> LocalSchedule {
         _ = try ExecutionWindow.until(at)
         _ = try ExecutionWindow.duration(duration)
+        let parsedDays = try days.flatMap { try Self.parseDays($0) }
         if let mission { try Missions.validateName(mission) }
         if let count, count <= 0 { throw AgentError.message("--count requires a positive integer") }
         // Reject values `run --harness` would split into an empty name, so the failure surfaces now, not at run time.
@@ -81,8 +133,8 @@ public struct Scheduler {
         }
         let schedule = LocalSchedule(
             id: UUID().uuidString.lowercased(), repository: repo.root.path, executable: executable, at: at, duration: duration,
-            timezone: TimeZone.current.identifier, mission: mission, count: count, mode: mode, delivery: delivery,
-            harness: harness, envFile: resolvedEnvFile)
+            timezone: TimeZone.current.identifier, days: parsedDays, mission: mission, count: count, mode: mode,
+            delivery: delivery, harness: harness, envFile: resolvedEnvFile)
         let stem = directory.appendingPathComponent(schedule.id)
         try JSONEncoder().encode(schedule).write(to: stem.appendingPathExtension("json"), options: .atomic)
         func quote(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
@@ -116,10 +168,18 @@ public struct Scheduler {
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
         let parts = at.split(separator: ":").map { Int($0)! }
         #if os(macOS)
+            let calendarInterval: Any
+            if let parsedDays {
+                calendarInterval = parsedDays.compactMap { day -> [String: Int]? in
+                    guard let weekday = Self.weekdayOrder.firstIndex(of: day) else { return nil }
+                    return ["Weekday": weekday, "Hour": parts[0], "Minute": parts[1]]
+                }
+            } else {
+                calendarInterval = ["Hour": parts[0], "Minute": parts[1]]
+            }
             let plist: [String: Any] = [
                 "Label": "local." + agent.executableName + "." + schedule.id, "ProgramArguments": ["/bin/sh", scriptURL.path],
-                "StartCalendarInterval": ["Hour": parts[0], "Minute": parts[1]],
-                "StandardOutPath": stem.appendingPathExtension("log").path,
+                "StartCalendarInterval": calendarInterval, "StandardOutPath": stem.appendingPathExtension("log").path,
                 "StandardErrorPath": stem.appendingPathExtension("log").path,
             ]
             try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(
@@ -129,17 +189,77 @@ public struct Scheduler {
             let escaped = scriptURL.path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(
                 of: "\"", with: "\\\""
             ).replacingOccurrences(of: "%", with: "%%")
+            let calendarPrefix =
+                parsedDays.map { $0.compactMap { Self.systemdDayNames[$0] }.joined(separator: ",") + " " } ?? ""
             try Data("[Service]\nType=oneshot\nExecStart=/bin/sh \"\(escaped)\"\n".utf8).write(
                 to: directory.appendingPathComponent("\(agent.executableName)-\(schedule.id).service"), options: .atomic)
-            try Data("[Timer]\nOnCalendar=*-*-* \(at):00\nPersistent=false\n[Install]\nWantedBy=timers.target\n".utf8).write(
-                to: directory.appendingPathComponent("\(agent.executableName)-\(schedule.id).timer"), options: .atomic)
+            try Data(
+                "[Timer]\nOnCalendar=\(calendarPrefix)*-*-* \(at):00\nPersistent=false\n[Install]\nWantedBy=timers.target\n"
+                    .utf8
+            ).write(to: directory.appendingPathComponent("\(agent.executableName)-\(schedule.id).timer"), options: .atomic)
         #endif
         return schedule
     }
-    public func remove(_ id: String) throws {
+
+    public func status(id: String? = nil) throws -> [ScheduleStatus] {
+        let runner = CommandRunner()
+        return try status(id: id) { executable, arguments in try runner.run(executable, arguments, cwd: directory, timeout: 10)
+        }
+    }
+
+    func status(id: String? = nil, run: (String, [String]) throws -> CommandResult) throws -> [ScheduleStatus] {
+        let all = try list()
+        let selected: [LocalSchedule]
+        if let id {
+            guard let match = all.first(where: { $0.id == id }) else { throw AgentError.message("Unknown schedule ID") }
+            selected = [match]
+        } else {
+            selected = all
+        }
+        return selected.map { item in
+            let logURL = directory.appendingPathComponent(item.id + ".log")
+            let attrs = try? FileManager.default.attributesOfItem(atPath: logURL.path)
+            let bytes = (attrs?[.size] as? NSNumber)?.intValue ?? 0
+            let dayLabel = item.days.map { $0.joined(separator: ",") } ?? "daily"
+            return ScheduleStatus(
+                id: item.id, repository: item.repository, schedule: "\(dayLabel) \(item.at)", duration: item.duration,
+                installed: isInstalled(item.id, run: run), logPath: logURL.path, logExists: attrs != nil, logBytes: bytes)
+        }
+    }
+
+    public func logs(_ id: String, tail: Int? = nil) throws -> String {
         guard try list().contains(where: { $0.id == id }) else { throw AgentError.message("Unknown schedule ID") }
+        let logURL = directory.appendingPathComponent(id + ".log")
+        guard FileManager.default.fileExists(atPath: logURL.path) else { return "" }
+        let text = String(decoding: try Data(contentsOf: logURL), as: UTF8.self)
+        guard let tail else { return text }
+        guard tail > 0 else { throw AgentError.message("--tail requires a positive integer") }
+        let body = text.hasSuffix("\n") ? String(text.dropLast()) : text
+        return body.split(separator: "\n", omittingEmptySubsequences: false).suffix(tail).joined(separator: "\n")
+    }
+    public func remove(_ id: String) throws {
+        let runner = CommandRunner()
+        try remove(id) { executable, arguments in try runner.run(executable, arguments, cwd: directory, timeout: 30) }
+    }
+
+    func isInstalled(_ id: String, run: (String, [String]) throws -> CommandResult) -> Bool {
+        #if os(macOS)
+            let target = "gui/\(getuid())/local.\(agent.executableName).\(id)"
+            return (try? run("/bin/launchctl", ["print", target]).status) == 0
+        #else
+            let systemdDirectory = Self.systemdUserDirectory()
+            return ["service", "timer"].contains { ext in
+                FileManager.default.fileExists(
+                    atPath: systemdDirectory.appendingPathComponent("\(agent.executableName)-\(id).\(ext)").path)
+            }
+        #endif
+    }
+
+    func remove(_ id: String, run: (String, [String]) throws -> CommandResult) throws {
+        guard try list().contains(where: { $0.id == id }) else { throw AgentError.message("Unknown schedule ID") }
+        if isInstalled(id, run: run) { try uninstall(id, run: run) }
         for name in [
-            id + ".json", id + ".sh", id + ".plist", "\(agent.executableName)-" + id + ".service",
+            id + ".json", id + ".sh", id + ".plist", id + ".log", "\(agent.executableName)-" + id + ".service",
             "\(agent.executableName)-" + id + ".timer",
         ] {
             let url = directory.appendingPathComponent(name)

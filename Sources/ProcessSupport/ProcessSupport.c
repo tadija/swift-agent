@@ -32,11 +32,16 @@ int swift_agent_spawn(const char *executable, char *const argv[], char *const en
     if (error) return error;
     error = posix_spawnattr_init(&attributes);
     if (error) { posix_spawn_file_actions_destroy(&actions); return error; }
+    sigset_t defaults;
+    sigemptyset(&defaults);
+    sigaddset(&defaults, SIGINT);
+    sigaddset(&defaults, SIGTERM);
     if (!(error = posix_spawn_file_actions_adddup2(&actions, input_fd, STDIN_FILENO)) &&
         !(error = posix_spawn_file_actions_adddup2(&actions, stdout_fd, STDOUT_FILENO)) &&
         !(error = posix_spawn_file_actions_adddup2(&actions, stderr_fd, STDERR_FILENO)) &&
         !(error = posix_spawn_file_actions_addchdir_np(&actions, cwd)) &&
-        !(error = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP)) &&
+        !(error = posix_spawnattr_setsigdefault(&attributes, &defaults)) &&
+        !(error = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF)) &&
         !(error = posix_spawnattr_setpgroup(&attributes, 0))) {
         error = posix_spawn(child, executable, &actions, &attributes, argv, envp);
     }

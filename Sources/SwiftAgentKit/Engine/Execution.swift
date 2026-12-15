@@ -29,7 +29,7 @@ public struct RunRequest: Sendable {
 /// The reason the engine ended its iteration loop, including runs that started no iterations.
 public enum RunStopReason: String, Codable, Sendable {
     case iterationLimit, missionCompleted, queueEmpty, deadline, cancelled, timedOut, failureLimit, saturationLimit,
-        terminalFailure
+        tokenBudget, terminalFailure
 }
 
 public struct RunResult: Sendable {
@@ -42,7 +42,18 @@ public struct RunResult: Sendable {
 public struct RunSession: Sendable {
     public let events: AsyncStream<ExecutionEvent>
     public let result: Task<RunResult, Error>
-    public func cancel() { result.cancel() }
+    private let notifier: CancellationNotifier
+
+    init(events: AsyncStream<ExecutionEvent>, result: Task<RunResult, Error>, notifier: CancellationNotifier) {
+        self.events = events
+        self.result = result
+        self.notifier = notifier
+    }
+
+    public func cancel() {
+        notifier.cancel()
+        result.cancel()
+    }
 }
 
 extension Runner {
@@ -51,12 +62,18 @@ extension Runner {
         onOutput: (@Sendable (String) -> Void)? = nil
     ) -> RunSession {
         let (events, continuation) = AsyncStream<ExecutionEvent>.makeStream()
+        let provider = pullRequestProvider
+        let notifier = CancellationNotifier()
         let result = Task<RunResult, Error> { [agent] in
             defer { continuation.finish() }
-            return try await Runner(agent: agent).execute(
-                request, harnesses: harnesses, reviewer: reviewer, onEvent: { continuation.yield($0) }, onOutput: onOutput)
+            return try await ExecutionContext.$cancellationNotifier.withValue(notifier) {
+                let runner = Runner(agent: agent)
+                runner.pullRequestProvider = provider
+                return try await runner.execute(
+                    request, harnesses: harnesses, reviewer: reviewer, onEvent: { continuation.yield($0) }, onOutput: onOutput)
+            }
         }
-        return RunSession(events: events, result: result)
+        return RunSession(events: events, result: result, notifier: notifier)
     }
 
 }
