@@ -1,3 +1,4 @@
+import Synchronization
 import XCTest
 @testable import SwiftAgentKit
 #if os(Linux)
@@ -84,20 +85,15 @@ final class ProcessTests: XCTestCase {
     }
 
     func testStreamOutputReceivesLiveStdoutAndStderrChunks() throws {
-        final class Collector: @unchecked Sendable {
-            private let lock = NSLock()
-            private var value = ""
-            func append(_ chunk: String) { lock.withLock { value += chunk } }
-            var text: String { lock.withLock { value } }
-        }
-        let collector = Collector()
-        let result = try ExecutionContext.$onOutput.withValue({ collector.append($0) }) {
+        let collected = Mutex("")
+        let result = try ExecutionContext.$onOutput.withValue({ chunk in collected.withLock { $0 += chunk } }) {
             try commands.run(
                 "/bin/sh", ["-c", "printf 'first\\n'; sleep 0.05; printf 'second\\n' >&2"], cwd: directory, streamOutput: true)
         }
         XCTAssertEqual(result.status, 0)
-        XCTAssertTrue(collector.text.contains("first\n"))
-        XCTAssertTrue(collector.text.contains("second\n"))
+        let text = collected.withLock { $0 }
+        XCTAssertTrue(text.contains("first\n"))
+        XCTAssertTrue(text.contains("second\n"))
     }
 
     func testCancellationNotifierWakesWaitingCommandPromptly() throws {

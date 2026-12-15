@@ -9,7 +9,7 @@ public protocol PullRequestProvider: Sendable {
 }
 
 /// Multi-forge pull/merge request facade supporting GitHub (`gh`), GitLab (`glab`), and custom providers.
-struct PullRequests {
+struct PullRequests: @unchecked Sendable {
     var command: (([String], URL, TimeInterval) async throws -> CommandResult)?
     var provider: (any PullRequestProvider)?
 

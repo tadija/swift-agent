@@ -127,7 +127,7 @@ are explicitly opted into through typed CLI configuration; optional product meta
 repository/reference data. The core runtime and the build plugin
 perform no updates. See [source update specification](SourceUpdates.md).
 
-macOS 13+ and Linux use Swift 6.1+ with no external package dependencies. No hosted
+macOS 15+ and Linux use Swift 6.1+ with no external package dependencies. No hosted
 services, universal workflow framework, multi-agent orchestration, or GUI are part
 of this package. Generic improvements and regressions belong here; specialized
 missions and product-specific behavior belong to their downstream repositories.

@@ -10,7 +10,7 @@ mkdir -p "$fixture/Consumer/Sources/WithMission" "$fixture/Consumer/Sources/Meta
 cat > "$fixture/Consumer/Package.swift" <<'PACKAGE'
 // swift-tools-version: 6.1
 import PackageDescription
-let package = Package(name: "PluginConsumer", platforms: [.macOS(.v13)], dependencies: [
+let package = Package(name: "PluginConsumer", platforms: [.macOS(.v15)], dependencies: [
     .package(name: "swift-agent", path: "../Tooling")
 ], targets: [
     .executableTarget(name: "WithMission", exclude: ["prompt.md", "agent.json", "Templates"], plugins: [

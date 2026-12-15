@@ -7,7 +7,7 @@ mkdir -p "$fixture/Sources/DocumentationAgent"
 cat > "$fixture/Package.swift" <<PACKAGE
 // swift-tools-version: 6.1
 import PackageDescription
-let package = Package(name: "Consumer", platforms: [.macOS(.v13)], products: [.executable(name: "doc-agent", targets: ["DocumentationAgent"])], dependencies: [.package(name: "swift-agent", path: #"$source_directory"#)], targets: [
+let package = Package(name: "Consumer", platforms: [.macOS(.v15)], products: [.executable(name: "doc-agent", targets: ["DocumentationAgent"])], dependencies: [.package(name: "swift-agent", path: #"$source_directory"#)], targets: [
     .executableTarget(name: "DocumentationAgent", dependencies: [
         .product(name: "SwiftAgentKit", package: "swift-agent")
     ], exclude: ["prompt.md", "agent.json"], plugins: [

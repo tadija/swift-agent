@@ -1,3 +1,4 @@
+import Synchronization
 import XCTest
 @testable import SwiftAgentKit
 
@@ -181,13 +182,7 @@ final class OllamaHTTPTests: XCTestCase {
     }
 
     func testPostAnthropicSSEStreamAccumulatesTextToolUseAndUsage() async throws {
-        final class Collector: @unchecked Sendable {
-            private let lock = NSLock()
-            private var parts: [String] = []
-            func append(_ s: String) { lock.withLock { parts.append(s) } }
-            var values: [String] { lock.withLock { parts } }
-        }
-        let collector = Collector()
+        let collected = Mutex<[String]>([])
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockURLProtocol.self]
         MockURLProtocol.handler = { request, client, stub in
@@ -219,12 +214,12 @@ final class OllamaHTTPTests: XCTestCase {
             for chunk in chunks { client.urlProtocol(stub, didLoad: Data(chunk.utf8)) }
             client.urlProtocolDidFinishLoading(stub)
         }
-        let result = try await ExecutionContext.$onOutput.withValue({ collector.append($0) }) {
+        let result = try await ExecutionContext.$onOutput.withValue({ part in collected.withLock { $0.append(part) } }) {
             try await HTTPTransport.postAnthropicSSEStream(
                 provider: "Anthropic", host: "http://127.0.0.1:8080/v1", endpoint: "messages", body: ["stream": true],
                 timeout: 5, configuration: config, headers: ["anthropic-version": "2023-06-01"], maxRetries: 0)
         }
-        XCTAssertEqual(collector.values, ["Checking ", "file"])
+        XCTAssertEqual(collected.withLock { $0 }, ["Checking ", "file"])
         let content = try XCTUnwrap(result["content"]?.arrayValue)
         XCTAssertEqual(content.count, 2)
         XCTAssertEqual(content[0]["text"]?.stringValue, "Checking file")
@@ -312,16 +307,10 @@ final class OllamaHTTPTests: XCTestCase {
     }
 
     func testStreamingForwardsTextDeltasToExecutionContextOnOutputAndHonorsCancellationNotifier() async throws {
-        final class Collector: @unchecked Sendable {
-            private let lock = NSLock()
-            private var parts: [String] = []
-            func append(_ s: String) { lock.withLock { parts.append(s) } }
-            var values: [String] { lock.withLock { parts } }
-        }
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockURLProtocol.self]
 
-        let ollamaCollector = Collector()
+        let ollamaCollected = Mutex<[String]>([])
         MockURLProtocol.handler = { request, client, stub in
             client.urlProtocol(
                 stub, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
@@ -332,14 +321,14 @@ final class OllamaHTTPTests: XCTestCase {
             ] { client.urlProtocol(stub, didLoad: Data(chunk.utf8)) }
             client.urlProtocolDidFinishLoading(stub)
         }
-        _ = try await ExecutionContext.$onOutput.withValue({ ollamaCollector.append($0) }) {
+        _ = try await ExecutionContext.$onOutput.withValue({ part in ollamaCollected.withLock { $0.append(part) } }) {
             try await HTTPTransport.postNDJSONStream(
                 provider: "Ollama", host: "http://127.0.0.1:11434", endpoint: "api/chat", body: ["stream": true], timeout: 5,
                 configuration: config, maxRetries: 0)
         }
-        XCTAssertEqual(ollamaCollector.values, ["Hel", "lo"])
+        XCTAssertEqual(ollamaCollected.withLock { $0 }, ["Hel", "lo"])
 
-        let openaiCollector = Collector()
+        let openaiCollected = Mutex<[String]>([])
         MockURLProtocol.handler = { request, client, stub in
             client.urlProtocol(
                 stub,
@@ -352,12 +341,12 @@ final class OllamaHTTPTests: XCTestCase {
             ] { client.urlProtocol(stub, didLoad: Data(chunk.utf8)) }
             client.urlProtocolDidFinishLoading(stub)
         }
-        _ = try await ExecutionContext.$onOutput.withValue({ openaiCollector.append($0) }) {
+        _ = try await ExecutionContext.$onOutput.withValue({ part in openaiCollected.withLock { $0.append(part) } }) {
             try await HTTPTransport.postOpenAISSEStream(
                 provider: "OpenAI", host: "http://127.0.0.1:8080/v1", endpoint: "chat/completions", body: ["stream": true],
                 timeout: 5, configuration: config, maxRetries: 0)
         }
-        XCTAssertEqual(openaiCollector.values, ["Stream ", "live"])
+        XCTAssertEqual(openaiCollected.withLock { $0 }, ["Stream ", "live"])
 
         // Verify CancellationNotifier cancels stalled HTTP requests promptly without waiting for timeout.
         MockURLProtocol.handler = { _, _, _ in }

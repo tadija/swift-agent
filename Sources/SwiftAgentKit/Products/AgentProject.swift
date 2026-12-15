@@ -49,7 +49,7 @@ public enum AgentProject {
             import PackageDescription
             let package = Package(
                 name: "\(identifier)",
-                platforms: [.macOS(.v13)],
+                platforms: [.macOS(.v15)],
                 products: [.executable(name: "\(identifier)", targets: ["\(identifier)"])],
                 dependencies: [.package(url: "https://github.com/tadija/swift-agent.git", .upToNextMinor(from: "\(version)"))],
                 targets: [.executableTarget(

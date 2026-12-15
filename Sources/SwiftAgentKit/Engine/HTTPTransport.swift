@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 #if canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
@@ -210,21 +211,25 @@ enum HTTPTransport {
         #else
             _ = session
             final class Delegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+                struct State {
+                    var response: URLResponse?
+                    var buffer = Data()
+                    var oversized = false
+                    var cancelled = false
+                    var continuation: CheckedContinuation<(Data, URLResponse), Error>?
+                    var task: URLSessionDataTask?
+                }
+
                 let maxBytes: Int
-                let lock = NSLock()
-                var response: URLResponse?
-                var buffer = Data()
-                var oversized = false
-                var cancelled = false
-                var continuation: CheckedContinuation<(Data, URLResponse), Error>?
-                var task: URLSessionDataTask?
+                let state = Mutex(State())
                 init(maxBytes: Int) { self.maxBytes = maxBytes }
 
                 func resumeOnce(_ result: Result<(Data, URLResponse), Error>) {
-                    lock.lock()
-                    let cont = continuation
-                    continuation = nil
-                    lock.unlock()
+                    let cont: CheckedContinuation<(Data, URLResponse), Error>? = state.withLock { s in
+                        let c = s.continuation
+                        s.continuation = nil
+                        return c
+                    }
                     cont?.resume(with: result)
                 }
 
@@ -232,26 +237,26 @@ enum HTTPTransport {
                     _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
                 ) {
-                    lock.lock()
-                    self.response = response
-                    lock.unlock()
+                    state.withLock { $0.response = response }
                     completionHandler(.allow)
                 }
 
                 func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-                    lock.lock()
-                    let exceeds = buffer.count + data.count > maxBytes
-                    if exceeds { oversized = true } else { buffer.append(data) }
-                    lock.unlock()
+                    let exceeds: Bool = state.withLock { s in
+                        let over = s.buffer.count + data.count > maxBytes
+                        if over { s.oversized = true } else { s.buffer.append(data) }
+                        return over
+                    }
                     if exceeds { dataTask.cancel() }
                 }
 
                 func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-                    lock.lock()
-                    let resp = response
-                    let data = buffer
-                    let wasOversized = oversized
-                    lock.unlock()
+                    let (resp, data, wasOversized): (URLResponse?, Data, Bool) = state.withLock { s in
+                        let snapshot = (s.response, s.buffer, s.oversized)
+                        s.response = nil
+                        s.buffer = Data()
+                        return snapshot
+                    }
                     if wasOversized {
                         resumeOnce(.failure(AgentError.message("HTTP response exceeded size limit")))
                     } else if let error {
@@ -269,24 +274,21 @@ enum HTTPTransport {
             defer { delegateSession.invalidateAndCancel() }
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
-                    delegate.lock.lock()
-                    if delegate.cancelled {
-                        delegate.lock.unlock()
-                        continuation.resume(throwing: CancellationError())
-                        return
+                    let started: Bool = delegate.state.withLock { s in
+                        if s.cancelled { return false }
+                        s.continuation = continuation
+                        let task = delegateSession.dataTask(with: request)
+                        s.task = task
+                        task.resume()
+                        return true
                     }
-                    delegate.continuation = continuation
-                    let task = delegateSession.dataTask(with: request)
-                    delegate.task = task
-                    delegate.lock.unlock()
-                    task.resume()
+                    if !started { continuation.resume(throwing: CancellationError()) }
                 }
             } onCancel: {
-                delegate.lock.lock()
-                delegate.cancelled = true
-                let task = delegate.task
-                delegate.lock.unlock()
-                task?.cancel()
+                delegate.state.withLock { s in
+                    s.cancelled = true
+                    s.task?.cancel()
+                }
             }
         #endif
     }
@@ -297,29 +299,33 @@ enum HTTPTransport {
             onResponse: @escaping @Sendable (HTTPURLResponse) -> Void, onLine: @escaping @Sendable (String) -> Void
         ) async throws -> (HTTPURLResponse, Bool) {
             final class StreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-                let lock = NSLock()
-                var buffer: StreamLineBuffer
+                struct State {
+                    var buffer: StreamLineBuffer
+                    var response: HTTPURLResponse?
+                    var cancelled = false
+                    var continuation: CheckedContinuation<(HTTPURLResponse, Bool), Error>?
+                    var task: URLSessionDataTask?
+                }
+
+                let state: Mutex<State>
                 let onResponse: @Sendable (HTTPURLResponse) -> Void
                 let onLine: @Sendable (String) -> Void
-                var response: HTTPURLResponse?
-                var cancelled = false
-                var continuation: CheckedContinuation<(HTTPURLResponse, Bool), Error>?
-                var task: URLSessionDataTask?
 
                 init(
                     maxBytes: Int, onResponse: @escaping @Sendable (HTTPURLResponse) -> Void,
                     onLine: @escaping @Sendable (String) -> Void
                 ) {
-                    self.buffer = StreamLineBuffer(maxBytes: maxBytes)
+                    self.state = Mutex(State(buffer: StreamLineBuffer(maxBytes: maxBytes)))
                     self.onResponse = onResponse
                     self.onLine = onLine
                 }
 
                 func resumeOnce(_ result: Result<(HTTPURLResponse, Bool), Error>) {
-                    lock.lock()
-                    let cont = continuation
-                    continuation = nil
-                    lock.unlock()
+                    let cont: CheckedContinuation<(HTTPURLResponse, Bool), Error>? = state.withLock { s in
+                        let c = s.continuation
+                        s.continuation = nil
+                        return c
+                    }
                     cont?.resume(with: result)
                 }
 
@@ -328,29 +334,28 @@ enum HTTPTransport {
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
                 ) {
                     if let http = response as? HTTPURLResponse {
-                        lock.lock()
-                        self.response = http
-                        lock.unlock()
+                        state.withLock { $0.response = http }
                         onResponse(http)
                     }
                     completionHandler(.allow)
                 }
 
                 func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-                    lock.lock()
-                    let lines = buffer.append(data)
-                    let oversized = buffer.exceededLimit
-                    lock.unlock()
+                    let (lines, oversized): ([String], Bool) = state.withLock { s in
+                        let lines = s.buffer.append(data)
+                        return (lines, s.buffer.exceededLimit)
+                    }
                     for line in lines { onLine(line) }
                     if oversized { dataTask.cancel() }
                 }
 
                 func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-                    lock.lock()
-                    let trailing = buffer.finish()
-                    let oversized = buffer.exceededLimit
-                    let resp = response
-                    lock.unlock()
+                    let (trailing, oversized, resp): (String?, Bool, HTTPURLResponse?) = state.withLock { s in
+                        let trailing = s.buffer.finish()
+                        let result = (trailing, s.buffer.exceededLimit, s.response)
+                        s.response = nil
+                        return result
+                    }
                     if let trailing { onLine(trailing) }
                     if oversized, let resp {
                         resumeOnce(.success((resp, true)))
@@ -369,24 +374,21 @@ enum HTTPTransport {
             defer { delegateSession.invalidateAndCancel() }
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
-                    delegate.lock.lock()
-                    if delegate.cancelled {
-                        delegate.lock.unlock()
-                        continuation.resume(throwing: CancellationError())
-                        return
+                    let started: Bool = delegate.state.withLock { s in
+                        if s.cancelled { return false }
+                        s.continuation = continuation
+                        let task = delegateSession.dataTask(with: request)
+                        s.task = task
+                        task.resume()
+                        return true
                     }
-                    delegate.continuation = continuation
-                    let task = delegateSession.dataTask(with: request)
-                    delegate.task = task
-                    delegate.lock.unlock()
-                    task.resume()
+                    if !started { continuation.resume(throwing: CancellationError()) }
                 }
             } onCancel: {
-                delegate.lock.lock()
-                delegate.cancelled = true
-                let task = delegate.task
-                delegate.lock.unlock()
-                task?.cancel()
+                delegate.state.withLock { s in
+                    s.cancelled = true
+                    s.task?.cancel()
+                }
             }
         }
     #endif
@@ -510,20 +512,15 @@ enum HTTPTransport {
         session: URLSession, configuration: URLSessionConfiguration, request: URLRequest, provider: String, host: String,
         endpoint: String
     ) async throws -> [String: JSONValue] {
-        final class State: @unchecked Sendable {
-            let lock = NSLock()
-            var acc: NDJSONAccumulator
-            init(_ acc: NDJSONAccumulator) { self.acc = acc }
-        }
         let onOutput = ExecutionContext.onOutput
-        let state = State(NDJSONAccumulator(provider: provider))
+        let state = Mutex(NDJSONAccumulator(provider: provider))
         let stream = try await executeLineStream(
             session: session, configuration: configuration, request: request, provider: provider, host: host,
             onLine: { line in
-                let delta = state.lock.withLock { state.acc.consumeLine(line) }
+                let delta = state.withLock { $0.consumeLine(line) }
                 if let delta { onOutput?(delta) }
             })
-        var accumulator = state.lock.withLock { state.acc }
+        var accumulator = state.withLock { $0 }
         if stream.oversized { accumulator.streamError = "\(provider) returned an oversized stream buffer" }
 
         if retryableStatusCodes.contains(stream.statusCode) {
@@ -634,33 +631,34 @@ enum HTTPTransport {
         session: URLSession, configuration: URLSessionConfiguration, request: URLRequest, provider: String, host: String,
         endpoint: String
     ) async throws -> [String: JSONValue] {
-        final class State: @unchecked Sendable {
-            let lock = NSLock()
+        struct StreamState: Sendable {
             var acc: OpenAISSEAccumulator
             var rawLines: [String] = []
             var isSSE = false
-            init(_ acc: OpenAISSEAccumulator) { self.acc = acc }
         }
         let onOutput = ExecutionContext.onOutput
-        let state = State(OpenAISSEAccumulator(provider: provider))
+        let state = Mutex(StreamState(acc: OpenAISSEAccumulator(provider: provider)))
         let stream = try await executeLineStream(
             session: session, configuration: configuration, request: request, provider: provider, host: host,
             onResponse: { http in
                 let sse = (http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? "").contains("text/event-stream")
-                state.lock.withLock { state.isSSE = sse }
+                state.withLock { $0.isSSE = sse }
             },
             onLine: { line in
-                let delta: String? = state.lock.withLock {
-                    if !state.isSSE && state.rawLines.isEmpty && !state.acc.sawChunk {
-                        if line.hasPrefix("data:") || line.hasPrefix(": ") || line.hasPrefix("event:") { state.isSSE = true }
+                let delta: String? = state.withLock { s in
+                    if !s.isSSE && s.rawLines.isEmpty && !s.acc.sawChunk {
+                        if line.hasPrefix("data:") || line.hasPrefix(": ") || line.hasPrefix("event:") { s.isSSE = true }
                     }
-                    if state.isSSE { return state.acc.consumeLine(line) }
-                    state.rawLines.append(line)
+                    if s.isSSE { return s.acc.consumeLine(line) }
+                    s.rawLines.append(line)
                     return nil
                 }
                 if let delta { onOutput?(delta) }
             })
-        var (accumulator, rawLines, isSSE) = state.lock.withLock { (state.acc, state.rawLines, state.isSSE) }
+        let snapshot = state.withLock { $0 }
+        var accumulator = snapshot.acc
+        let rawLines = snapshot.rawLines
+        let isSSE = snapshot.isSSE
         if stream.oversized { accumulator.streamError = "\(provider) returned an oversized stream buffer" }
 
         let rawNonSSE = Data(rawLines.joined(separator: "\n").utf8)
@@ -812,33 +810,34 @@ enum HTTPTransport {
         session: URLSession, configuration: URLSessionConfiguration, request: URLRequest, provider: String, host: String,
         endpoint: String
     ) async throws -> [String: JSONValue] {
-        final class State: @unchecked Sendable {
-            let lock = NSLock()
+        struct StreamState: Sendable {
             var acc: AnthropicSSEAccumulator
             var rawLines: [String] = []
             var isSSE = false
-            init(_ acc: AnthropicSSEAccumulator) { self.acc = acc }
         }
         let onOutput = ExecutionContext.onOutput
-        let state = State(AnthropicSSEAccumulator(provider: provider))
+        let state = Mutex(StreamState(acc: AnthropicSSEAccumulator(provider: provider)))
         let stream = try await executeLineStream(
             session: session, configuration: configuration, request: request, provider: provider, host: host,
             onResponse: { http in
                 let sse = (http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? "").contains("text/event-stream")
-                state.lock.withLock { state.isSSE = sse }
+                state.withLock { $0.isSSE = sse }
             },
             onLine: { line in
-                let delta: String? = state.lock.withLock {
-                    if !state.isSSE && state.rawLines.isEmpty && !state.acc.sawEvent {
-                        if line.hasPrefix("event:") || line.hasPrefix("data:") || line.hasPrefix(": ") { state.isSSE = true }
+                let delta: String? = state.withLock { s in
+                    if !s.isSSE && s.rawLines.isEmpty && !s.acc.sawEvent {
+                        if line.hasPrefix("event:") || line.hasPrefix("data:") || line.hasPrefix(": ") { s.isSSE = true }
                     }
-                    if state.isSSE { return state.acc.consumeLine(line) }
-                    state.rawLines.append(line)
+                    if s.isSSE { return s.acc.consumeLine(line) }
+                    s.rawLines.append(line)
                     return nil
                 }
                 if let delta { onOutput?(delta) }
             })
-        var (accumulator, rawLines, isSSE) = state.lock.withLock { (state.acc, state.rawLines, state.isSSE) }
+        let snapshot = state.withLock { $0 }
+        var accumulator = snapshot.acc
+        let rawLines = snapshot.rawLines
+        let isSSE = snapshot.isSSE
         if stream.oversized { accumulator.streamError = "\(provider) returned an oversized stream buffer" }
 
         let rawNonSSE = Data(rawLines.joined(separator: "\n").utf8)

@@ -34,8 +34,6 @@ jobs:
           repository: tadija/swift-agent
           ref: ${{ inputs.tooling-ref }}
           path: .release-tooling
-      - uses: swift-actions/setup-swift@7e293214cba9e9225c93ce3267f17f6efdb656a8 # Swiftly-based setup
-        if: startsWith(matrix.platform, 'macos-')
       - name: Build and verify archive
         env:
           PLATFORM: ${{ matrix.platform }}

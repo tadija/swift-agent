@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "SwiftAgent", platforms: [.macOS(.v13)],
+    name: "SwiftAgent", platforms: [.macOS(.v15)],
     products: [
         .library(name: "SwiftAgentKit", targets: ["SwiftAgentKit"]), .executable(name: "swag", targets: ["swag"]),
         .plugin(name: "AgentProductPlugin", targets: ["AgentProductPlugin"]),

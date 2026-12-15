@@ -1,5 +1,6 @@
 import Foundation
 import ProcessSupport
+import Synchronization
 #if os(Linux)
     import Glibc
 #else
@@ -22,30 +23,32 @@ public enum AgentError: Error, CustomStringConvertible {
 }
 
 /// Thread-safe cooperative cancellation notifier that immediately wakes blocked waits.
-final class CancellationNotifier: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelled = false
-    private var handlers: [UUID: @Sendable () -> Void] = [:]
+final class CancellationNotifier: Sendable {
+    private struct State: Sendable {
+        var cancelled = false
+        var handlers: [UUID: @Sendable () -> Void] = [:]
+    }
 
-    var isCancelled: Bool { lock.withLock { cancelled } }
+    private let state = Mutex(State())
+
+    var isCancelled: Bool { state.withLock { $0.cancelled } }
 
     func cancel() {
-        let callbacks: [@Sendable () -> Void] = lock.withLock {
-            guard !cancelled else { return [] }
-            cancelled = true
-            let values = Array(handlers.values)
-            handlers.removeAll()
+        let callbacks: [@Sendable () -> Void] = state.withLock { state in
+            guard !state.cancelled else { return [] }
+            state.cancelled = true
+            let values = Array(state.handlers.values)
+            state.handlers.removeAll()
             return values
         }
         for callback in callbacks { callback() }
     }
 
     @discardableResult func onCancel(_ handler: @escaping @Sendable () -> Void) -> UUID? {
-        let alreadyCancelled: Bool
         let id = UUID()
-        alreadyCancelled = lock.withLock {
-            if cancelled { return true }
-            handlers[id] = handler
+        let alreadyCancelled = state.withLock { state in
+            if state.cancelled { return true }
+            state.handlers[id] = handler
             return false
         }
         if alreadyCancelled {
@@ -57,7 +60,7 @@ final class CancellationNotifier: @unchecked Sendable {
 
     func remove(_ id: UUID?) {
         guard let id else { return }
-        _ = lock.withLock { handlers.removeValue(forKey: id) }
+        _ = state.withLock { $0.handlers.removeValue(forKey: id) }
     }
 }
 

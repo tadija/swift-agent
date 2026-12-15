@@ -84,7 +84,7 @@ final class OperationsTests: XCTestCase {
         let runner = Runner(agent: agent)
         let diagnostics = try await runner.diagnose(at: nested)
         XCTAssertTrue(diagnostics.isGit)
-        XCTAssertEqual(diagnostics.workspaceRoot, root.standardizedFileURL.resolvingSymlinksInPath())
+        XCTAssertEqual(diagnostics.workspaceRoot.path, root.standardizedFileURL.resolvingSymlinksInPath().path)
         XCTAssertEqual(diagnostics.configuration.verificationCommands(at: diagnostics.workspaceRoot), ["swift test"])
 
         var checkConfig = diagnostics.configuration

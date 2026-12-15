@@ -14,7 +14,7 @@ name=$(sed -n 's/.*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "Sources/$
 if [ "${GITHUB_REF_TYPE:-}" = tag ]; then
   [ "$GITHUB_REF_NAME" = "$version" ] || { echo 'Tag must equal <agent.json version>' >&2; exit 1; }
 fi
-export MACOSX_DEPLOYMENT_TARGET=13.0
+export MACOSX_DEPLOYMENT_TARGET=15.0
 swift --version
 set -- -c release
 case "$platform" in linux-*) set -- "$@" --static-swift-stdlib ;; esac

@@ -13,14 +13,14 @@ Sources/doc-agent/
 
 ## Complete package
 
-Requires Swift 6.1+, macOS 13+ or Linux:
+Requires Swift 6.1+, macOS 15+ or Linux:
 
 ```swift
 // swift-tools-version: 6.1
 import PackageDescription
 
 let package = Package(
-    name: "DocumentationAgent", platforms: [.macOS(.v13)], products: [.executable(name: "doc-agent", targets: ["doc-agent"])],
+    name: "DocumentationAgent", platforms: [.macOS(.v15)], products: [.executable(name: "doc-agent", targets: ["doc-agent"])],
     dependencies: [.package(name: "swift-agent", path: "../swift-agent")],
     targets: [
         .executableTarget(

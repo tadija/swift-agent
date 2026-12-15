@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 #if os(Linux)
     import Glibc
 #else
@@ -15,7 +16,7 @@ struct RunObserver {
     }
 }
 
-public final class Runner: @unchecked Sendable {
+public final class Runner: Sendable {
     func beginPhase(
         _ phase: String, detail: String? = nil, record: inout Record, started: inout TimeInterval, store: StateStore,
         observer: RunObserver
@@ -35,15 +36,14 @@ public final class Runner: @unchecked Sendable {
     }
 
     private let commands = CommandRunner()
-    private let lock = NSLock()
-    private var _pullRequests = PullRequests()
+    private let pullRequestsState = Mutex(PullRequests())
     var pullRequests: PullRequests {
-        get { lock.withLock { _pullRequests } }
-        set { lock.withLock { _pullRequests = newValue } }
+        get { pullRequestsState.withLock { $0 } }
+        set { pullRequestsState.withLock { $0 = newValue } }
     }
     public var pullRequestProvider: (any PullRequestProvider)? {
-        get { lock.withLock { _pullRequests.provider } }
-        set { lock.withLock { _pullRequests.provider = newValue } }
+        get { pullRequestsState.withLock { $0.provider } }
+        set { pullRequestsState.withLock { $0.provider = newValue } }
     }
     public let agent: AgentDefinition
     public init(agent: AgentDefinition = .generic) { self.agent = agent }

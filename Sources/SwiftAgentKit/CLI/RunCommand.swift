@@ -1,9 +1,4 @@
 import Foundation
-#if os(Linux)
-    import Glibc
-#else
-    import Darwin
-#endif
 
 extension AgentCLI {
     static let runFlags: Set<String> = ["--skip-checks", "--yolo", "--force", "--verbose", "--stream"]
@@ -41,9 +36,8 @@ extension AgentCLI {
         setStructured(structuredOutput)
         func report(_ message: String) {
             guard !structuredOutput else { return }
-            print(message)
-            // Keep stdout reports ordered with stderr progress when piped.
-            fflush(stdout)
+            // Write directly to stdout so piped reports stay ordered with stderr progress without stdio buffering.
+            FileHandle.standardOutput.write(Data((message + "\n").utf8))
         }
         let workspace = try Workspace(at: directory)
         var configuration = try Configuration.load(workspace: workspace, agent: agent)
