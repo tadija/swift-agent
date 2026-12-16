@@ -207,24 +207,41 @@ public struct Scheduler {
         }
     }
 
+    public func statusAsync(id: String? = nil) async throws -> [ScheduleStatus] {
+        let runner = CommandRunner()
+        return try await statusAsync(id: id) { executable, arguments in
+            try await runner.runAsync(executable, arguments, cwd: directory, timeout: 10)
+        }
+    }
+
     func status(id: String? = nil, run: (String, [String]) throws -> CommandResult) throws -> [ScheduleStatus] {
+        try selectSchedules(id: id).map { item in makeScheduleStatus(item, installed: isInstalled(item.id, run: run)) }
+    }
+
+    func statusAsync(id: String? = nil, run: (String, [String]) async throws -> CommandResult) async throws -> [ScheduleStatus]
+    {
+        var results: [ScheduleStatus] = []
+        for item in try selectSchedules(id: id) {
+            results.append(makeScheduleStatus(item, installed: await isInstalledAsync(item.id, run: run)))
+        }
+        return results
+    }
+
+    private func selectSchedules(id: String?) throws -> [LocalSchedule] {
         let all = try list()
-        let selected: [LocalSchedule]
-        if let id {
-            guard let match = all.first(where: { $0.id == id }) else { throw AgentError.message("Unknown schedule ID") }
-            selected = [match]
-        } else {
-            selected = all
-        }
-        return selected.map { item in
-            let logURL = directory.appendingPathComponent(item.id + ".log")
-            let attrs = try? FileManager.default.attributesOfItem(atPath: logURL.path)
-            let bytes = (attrs?[.size] as? NSNumber)?.intValue ?? 0
-            let dayLabel = item.days.map { $0.joined(separator: ",") } ?? "daily"
-            return ScheduleStatus(
-                id: item.id, repository: item.repository, schedule: "\(dayLabel) \(item.at)", duration: item.duration,
-                installed: isInstalled(item.id, run: run), logPath: logURL.path, logExists: attrs != nil, logBytes: bytes)
-        }
+        guard let id else { return all }
+        guard let match = all.first(where: { $0.id == id }) else { throw AgentError.message("Unknown schedule ID") }
+        return [match]
+    }
+
+    private func makeScheduleStatus(_ item: LocalSchedule, installed: Bool) -> ScheduleStatus {
+        let logURL = directory.appendingPathComponent(item.id + ".log")
+        let attrs = try? FileManager.default.attributesOfItem(atPath: logURL.path)
+        let bytes = (attrs?[.size] as? NSNumber)?.intValue ?? 0
+        let dayLabel = item.days.map { $0.joined(separator: ",") } ?? "daily"
+        return ScheduleStatus(
+            id: item.id, repository: item.repository, schedule: "\(dayLabel) \(item.at)", duration: item.duration,
+            installed: installed, logPath: logURL.path, logExists: attrs != nil, logBytes: bytes)
     }
 
     public func logs(_ id: String, tail: Int? = nil) throws -> String {
@@ -242,22 +259,54 @@ public struct Scheduler {
         try remove(id) { executable, arguments in try runner.run(executable, arguments, cwd: directory, timeout: 30) }
     }
 
+    public func removeAsync(_ id: String) async throws {
+        let runner = CommandRunner()
+        try await removeAsync(id) { executable, arguments in
+            try await runner.runAsync(executable, arguments, cwd: directory, timeout: 30)
+        }
+    }
+
     func isInstalled(_ id: String, run: (String, [String]) throws -> CommandResult) -> Bool {
         #if os(macOS)
             let target = "gui/\(getuid())/local.\(agent.executableName).\(id)"
             return (try? run("/bin/launchctl", ["print", target]).status) == 0
         #else
+            return hasSystemdUnits(id)
+        #endif
+    }
+
+    func isInstalledAsync(_ id: String, run: (String, [String]) async throws -> CommandResult) async -> Bool {
+        #if os(macOS)
+            let target = "gui/\(getuid())/local.\(agent.executableName).\(id)"
+            return (try? await run("/bin/launchctl", ["print", target]).status) == 0
+        #else
+            return hasSystemdUnits(id)
+        #endif
+    }
+
+    #if !os(macOS)
+        private func hasSystemdUnits(_ id: String) -> Bool {
             let systemdDirectory = Self.systemdUserDirectory()
             return ["service", "timer"].contains { ext in
                 FileManager.default.fileExists(
                     atPath: systemdDirectory.appendingPathComponent("\(agent.executableName)-\(id).\(ext)").path)
             }
-        #endif
-    }
+        }
+    #endif
 
     func remove(_ id: String, run: (String, [String]) throws -> CommandResult) throws {
         guard try list().contains(where: { $0.id == id }) else { throw AgentError.message("Unknown schedule ID") }
         if isInstalled(id, run: run) { try uninstall(id, run: run) }
+        try deleteScheduleFiles(id)
+    }
+
+    func removeAsync(_ id: String, run: (String, [String]) async throws -> CommandResult) async throws {
+        guard try list().contains(where: { $0.id == id }) else { throw AgentError.message("Unknown schedule ID") }
+        if await isInstalledAsync(id, run: run) { try await uninstallAsync(id, run: run) }
+        try deleteScheduleFiles(id)
+    }
+
+    private func deleteScheduleFiles(_ id: String) throws {
         for name in [
             id + ".json", id + ".sh", id + ".plist", id + ".log", "\(agent.executableName)-" + id + ".service",
             "\(agent.executableName)-" + id + ".timer",
@@ -272,12 +321,48 @@ public struct Scheduler {
         try install(id) { executable, arguments in try runner.run(executable, arguments, cwd: directory, timeout: 30) }
     }
 
+    public func installAsync(_ id: String) async throws {
+        let runner = CommandRunner()
+        try await installAsync(id) { executable, arguments in
+            try await runner.runAsync(executable, arguments, cwd: directory, timeout: 30)
+        }
+    }
+
     public func uninstall(_ id: String) throws {
         let runner = CommandRunner()
         try uninstall(id) { executable, arguments in try runner.run(executable, arguments, cwd: directory, timeout: 30) }
     }
 
+    public func uninstallAsync(_ id: String) async throws {
+        let runner = CommandRunner()
+        try await uninstallAsync(id) { executable, arguments in
+            try await runner.runAsync(executable, arguments, cwd: directory, timeout: 30)
+        }
+    }
+
     func install(_ id: String, run: (String, [String]) throws -> CommandResult) throws {
+        let steps = try prepareInstallSteps(id)
+        for step in steps {
+            let result = try run(step.executable, step.arguments)
+            guard result.status == 0 else { throw AgentError.message("\(step.errorPrefix): \(result.output)") }
+        }
+    }
+
+    func installAsync(_ id: String, run: (String, [String]) async throws -> CommandResult) async throws {
+        let steps = try prepareInstallSteps(id)
+        for step in steps {
+            let result = try await run(step.executable, step.arguments)
+            guard result.status == 0 else { throw AgentError.message("\(step.errorPrefix): \(result.output)") }
+        }
+    }
+
+    private struct NativeStep {
+        let executable: String
+        let arguments: [String]
+        let errorPrefix: String
+    }
+
+    private func prepareInstallSteps(_ id: String) throws -> [NativeStep] {
         guard try list().contains(where: { $0.id == id }) else { throw AgentError.message("Unknown schedule ID") }
         #if os(macOS)
             let plist = directory.appendingPathComponent(id + ".plist")
@@ -285,8 +370,11 @@ public struct Scheduler {
                 throw AgentError.message("Missing launchd plist for schedule \(id)")
             }
             let domain = "gui/\(getuid())"
-            let result = try run("/bin/launchctl", ["bootstrap", domain, plist.path])
-            guard result.status == 0 else { throw AgentError.message("Failed to install launchd schedule: \(result.output)") }
+            return [
+                NativeStep(
+                    executable: "/bin/launchctl", arguments: ["bootstrap", domain, plist.path],
+                    errorPrefix: "Failed to install launchd schedule")
+            ]
         #else
             let systemdDirectory = Self.systemdUserDirectory()
             try FileManager.default.createDirectory(at: systemdDirectory, withIntermediateDirectories: true)
@@ -302,11 +390,15 @@ public struct Scheduler {
                 }
                 try FileManager.default.copyItem(at: source, to: destination)
             }
-            let reload = try run("/usr/bin/env", ["systemctl", "--user", "daemon-reload"])
-            guard reload.status == 0 else { throw AgentError.message("Failed to reload systemd user units: \(reload.output)") }
-            let enable = try run(
-                "/usr/bin/env", ["systemctl", "--user", "enable", "--now", "\(agent.executableName)-\(id).timer"])
-            guard enable.status == 0 else { throw AgentError.message("Failed to enable systemd timer: \(enable.output)") }
+            return [
+                NativeStep(
+                    executable: "/usr/bin/env", arguments: ["systemctl", "--user", "daemon-reload"],
+                    errorPrefix: "Failed to reload systemd user units"),
+                NativeStep(
+                    executable: "/usr/bin/env",
+                    arguments: ["systemctl", "--user", "enable", "--now", "\(agent.executableName)-\(id).timer"],
+                    errorPrefix: "Failed to enable systemd timer"),
+            ]
         #endif
     }
 
@@ -320,15 +412,37 @@ public struct Scheduler {
             let timerName = "\(agent.executableName)-\(id).timer"
             let disable = try run("/usr/bin/env", ["systemctl", "--user", "disable", "--now", timerName])
             guard disable.status == 0 else { throw AgentError.message("Failed to disable systemd timer: \(disable.output)") }
+            try removeSystemdUnits(id)
+            let reload = try run("/usr/bin/env", ["systemctl", "--user", "daemon-reload"])
+            guard reload.status == 0 else { throw AgentError.message("Failed to reload systemd user units: \(reload.output)") }
+        #endif
+    }
+
+    func uninstallAsync(_ id: String, run: (String, [String]) async throws -> CommandResult) async throws {
+        guard try list().contains(where: { $0.id == id }) else { throw AgentError.message("Unknown schedule ID") }
+        #if os(macOS)
+            let target = "gui/\(getuid())/local.\(agent.executableName).\(id)"
+            let result = try await run("/bin/launchctl", ["bootout", target])
+            guard result.status == 0 else { throw AgentError.message("Failed to uninstall launchd schedule: \(result.output)") }
+        #else
+            let timerName = "\(agent.executableName)-\(id).timer"
+            let disable = try await run("/usr/bin/env", ["systemctl", "--user", "disable", "--now", timerName])
+            guard disable.status == 0 else { throw AgentError.message("Failed to disable systemd timer: \(disable.output)") }
+            try removeSystemdUnits(id)
+            let reload = try await run("/usr/bin/env", ["systemctl", "--user", "daemon-reload"])
+            guard reload.status == 0 else { throw AgentError.message("Failed to reload systemd user units: \(reload.output)") }
+        #endif
+    }
+
+    #if !os(macOS)
+        private func removeSystemdUnits(_ id: String) throws {
             let systemdDirectory = Self.systemdUserDirectory()
             for ext in ["service", "timer"] {
                 let url = systemdDirectory.appendingPathComponent("\(agent.executableName)-\(id).\(ext)")
                 if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
             }
-            let reload = try run("/usr/bin/env", ["systemctl", "--user", "daemon-reload"])
-            guard reload.status == 0 else { throw AgentError.message("Failed to reload systemd user units: \(reload.output)") }
-        #endif
-    }
+        }
+    #endif
 
     private static func systemdUserDirectory() -> URL {
         let base =

@@ -2,7 +2,7 @@
 
 ## Inspect a run
 
-Use `swag status` for the latest outcome, branch, commit candidate, token usage, and diagnostic log path. Per-iteration JSON records and full per-iteration `.log` transcripts (`Record.logPath`) live under `$XDG_DATA_HOME/swag` (default `~/.local/share/swag`). Pass `--format json` to `status`, `history`, `doctor`, `harness`, `mission list`, `task list`, `schedule list`, or `schedule status` for machine-readable output. Pass `--verbose` to `swag run` to print each iteration's full commit message or local-delivery summary instead of only its subject, or `--stream` to stream live harness and native-provider output to stderr. After an interrupted publication, inspect the record and Git branch before attempting recovery.
+Use `swag status` for the latest outcome, branch, commit candidate, token usage, and diagnostic log path. Per-iteration JSON records and full per-iteration `.log` transcripts (`Record.logPath`) live under `$XDG_DATA_HOME/swag` (default `~/.local/share/swag`). Pass `--format json` to `status`, `history`, `doctor`, `harness`, `clean`, `mission list`, `task list`, `schedule list`, or `schedule status` for machine-readable output. Pass `--verbose` to `swag run` to print each iteration's full commit message or local-delivery summary instead of only its subject, or `--stream` to stream live harness and native-provider output to stderr. After an interrupted publication, inspect the record and Git branch before attempting recovery.
 
 Worktrees isolate proposed edits. Harnesses and verification commands run with your account's permissions by default; pass `--sandbox workspace`, `--sandbox strict`, or `--sandbox container` (or configure `workspace.sandbox` and `workspace.sandboxImage`) for opt-in sandboxing: `workspace` confines writes to the active worktree and temp directories (`sandbox-exec` on macOS, `bwrap` on Linux), `strict` adds a credential read denylist (e.g. `~/.ssh`, `~/.aws`, `~/.gnupg`) plus network denial on checks and native `run_command`, and `container` runs commands inside Docker or Podman using `workspace.sandboxImage` with `--network none` on checks.
 
@@ -22,6 +22,7 @@ swag run --count 100 --duration 4h
 swag stop
 swag history --limit 20
 swag history --prune 100
+swag clean --dry-run
 swag doctor --check
 ```
 
@@ -98,8 +99,8 @@ and restores branch ownership; otherwise it marks the attempt interrupted.
 Unpublished candidates are never automatically published. Abandoned worktrees
 remain in the repository's data directory for inspection and copying partial work.
 Use `git worktree list`, inspect the relevant `worktree-ID` / `verify-ID`, then
-remove them manually with `git worktree remove` when their contents are no longer
-needed. Never delete the data directory to bypass branch ownership checks.
+run `swag clean --dry-run` / `swag clean` (or `git worktree remove`) when their contents
+are no longer needed. `swag clean` refuses to run while an active session holds the workspace lock and preserves retained `checkout-ID` worktrees and history records. Configure `limits.maxHistoryRecords` to auto-prune older history records and logs after each iteration. Never delete the data directory to bypass branch ownership checks.
 
 Explicit branch selection authorizes continuing an existing branch from its tip:
 

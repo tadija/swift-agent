@@ -80,6 +80,7 @@ Use `SwiftAgentKit` to:
 - ``ExecutionWindow``
 - ``WorkspaceDiagnostics``
 - ``DiagnosticCheckResult``
+- ``CleanupReport``
 - ``SourceUpdateConfiguration``
 - ``SourceUpdater``
 - ``AgentProject``

@@ -179,12 +179,12 @@ grep -q 'A mission is required' "$fixture/default-prompt"
 rm repo-mission.md
 printf '%s\n' '{"mission":{"prompt":"../default-mission.md"},"workspace":{"delivery":"git"},"git":{"action":"commit","branch":"swag/project"}}' > "$XDG_CONFIG_HOME/swag/config.json"
 cp "$fixture/prompt-config-backup" swag.json
-for harness in claude pi opencode gemini agy copilot custom; do
+for harness in claude pi opencode agy copilot custom; do
   cat > "$fixture/bin/$harness" <<'HARNESS'
 #!/bin/sh
-if [ "${0##*/}" = gemini ]; then
+if [ "${0##*/}" = agy ]; then
   case "$*" in *--help*)
-    if [ "${SWIFT_AGENT_TEST_GEMINI_OLD:-0}" = 1 ]; then echo '--prompt'; else echo '--prompt --approval-mode auto_edit yolo'; fi
+    if [ "${SWIFT_AGENT_TEST_AGY_OLD:-0}" = 1 ]; then echo '--print'; else echo '--mode accept-edits --dangerously-skip-permissions --print'; fi
     exit 0;;
   esac
 fi
@@ -202,12 +202,6 @@ case "${0##*/}" in
   opencode)
     [ "$1" = run ] && shift || exit 2
     if [ "${SWIFT_AGENT_TEST_YOLO:-0}" = 1 ]; then [ "$1" = --auto ] && shift || exit 2; fi;;
-  gemini)
-    [ "$1" = --approval-mode ] || exit 2
-    if [ "${SWIFT_AGENT_TEST_YOLO:-0}" = 1 ]; then [ "$2" = yolo ] || exit 2
-    else [ "$2" = auto_edit ] || exit 2; fi
-    [ "$3" = --prompt ] && shift 3 || exit 2
-    [ -f value.txt ] || exit 2;;
   agy)
     if [ "${SWIFT_AGENT_TEST_YOLO:-0}" = 1 ]; then
       [ "$1 $2" = '--dangerously-skip-permissions --print' ] && shift 2 || exit 2
@@ -239,12 +233,11 @@ HARNESS
     grep -q 'only supports built-in harnesses' "$fixture/custom-yolo"
   fi
 done
-if SWIFT_AGENT_TEST_GEMINI_OLD=1 "$agent" run --harness gemini --yolo > "$fixture/old-gemini" 2>&1; then exit 1; fi
-grep -q 'Install a compatible gemini CLI' "$fixture/old-gemini"
+if SWIFT_AGENT_TEST_AGY_OLD=1 "$agent" run --harness agy --yolo > "$fixture/old-agy" 2>&1; then exit 1; fi
+grep -q 'Install a compatible agy CLI' "$fixture/old-agy"
 "$agent" harness > "$fixture/harnesses"
 if "$agent" harnesses > "$fixture/removed-harnesses" 2>&1; then exit 1; fi
 grep -q 'Unknown command: harnesses' "$fixture/removed-harnesses"
-grep -q 'gemini: available' "$fixture/harnesses"
 grep -q 'agy: available' "$fixture/harnesses"
 grep -q 'copilot: available' "$fixture/harnesses"
 SWIFT_AGENT_TEST_YOLO=1 "$agent" run --harness codex --yolo > "$fixture/codex-yolo"

@@ -8,10 +8,7 @@ import ProcessSupport
 
 /// Shared command handling. The executable owns process termination and build metadata.
 public enum AgentCLI {
-    static let allCommands: Set<String> = [
-        "update", "init", "run", "config", "status", "history", "stop", "doctor", "harness", "mission", "task", "schedule",
-        "completion",
-    ]
+    static var allCommands: Set<String> { Set(CLICommandSpec.catalog.map(\.name)) }
 
     static func helpText(agent: AgentDefinition, sourceUpdateEnabled: Bool, scaffoldingEnabled: Bool, help: CLIHelp) -> String {
         let name = agent.executableName
@@ -30,6 +27,7 @@ public enum AgentCLI {
             "  mission          List discovered missions or print Markdown",
             "  task             Manage the workspace task queue", "  harness          List built-in harness availability",
             "  schedule         Manage schedules and launchd/systemd timers",
+            "  clean            Remove abandoned worktrees and staging artifacts",
             "  completion       Print zsh, bash, or fish completion script",
             "  init             \(scaffoldingEnabled ? "Create runtime config (--preset), or scaffold an agent package (init NAME)" : "Create runtime configuration (--preset)")",
         ]
@@ -198,6 +196,16 @@ public enum AgentCLI {
                   uninstall ID                      Deactivate and unload the native launchd/systemd timer
                   remove ID                         Unload any active native timer and remove schedule files
                 """
+        case "clean":
+            return """
+                Usage: \(name) clean [--dry-run] [--format text|json]
+
+                Remove abandoned disposable worktrees and temporary staging artifacts for the current workspace.
+
+                Options:
+                  --dry-run                         Report removable worktrees and artifacts without deleting them
+                  --format FORMAT                   text (default) or json
+                """
         case "completion":
             return """
                 Usage: \(name) completion <zsh|bash|fish>
@@ -238,7 +246,7 @@ public enum AgentCLI {
             \(overview)\(examples)
 
             Inspect: \(name) config, \(name) config --prompt, \(name) status, \(name) history
-            Control: \(name) stop, \(name) doctor, \(name) harness, \(name) mission, \(name) task, \(name) schedule
+            Control: \(name) stop, \(name) doctor, \(name) harness, \(name) mission, \(name) task, \(name) schedule, \(name) clean
             Setup: \(name) init\(sourceUpdateEnabled ? ", " + name + " update" : "")
 
             Command options: \(name) <command> --help (e.g. \(name) run --help)
@@ -310,12 +318,10 @@ public enum AgentCLI {
         if args.count == 2, args[0] == "help", allCommands.contains(args[1]) { return args[1] }
         guard let last = args.last, last == "--help" || last == "-h" else { return nil }
         if args.count == 2, allCommands.contains(args[0]) { return args[0] }
-        if args.count == 3, args[0] == "mission", args[1] == "list" { return "mission" }
-        if args.count == 3, args[0] == "task", ["list", "add", "retry", "skip"].contains(args[1]) { return "task" }
-        if args.count == 3, args[0] == "schedule",
-            ["add", "list", "status", "logs", "install", "uninstall", "remove"].contains(args[1])
+        if args.count == 3, let spec = CLICommandSpec.catalog.first(where: { $0.name == args[0] }),
+            spec.subcommands.contains(args[1])
         {
-            return "schedule"
+            return spec.name
         }
         return nil
     }
@@ -356,7 +362,7 @@ public enum AgentCLI {
             let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             let runner = Runner(agent: agent)
             switch args[0] {
-            case "update": try updateCommand(args: args, agent: agent, sourceUpdate: sourceUpdate)
+            case "update": try await updateCommand(args: args, agent: agent, sourceUpdate: sourceUpdate)
             case "init": try initCommand(args: args, directory: directory, agent: agent)
             case "mission": try missionCommand(args: args, directory: directory, agent: agent)
             case "task": try taskCommand(args: args, directory: directory, agent: agent)
@@ -364,7 +370,8 @@ public enum AgentCLI {
                 return try await runCommand(
                     args: args, directory: directory, agent: agent, runner: runner, writeEvent: writeEvent,
                     setStructured: { structuredOutput = $0 })
-            case "schedule": try scheduleCommand(args: args, directory: directory, agent: agent)
+            case "schedule": try await scheduleCommand(args: args, directory: directory, agent: agent)
+            case "clean": try await cleanCommand(args: args, directory: directory, runner: runner)
             case "completion": try completionCommand(args: args, agent: agent, sourceUpdateEnabled: sourceUpdate != nil)
             case "stop": try stopCommand(args: args, directory: directory, runner: runner)
             case "config": try configCommand(args: args, directory: directory, agent: agent, runner: runner)

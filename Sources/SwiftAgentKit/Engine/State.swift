@@ -167,16 +167,31 @@ extension Record {
 struct StateStore {
     let directory: URL
     init(repository: Workspace, dataDirectory: URL?, agent: AgentDefinition = .generic) throws {
+        let dir = Self.stateDirectory(for: repository, dataDirectory: dataDirectory, agent: agent)
+        try Self.validateAndCreate(directory: dir, worktreeFields: try repository.worktreeFields())
+        directory = dir
+    }
+    private init(validatedDirectory: URL) { directory = validatedDirectory }
+    static func openAsync(
+        repository: Workspace, dataDirectory: URL?, agent: AgentDefinition = .generic
+    ) async throws -> StateStore {
+        let dir = stateDirectory(for: repository, dataDirectory: dataDirectory, agent: agent)
+        try validateAndCreate(directory: dir, worktreeFields: try await repository.worktreeFieldsAsync())
+        return StateStore(validatedDirectory: dir)
+    }
+    private static func stateDirectory(for repository: Workspace, dataDirectory: URL?, agent: AgentDefinition) -> URL {
         // Hex encoding is stable and collision-free, unlike Swift's randomized Hasher.
         let identity = repository.commonDirectory.path.utf8.map { String(format: "%02x", $0) }.joined()
         // Split long identities into path components to respect filesystem component limits.
         let components = stride(from: 0, to: identity.count, by: 100).map { offset in
             String(identity.dropFirst(offset).prefix(100))
         }
-        let base = dataDirectory ?? Self.baseDirectory(agent: agent)
-        directory = components.reduce(base.appendingPathComponent("repositories")) { $0.appendingPathComponent($1) }
-        let statePath = Self.canonicalPath(for: directory)
-        for field in try repository.worktreeFields() where field.hasPrefix("worktree ") {
+        let base = dataDirectory ?? baseDirectory(agent: agent)
+        return components.reduce(base.appendingPathComponent("repositories")) { $0.appendingPathComponent($1) }
+    }
+    private static func validateAndCreate(directory: URL, worktreeFields: [Substring]) throws {
+        let statePath = canonicalPath(for: directory)
+        for field in worktreeFields where field.hasPrefix("worktree ") {
             let checkout = URL(fileURLWithPath: String(field.dropFirst("worktree ".count))).standardizedFileURL
                 .resolvingSymlinksInPath().path
             guard statePath != checkout, !statePath.hasPrefix(checkout == "/" ? "/" : checkout + "/") else {

@@ -48,12 +48,20 @@ struct AnthropicAdapter: HarnessAdapter {
             includeSystemMessageInHistory: false,
             sendTurn: { payloadMessages, toolSchemas, remaining in
                 let maxOutputTokens = min(16_384, max(4096, configuration.providers.anthropic.contextLength / 4))
+                let cacheControl: JSONValue = .object(["type": "ephemeral"])
+                let cachedSystem: JSONValue = .array([
+                    .object(["type": "text", "text": .string(NativeToolLoop.systemPrompt), "cache_control": cacheControl])
+                ])
+                var encodedTools = toolSchemas.map(\.anthropicSchema)
+                if var lastTool = encodedTools.last?.objectValue {
+                    lastTool["cache_control"] = cacheControl
+                    encodedTools[encodedTools.count - 1] = .object(lastTool)
+                }
                 let response = try await request(
                     "messages",
                     [
-                        "model": .string(model), "max_tokens": .int(maxOutputTokens),
-                        "system": .string(NativeToolLoop.systemPrompt), "messages": .array(payloadMessages.map { .object($0) }),
-                        "tools": .array(toolSchemas.map(\.anthropicSchema)),
+                        "model": .string(model), "max_tokens": .int(maxOutputTokens), "system": cachedSystem,
+                        "messages": .array(payloadMessages.map { .object($0) }), "tools": .array(encodedTools),
                     ], remaining)
                 guard let contentBlocks = response["content"]?.arrayValue else {
                     throw AgentError.message("Anthropic returned an incomplete or invalid message response")

@@ -354,9 +354,12 @@ final class OllamaTests: RepositoryTestCase {
         adapter.request = { endpoint, body, _ in
             XCTAssertEqual(endpoint, "messages")
             XCTAssertEqual(body["model"]?.stringValue, "claude-fixture")
-            XCTAssertNotNil(body["system"]?.stringValue)
+            let systemBlocks = try XCTUnwrap(body["system"]?.arrayValue)
+            XCTAssertEqual(systemBlocks.first?["type"]?.stringValue, "text")
+            XCTAssertEqual(systemBlocks.first?["cache_control"]?["type"]?.stringValue, "ephemeral")
             let tools = try XCTUnwrap(body["tools"]?.arrayValue)
             XCTAssertTrue(tools.contains { $0["name"]?.stringValue == "replace_text" && $0["input_schema"] != nil })
+            XCTAssertEqual(tools.last?["cache_control"]?["type"]?.stringValue, "ephemeral")
             turn.value += 1
             if turn.value == 1 {
                 return [
@@ -385,6 +388,11 @@ final class OllamaTests: RepositoryTestCase {
         XCTAssertEqual(record.outcome, .committed, record.detail ?? "")
         XCTAssertEqual(record.usage, TokenUsage(inputTokens: 240, outputTokens: 50, turns: 2))
         XCTAssertEqual(try git(["show", record.branch + ":value.txt"]), "after")
+        let logPath = try XCTUnwrap(record.logPath)
+        let logText = try String(contentsOfFile: logPath, encoding: .utf8)
+        XCTAssertTrue(logText.contains("=== Turn 1"))
+        XCTAssertTrue(logText.contains("Tool replace_text("))
+        XCTAssertTrue(logText.contains("=== Turn 2"))
     }
 
     func testWorkspaceToolsDeleteMoveAndGitignoreFiltering() async throws {
@@ -502,6 +510,78 @@ final class OllamaTests: RepositoryTestCase {
         }
         let malformedOllama = ollama
         await assertThrowsAsync { try await malformedOllama.run(prompt: "test", cwd: self.checkout, timeout: 10) }
+    }
+
+    func testCompactMessagesCountsToolCallPayloadsAndDropsOldestTurnGroups() {
+        let largeArg = String(repeating: "x", count: 8_000)
+        var messages: [[String: JSONValue]] = [["role": "system", "content": "sys"], ["role": "user", "content": "mission"]]
+        for idx in 0..<6 {
+            messages.append([
+                "role": "assistant", "content": "",
+                "tool_calls": .array([
+                    .object([
+                        "id": .string("call_\(idx)"), "type": "function",
+                        "function": .object(["name": "write_file", "arguments": .string(largeArg)]),
+                    ])
+                ]),
+            ])
+            messages.append(["role": "tool", "tool_call_id": .string("call_\(idx)"), "content": "File written"])
+        }
+        let compacted = NativeToolLoop.compactMessages(messages, contextLength: 4096)
+        XCTAssertLessThan(compacted.count, messages.count)
+        XCTAssertEqual(compacted.first?["role"]?.stringValue, "system")
+        XCTAssertTrue(
+            compacted.contains {
+                $0["role"]?.stringValue == "system" && ($0["content"]?.stringValue?.contains("omitted") == true)
+            })
+    }
+
+    func testConcurrentReadOnlyToolBatchPreservesDeterministicOrder() async throws {
+        try write("alpha.txt", "alpha-content\n")
+        try write("beta.txt", "beta-content\n")
+        var config = Configuration(agent: .testAgent)
+        config.providers.openai.model = "fixture"
+        var adapter = OpenAIAdapter(configuration: config)
+        let turn = TurnCounter()
+        adapter.request = { _, body, _ in
+            turn.value += 1
+            if turn.value == 1 {
+                return [
+                    "choices": [
+                        [
+                            "message": [
+                                "role": "assistant",
+                                "tool_calls": [
+                                    [
+                                        "id": "c1", "type": "function",
+                                        "function": ["name": "read_file", "arguments": #"{"path":"alpha.txt"}"#],
+                                    ],
+                                    [
+                                        "id": "c2", "type": "function",
+                                        "function": ["name": "read_file", "arguments": #"{"path":"beta.txt"}"#],
+                                    ],
+                                    [
+                                        "id": "c3", "type": "function",
+                                        "function": ["name": "search", "arguments": #"{"query":"beta-content"}"#],
+                                    ],
+                                ],
+                            ]
+                        ]
+                    ]
+                ]
+            }
+            let messages = try XCTUnwrap(body["messages"]?.arrayValue)
+            let toolMessages = messages.filter { $0["role"]?.stringValue == "tool" }
+            XCTAssertEqual(toolMessages.map { $0["tool_call_id"]?.stringValue }, ["c1", "c2", "c3"])
+            XCTAssertTrue(toolMessages[0]["content"]?.stringValue?.contains("alpha-content") == true)
+            XCTAssertTrue(toolMessages[1]["content"]?.stringValue?.contains("beta-content") == true)
+            XCTAssertTrue(toolMessages[2]["content"]?.stringValue?.contains("beta.txt:1:") == true)
+            return ["choices": [["message": ["role": "assistant", "content": "Inspected all"]]]]
+        }
+        let result = try await adapter.run(prompt: "inspect", cwd: checkout, timeout: 10)
+        XCTAssertEqual(result.status, 0)
+        XCTAssertEqual(result.output, "Inspected all")
+        XCTAssertTrue(result.transcript?.contains("Tool read_file(") == true)
     }
 
     private static func call(_ name: String, _ arguments: [String: JSONValue]) -> JSONValue {

@@ -14,6 +14,7 @@
     "delivery": "local",
     "sandbox": "off",
     "sandboxImage": null,
+    "sandboxEnv": [],
     "protectedPaths": [],
     "inventorySkips": null,
     "secretAllowlist": []
@@ -58,6 +59,7 @@
       "contextLength": 65536
     }
   },
+  "harnessArgs": {},
   "tools": {},
   "limits": {
     "maxIterations": 1,
@@ -67,6 +69,7 @@
     "maxChangedFiles": 12,
     "maxPatchBytes": 100000,
     "strictVerificationGuard": true,
-    "maxTokens": null
+    "maxTokens": null,
+    "maxHistoryRecords": null
   }
 }

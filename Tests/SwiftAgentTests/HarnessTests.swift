@@ -62,4 +62,83 @@ final class HarnessTests: XCTestCase {
         let result = try await adapter.run(prompt: "test", cwd: FileManager.default.temporaryDirectory, timeout: 5)
         XCTAssertEqual(result.usage, TokenUsage(inputTokens: 400, outputTokens: 60, turns: 1))
     }
+
+    func testPromptFileDeliveryWritesAndCleansTemporaryPromptFile() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let adapter = CommandAdapter(
+            name: "file-tool",
+            arguments: ["/bin/sh", "-c", "printf '%s' \"$1\" > prompt-path; cat \"$1\"", "file-tool", "{prompt_file}"],
+            isCustom: true)
+        let prompt = "Large prompt with {prompt} and {prompt_file} literals."
+        let result = try await adapter.run(prompt: prompt, cwd: directory, timeout: 5)
+        XCTAssertEqual(result.status, 0)
+        XCTAssertEqual(result.stdout, prompt)
+        let path = try String(contentsOf: directory.appendingPathComponent("prompt-path"), encoding: .utf8)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path))
+    }
+
+    func testStdinSentinelAndLargePromptFallbackAvoidArgvLimits() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let stdinAdapter = CommandAdapter(name: "stdin-tool", arguments: ["/bin/sh", "-c", "cat", "{stdin}"], isCustom: true)
+        let stdinResult = try await stdinAdapter.run(prompt: "via stdin sentinel", cwd: directory, timeout: 5)
+        XCTAssertEqual(stdinResult.status, 0)
+        XCTAssertEqual(stdinResult.stdout, "via stdin sentinel")
+
+        let fallbackAdapter = CommandAdapter(
+            name: "fallback-tool", arguments: ["/bin/sh", "-c", "printf 'argv:%s' \"$1\"", "fallback-tool", "{prompt}"],
+            largePromptFallback: .stdin(["/bin/sh", "-c", "printf 'stdin:'; cat"]), argvPromptByteLimit: 16)
+        let small = try await fallbackAdapter.run(prompt: "short", cwd: directory, timeout: 5)
+        XCTAssertEqual(small.stdout, "argv:short")
+        let large = try await fallbackAdapter.run(prompt: String(repeating: "x", count: 32), cwd: directory, timeout: 5)
+        XCTAssertEqual(large.stdout, "stdin:" + String(repeating: "x", count: 32))
+
+        let fileFallbackAdapter = CommandAdapter(
+            name: "file-fallback", arguments: ["/bin/sh", "-c", "printf 'argv:%s' \"$1\"", "file-fallback", "{prompt}"],
+            largePromptFallback: .promptFile(["/bin/sh", "-c", "printf 'file:'; cat \"$1\"", "file-fallback", "{prompt_file}"]),
+            argvPromptByteLimit: 16)
+        let fileLarge = try await fileFallbackAdapter.run(prompt: String(repeating: "y", count: 24), cwd: directory, timeout: 5)
+        XCTAssertEqual(fileLarge.stdout, "file:" + String(repeating: "y", count: 24))
+
+        let streamJSONAdapter = CommandAdapter(
+            name: "agy-fallback", arguments: ["/bin/sh", "-c", "printf 'argv:%s' \"$1\"", "agy-fallback", "{prompt}"],
+            largePromptFallback: .streamJSON([
+                "/bin/sh", "-c",
+                """
+                cat > "$1"
+                printf '%s\n' '{"event":"init","conversation_id":"c1"}'
+                printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"decoded-ok","num_turns":2,"usage":{"input_tokens":120,"output_tokens":34}}}'
+                """, "agy-fallback", directory.appendingPathComponent("stream-in.jsonl").path,
+            ]), argvPromptByteLimit: 16)
+        let streamPayload = String(repeating: "z", count: 24)
+        let streamResult = try await streamJSONAdapter.run(prompt: streamPayload, cwd: directory, timeout: 5)
+        XCTAssertEqual(streamResult.status, 0)
+        XCTAssertEqual(streamResult.stdout, "decoded-ok")
+        XCTAssertEqual(streamResult.usage, TokenUsage(inputTokens: 120, outputTokens: 34, turns: 2))
+        let sentLine = try String(contentsOf: directory.appendingPathComponent("stream-in.jsonl"), encoding: .utf8)
+        let sentObj = try JSONValue.decodeObject(from: Data(sentLine.trimmingCharacters(in: .whitespacesAndNewlines).utf8))
+        XCTAssertEqual(sentObj["event"]?.stringValue, "user")
+        XCTAssertEqual(sentObj["message"]?.objectValue?["content"]?.stringValue, streamPayload)
+    }
+
+    func testAllBuiltInCLIHarnessesConfigureLargePromptFallbacksWithExtraArgs() {
+        var config = Configuration()
+        for name in ["codex", "claude", "pi", "opencode", "agy", "copilot"] {
+            config.harnessArgs[name] = ["--model", "test-\(name)"]
+        }
+        let builtins = Harnesses.builtins(yolo: false, configuration: config).compactMap { $0 as? CommandAdapter }
+        XCTAssertEqual(Set(builtins.map(\.name)), ["codex", "claude", "pi", "opencode", "agy", "copilot"])
+        for adapter in builtins {
+            guard let fallback = adapter.largePromptFallback else {
+                XCTFail("Expected largePromptFallback for \(adapter.name)")
+                continue
+            }
+            XCTAssertTrue(
+                fallback.arguments.contains("test-\(adapter.name)"), "Missing harnessArgs in fallback for \(adapter.name)")
+        }
+    }
 }

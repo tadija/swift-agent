@@ -1,9 +1,9 @@
 {
   // Executor harness: null (auto-detect), a single name, or an array to rotate.
-  // Built-ins: codex, claude, pi, opencode, gemini, agy, copilot, ollama, openai, anthropic, or any key in "tools".
+  // Built-ins: codex, claude, pi, opencode, agy, copilot, ollama, openai, anthropic, or any key in "tools".
   "executor": ["codex", "claude"],
   // Optional independent reviewer: null (disabled), a built-in/provider name, or a key in "tools".
-  "reviewer": "gemini",
+  "reviewer": "agy",
   "instructions": "Keep workspace changes focused on the mission. Check affected examples and references against the implementation.",
   // Shell commands run before the harness (null = same as verification; [] = skip).
   "baseline": [
@@ -30,6 +30,10 @@
     "sandbox": "workspace",
     // Container image used when workspace.sandbox is "container" (null otherwise).
     "sandboxImage": "swift:6.1",
+    // Host environment variable names forwarded into container sandboxes via `-e NAME`.
+    "sandboxEnv": [
+      "OPENAI_API_KEY"
+    ],
     // Extra glob patterns that cannot be modified by the agent.
     "protectedPaths": [
       "vendor/*"
@@ -91,7 +95,12 @@
       "contextLength": 65536
     }
   },
-  // Named custom CLI tools usable in "executor" or "reviewer" (argv array, no shell; must include "{prompt}", optional "{cwd}").
+  // Optional extra arguments appended to built-in CLI harnesses or the "reviewer" (supports --model for native providers too).
+  "harnessArgs": {
+    "claude": ["--model", "claude-sonnet-4-5"],
+    "reviewer": ["--model", "claude-opus-4-6"]
+  },
+  // Named custom CLI tools usable in "executor" or "reviewer" (argv array, no shell; must include "{prompt}", "{prompt_file}", or "{stdin}", optional "{cwd}").
   "tools": {
     "my-agent": ["my-agent", "--cwd", "{cwd}", "{prompt}"],
     "my-reviewer": ["my-reviewer", "--read-only", "{prompt}"]
@@ -106,6 +115,8 @@
     // Reject net removals of test assertions or additions of skipped tests (true | false).
     "strictVerificationGuard": true,
     // Optional cumulative token budget across a session (null = unlimited).
-    "maxTokens": 250000
+    "maxTokens": 250000,
+    // Optional automatic history/log retention count applied after each iteration (null = unlimited).
+    "maxHistoryRecords": 100
   }
 }

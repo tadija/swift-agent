@@ -2,21 +2,18 @@
 
 You define the mission. SwiftAgent handles the execution.
 
-SwiftAgent is a native Swift toolkit for workspace automation. Give the `swag` CLI
-a Markdown mission: it runs bounded attempts, verifies results, and delivers
-accepted changes. Improve a project, refine artifacts, or process queued tasks in
-a Git repository or an ordinary directory.
+SwiftAgent is a zero-dependency native Swift toolkit for bounded, verified workspace
+automation. Give the `swag` CLI a Markdown mission and it runs isolated attempts,
+verifies results, and delivers accepted changes in Git repositories or ordinary
+directories.
 
-Choose Codex, Claude Code, Pi, OpenCode, Gemini, Antigravity, Copilot,
-native [Ollama](Docs/Configuration.md#ollama), [OpenAI](Docs/Configuration.md#openai-compatible-endpoints), or [Anthropic](Docs/Configuration.md#anthropic-messages-api), or any custom tools. 
-The toolkit has no external Swift package dependencies.
+Works with Codex, Claude Code, Pi, OpenCode, Antigravity, Copilot, native
+[Ollama](Docs/Configuration.md#ollama),
+[OpenAI](Docs/Configuration.md#openai-compatible-endpoints),
+[Anthropic](Docs/Configuration.md#anthropic-messages-api), or custom CLI tools.
+[Install SwiftAgent](Docs/Installation.md) via Homebrew, release binaries, or source.
 
-[Install SwiftAgent](Docs/Installation.md) with Homebrew, a binary download, or a source build.
-
-## Run your first mission
-
-Run from your workspace. Inspect a built-in mission, give it up to three attempts,
-and review the results:
+## Quick start
 
 ```sh
 cd /path/to/your/project
@@ -26,92 +23,66 @@ swag run --mission documentation --count 3
 swag status
 swag history --limit 20 --format json
 swag doctor --check
+swag clean --dry-run
 ```
 
-Changes stay local by default—isolated worktrees in Git repos, direct edits in
-ordinary directories. Pass `--verbose` to print full per-iteration commit
-messages, `--stream` to stream live harness/provider output, `--sandbox workspace|strict|container`
-to confine execution, or run `swag <command> --help` for full options.
-See [configuration](Docs/Configuration.md) (and
-[swag-complete.json](Docs/Examples/swag-complete.json)) for checks and delivery,
-and [operations](Docs/Operations.md) for monitoring, schedules, and recovery.
+Changes stay local by default (isolated worktrees in Git repos, direct edits in
+ordinary directories). Pass `--stream` for live output, `--verbose` for full commit
+messages, `--sandbox workspace|strict|container` to confine execution, or
+`swag <command> --help` for all options.
 
-## Guide the mission
+## Missions & workflows
 
-A mission describes the objective, constraints, and expected result. Use a built-in
-mission or adapt its Markdown:
+Customize any bundled mission, save workspace settings (`swag.json`), or pick a
+workflow mode (`standard`, `io`, `tasks`) and delivery target (`local` or `git`):
 
 ```sh
-# Explore missions and customize one.
+# Customize a mission, preview the prompt, or scaffold workspace config.
 swag mission list
 swag mission documentation > mission.md
-# Edit mission.md for your project.
-swag run --prompt mission.md --count 3
-
-# Add guidance or preview the effective prompt.
-swag run --mission documentation --instructions "Focus on setup and troubleshooting."
+swag run --prompt mission.md --instructions "Focus on setup." --count 3
 swag config --prompt
-
-# Generate workspace configuration (or use a language preset) and stop an active run.
 swag init --preset auto
-swag stop
-```
 
-Save reusable missions in `missions/NAME.md` and select them with `--mission NAME`.
-Finite missions can stop after verified completion; ongoing missions run until
-execution limits or repeated empty attempts or failures. See
-[missions](Docs/Missions.md) for discovery and completion criteria, and
-[configuration](Docs/Configuration.md) for saved settings and CLI overrides.
-
-## Choose a workflow
-
-Mode selects the work to process; delivery selects how accepted changes are saved.
-
-```sh
-# Refine output artifacts or manage and run queued Markdown assignments.
+# Refine IO artifacts or run a Markdown task queue.
 swag run --mission release-notes --mode io --count 5
 swag task add "Fix parser edge case" --body "Handle empty lines cleanly."
-swag task list
 swag run --mode tasks --count 10
 
-# Commit to a chosen branch or open a pull/merge request (GitHub via gh, GitLab via glab).
+# Deliver to a Git branch or open a GitHub/GitLab PR.
 swag run --mission documentation --delivery git --branch improvements/docs --identity git
 swag run --mission documentation --delivery git --action pr --forge auto
 
-# Rotate executors, review changes, isolate writes, or stream lifecycle events.
-swag run --mission documentation --count 6 --harness codex,claude --reviewer gemini
+# Rotate harnesses, add an independent reviewer, isolate writes, or emit JSONL.
+swag run --mission documentation --count 6 --harness codex,claude --reviewer agy
 swag run --mission code-review --sandbox workspace --format jsonl
 
-# Schedule daily or weekday runs with native launchd/systemd timers.
+# Schedule recurring runs with launchd/systemd.
 swag schedule add --at 02:00 --days weekdays --duration 2h --mission documentation --count 5
 swag schedule install <schedule-id>
-swag schedule status
-swag schedule logs <schedule-id> --tail 50
 ```
 
-See [workflows](Docs/Workflows.md) for IO directories, task queues, independent
-review, and structured events.
+Save reusable missions in `missions/NAME.md` (`--mission NAME`) and customize
+per-harness/reviewer flags via `harnessArgs` in `swag.json`. See
+[missions](Docs/Missions.md), [workflows](Docs/Workflows.md),
+[configuration](Docs/Configuration.md) ([complete example](Docs/Examples/swag-complete.json),
+[JSON Schema](Docs/Schemas/swag.schema.json)), and [operations](Docs/Operations.md).
 
-## Build a reusable agent
+## Build an agent or embed the engine
 
-Package a mission and product defaults into a specialized executable:
+Package a mission and defaults into a standalone executable with `AgentProductPlugin`:
 
 ```sh
-swag init my-agent
-cd my-agent
+swag init my-agent && cd my-agent
 # Edit Sources/my-agent/prompt.md and Sources/my-agent/agent.json.
 swift build -c release
 ```
 
-The executable embeds its mission, metadata, and templates. See
-[build tooling](Docs/BuildTooling.md) for product defaults and
-[templates](Docs/Templates.md) for customization.
-[Boy Scout Agent](https://github.com/tadija/boy-scout-agent) is a working example.
+See [build tooling](Docs/BuildTooling.md), [templates](Docs/Templates.md), and
+[Boy Scout Agent](https://github.com/tadija/boy-scout-agent) for a complete product,
+or import `SwiftAgentKit` directly ([API guide](Docs/API.md)).
 
-Use `SwiftAgentKit` to embed the engine or CLI in a Swift application.
-See [API integration](Docs/API.md) and [using an agent product](Docs/README.md#using-an-agent-product).
-
-[Documentation](Docs/README.md) · [Specification](Docs/Specs.md) · [Testing](Docs/Tests.md)
+[Documentation](Docs/README.md) · [Configuration](Docs/Configuration.md) · [Specification](Docs/Specs.md) · [Testing](Docs/Tests.md)
 
 ---
 

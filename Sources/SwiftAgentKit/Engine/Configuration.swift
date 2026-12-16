@@ -18,12 +18,13 @@ public struct Configuration: Codable, Sendable, Equatable {
     public var modes: ModesConfiguration = .init()
     public var git: GitConfiguration = .init()
     public var providers: ProvidersConfiguration = .init()
+    public var harnessArgs: [String: [String]] = [:]
     public var tools: [String: [String]] = [:]
     public var limits: LimitsConfiguration = .init()
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case executor, reviewer, instructions, baseline, verification
-        case mission, workspace, modes, git, providers, tools, limits
+        case mission, workspace, modes, git, providers, harnessArgs, tools, limits
     }
 
     public init(agent: AgentDefinition = .generic) {
@@ -57,6 +58,7 @@ public struct Configuration: Codable, Sendable, Equatable {
         providers =
             values.contains(.providers)
             ? try values.decode(ProvidersConfiguration.self, forKey: .providers) : defaults.providers
+        harnessArgs = try values.decodeIfPresent([String: [String]].self, forKey: .harnessArgs) ?? defaults.harnessArgs
         tools = try values.decodeIfPresent([String: [String]].self, forKey: .tools) ?? defaults.tools
         limits = values.contains(.limits) ? try values.decode(LimitsConfiguration.self, forKey: .limits) : defaults.limits
     }
@@ -81,6 +83,7 @@ public struct Configuration: Codable, Sendable, Equatable {
         try container.encode(modes, forKey: .modes)
         try container.encode(git, forKey: .git)
         try container.encode(providers, forKey: .providers)
+        try container.encode(harnessArgs, forKey: .harnessArgs)
         try container.encode(tools, forKey: .tools)
         try container.encode(limits, forKey: .limits)
     }
@@ -280,8 +283,10 @@ public struct Configuration: Codable, Sendable, Equatable {
         }
         guard let executable = command.first, !executable.isEmpty, !executable.hasPrefix("-"), !executable.contains("="),
             (executable.hasPrefix("/") || !executable.contains("/")),
-            command.dropFirst().contains(where: { $0.contains("{prompt}") })
-        else { throw AgentError.message("tools.\(name) requires an executable and {prompt} argument") }
+            command.dropFirst().contains(where: { $0.contains("{prompt}") || $0.contains("{prompt_file}") || $0 == "{stdin}" })
+        else {
+            throw AgentError.message("tools.\(name) requires an executable and a {prompt}, {prompt_file}, or {stdin} argument")
+        }
     }
 
     func validate() throws {
@@ -292,6 +297,21 @@ public struct Configuration: Codable, Sendable, Equatable {
         }
         if let reviewer, reviewer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw AgentError.message("reviewer must not be empty")
+        }
+        for (name, extra) in harnessArgs {
+            guard name.range(of: "^[A-Za-z0-9][A-Za-z0-9_-]*$", options: .regularExpression) != nil else {
+                throw AgentError.message("Invalid harnessArgs name: \(name)")
+            }
+            guard !["ollama", "openai", "anthropic"].contains(name) else {
+                throw AgentError.message(
+                    "harnessArgs.\(name) only applies to CLI harnesses and 'reviewer'; configure providers.\(name)")
+            }
+            guard
+                extra.allSatisfy({ !$0.isEmpty && !$0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) })
+            else { throw AgentError.message("harnessArgs.\(name) entries must be nonempty strings without control characters") }
+        }
+        if let reviewer, ["ollama", "openai", "anthropic"].contains(reviewer), let reviewerArgs = harnessArgs["reviewer"] {
+            _ = try Harnesses.parseNativeReviewerModel(from: reviewerArgs)
         }
         for (name, command) in tools { try Self.validateToolCommand(command, name: name) }
         try mission.validate()

@@ -50,6 +50,34 @@ final class SandboxTests: RepositoryTestCase {
         XCTAssertThrowsError(try containerConfig.validate())
         containerConfig.workspace.sandboxImage = "swift:6.1"
         XCTAssertNoThrow(try containerConfig.validate())
+        containerConfig.workspace.sandboxEnv = ["OPENAI_API_KEY"]
+        XCTAssertNoThrow(try containerConfig.validate())
+        containerConfig.workspace.sandboxEnv = ["BAD=VAR"]
+        XCTAssertThrowsError(try containerConfig.validate())
+    }
+
+    func testContainerMountsLinkedWorktreeGitDirExtraMountsAndForwardedEnv() throws {
+        let linked = temporary.appendingPathComponent("linked-wt")
+        try git(["worktree", "add", "--detach", linked.path, "HEAD"])
+        defer { _ = try? git(["worktree", "remove", "--force", linked.path]) }
+
+        let extraStage = temporary.appendingPathComponent("stage-io")
+        try FileManager.default.createDirectory(at: extraStage, withIntermediateDirectories: true)
+        setenv("SWAG_TEST_SANDBOX_KEY", "secret-val", 1)
+        defer { unsetenv("SWAG_TEST_SANDBOX_KEY") }
+
+        let args = Sandbox.containerArguments(
+            executable: "/bin/sh", arguments: ["-c", "git status"], workspace: linked, image: "swift:6.1",
+            extraMounts: [(extraStage, "/swag-io")], forwardedEnv: ["SWAG_TEST_SANDBOX_KEY", "SWAG_UNSET_KEY"])
+        let commonGit = checkout.appendingPathComponent(".git").standardizedFileURL.resolvingSymlinksInPath().path
+        XCTAssertTrue(args.contains("\(commonGit):\(commonGit)"), "Expected linked worktree common .git mount in \(args)")
+        let stageResolved = extraStage.standardizedFileURL.resolvingSymlinksInPath().path
+        XCTAssertTrue(args.contains("\(stageResolved):/swag-io"))
+        XCTAssertTrue(args.contains("SWAG_TEST_SANDBOX_KEY"))
+        XCTAssertFalse(args.contains("secret-val"))
+        XCTAssertFalse(args.contains("SWAG_UNSET_KEY"))
+        XCTAssertTrue(Sandbox.defaultDeniedHomeEntries.contains(".config/gcloud"))
+        XCTAssertTrue(Sandbox.defaultDeniedHomeEntries.contains(".docker/config.json"))
     }
 
     func testSandboxOffReturnsUnmodifiedCommand() throws {

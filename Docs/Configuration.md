@@ -31,7 +31,7 @@ A minimal hand-written configuration also works (`//` and `/* ... */` comments a
 
 | Setting | Default or behavior |
 | --- | --- |
-| `executor` | `null` (automatic discovery), a single harness name (`"codex"`), or an ordered array to rotate (`["codex", "claude"]`). Accepts built-ins (`codex`, `claude`, `pi`, `opencode`, `gemini`, `agy`, `copilot`, `ollama`, `openai`, `anthropic`) or any tool defined in `tools`. Override with `--harness NAME[,NAME...]`. |
+| `executor` | `null` (automatic discovery), a single harness name (`"codex"`), or an ordered array to rotate (`["codex", "claude"]`). Accepts built-ins (`codex`, `claude`, `pi`, `opencode`, `agy`, `copilot`, `ollama`, `openai`, `anthropic`) or any tool defined in `tools`. Override with `--harness NAME[,NAME...]`. |
 | `reviewer` | `null` (disabled), or a single reviewer name selected independently of `executor` (built-in, provider, or `tools` entry); override with `--reviewer NAME`. |
 | `instructions` | Additional project preferences for the agent. Override for one run with `--instructions "..."`. |
 | `baseline` | Ordered shell commands before the harness. Defaults to the resolved `verification` commands. Set `[]` to skip baseline commands. |
@@ -43,6 +43,7 @@ A minimal hand-written configuration also works (`//` and `/* ... */` comments a
 | `workspace.delivery` | `local` by default, or an application default. `local` or `git`; override with `--delivery`. |
 | `workspace.sandbox` | `off` (default), `workspace` (OS write confinement via `sandbox-exec` on macOS or `bwrap` on Linux), `strict` (adds credential read denylist and network denial on checks and native `run_command`), or `container` (Docker/Podman container isolation using `workspace.sandboxImage`); override with `--sandbox`. |
 | `workspace.sandboxImage` | `null`; required when `workspace.sandbox` is `"container"`. Container image name (e.g. `"swift:6.1"`) used to run harnesses and checks. |
+| `workspace.sandboxEnv` | `[]`; host environment variable names forwarded into container sandboxes via `-e NAME` (only forwarded when present in the host environment). |
 | `workspace.protectedPaths` | Additional case-sensitive POSIX glob patterns against repository-relative paths. `*` can match slashes, e.g. `vendor/*`. Standard mode also applies built-in protections; IO honors explicit globs while allowing arbitrary artifacts. |
 | `workspace.inventorySkips` | `null`; optional array of additional filenames or glob patterns to skip during ordinary-directory `inventory` scans (beyond `.git`, `.build`, `.swiftpm`, `node_modules`, and `DerivedData`). |
 | `workspace.secretAllowlist` | `[]`; optional array of POSIX path globs (`fnmatch`) or line-level regex patterns exempted from built-in secret scanning. |
@@ -69,13 +70,15 @@ A minimal hand-written configuration also works (`//` and `/* ... */` comments a
 | `providers.anthropic.apiKeyEnv` | `ANTHROPIC_API_KEY`; environment variable holding the API key (optional for loopback servers). Override with `--anthropic-key-env`. |
 | `providers.anthropic.maxTurns` | 40 model responses per iteration (1–200). |
 | `providers.anthropic.contextLength` | 32768 context tokens per request (4096–1048576). |
-| `tools` | `{}`; map of named custom CLI commands (e.g. `{"my-agent": ["my-agent", "{prompt}"]}`) usable in `executor` or `reviewer`. Use `{cwd}` for the worktree path. Arguments are passed directly without a shell; entries override built-in CLI names if matched. |
+| `harnessArgs` | `{}`; map of extra CLI arguments appended to built-in CLI harnesses before the prompt argument (e.g. `{"claude": ["--model", "claude-sonnet-4-5"]}`), plus the special `"reviewer"` key applied to the independent reviewer (supports `--model`/`-m` for native HTTP reviewers as well as arbitrary flags for CLI/custom reviewers). |
+| `tools` | `{}`; map of named custom CLI commands (e.g. `{"my-agent": ["my-agent", "{prompt}"]}`) usable in `executor` or `reviewer`. Must include `{prompt}`, `{prompt_file}`, or `{stdin}`; use `{cwd}` for the worktree path. Arguments are passed directly without a shell; entries override built-in CLI names if matched. |
 | `limits.maxIterations` | 1 attempt per invocation. Override with `--count`. |
 | `limits.failureLimit`, `limits.saturationLimit` | 3 consecutive failures or 2 consecutive empty attempts. |
 | `limits.timeoutSeconds`, `limits.maxChangedFiles` | 1800 seconds per iteration and 12 changed files. |
 | `limits.maxPatchBytes` | 100000 bytes maximum Git patch size in standard mode (1000–10000000). |
 | `limits.strictVerificationGuard` | `true` by default (checks patch-wide net assertion/test balance and net skip additions across the entire diff so cross-file test moves/refactors that preserve checks are allowed, while net test removals are rejected). Set `false` to disable this heuristic. |
 | `limits.maxTokens` | `null`; optional cumulative session token budget (`inputTokens + outputTokens`, positive integer). Stops the session with `token_budget` once reached. |
+| `limits.maxHistoryRecords` | `null`; optional automatic history and log retention limit (positive integer) applied after each iteration. |
 
 Global defaults may be set in `$XDG_CONFIG_HOME/swag/config.json` (normally
 `~/.config/swag/config.json`). Empty or relative `XDG_CONFIG_HOME` values are ignored,
@@ -157,7 +160,6 @@ swag run --harness claude --yolo
 | Claude Code | `--dangerously-skip-permissions` instead of `--permission-mode acceptEdits` | Bypasses Claude permission checks. |
 | Pi | Adds `--approve` | Trusts project-local resources for this invocation. Pi already runs tools without per-call approvals. |
 | OpenCode | Adds `--auto` | Auto-approves permissions that are not explicitly denied. Explicit denials still apply. |
-| Gemini | `--approval-mode yolo` instead of `--approval-mode auto_edit` | Auto-approves all tool calls instead of just edit tools. |
 | Antigravity (`agy`) | `--dangerously-skip-permissions` instead of `--mode accept-edits` | Auto-approves all tool permission requests without prompting. |
 | GitHub Copilot (`copilot`) | `--yolo` instead of `--allow-tool write` | Enables all tool, path, and URL permissions without prompting (runs with `--silent`). |
 | Ollama | No additional effect | Shell commands are available by default. File tools retain path restrictions. |
@@ -166,13 +168,7 @@ swag run --harness claude --yolo
 
 External CLI mappings are checked against each installed CLI's help output before execution. Older versions missing these flags are rejected. Custom tools must configure their own arguments in `tools`; combining them with `--yolo` is rejected.
 
-This affects the agent process's execution permissions, not SwiftAgent's Git guards, verification commands, or publishing rules. Codex's sandbox is disabled with this flag; a Git worktree does not restrict filesystem or network access. Normal arguments remain the default when the flag is absent. See [Pi's security model](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/security.md) for the distinction between project trust and tool permissions. Other mappings were verified with the installed `codex exec --help`, `claude --help`, and `opencode run --help`.
-
-Gemini runs headlessly with `--prompt` from the SwiftAgent worktree. Normal operation uses
-`auto_edit`; tools that require additional approval may be denied in headless mode.
-Use `swag run --harness gemini --yolo` for Gemini's permissive permissions. These arguments
-were checked against the installed `gemini --help` and the official
-[Gemini reference](https://geminicli.com/docs/cli/cli-reference/).
+This affects the agent process's execution permissions, not SwiftAgent's Git guards, verification commands, or publishing rules. Codex's sandbox is disabled with this flag; a Git worktree does not restrict filesystem or network access. Normal arguments remain the default when the flag is absent. See [Pi's security model](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/security.md) for the distinction between project trust and tool permissions. Other mappings were verified with the installed `codex exec --help`, `claude --help`, `opencode run --help`, and `agy --help`.
 
 ## Ollama
 

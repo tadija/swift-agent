@@ -52,7 +52,8 @@ is unconfigured and no automatic checks apply; explicit `[]` suppresses the warn
    bounded branch history. The harness must not commit, push, or change refs.
 7. Stage and inspect the candidate. Enforce configured protected paths, file limits,
    symlink/submodule restrictions and ref integrity. Standard mode additionally
-   enforces binary/diff/secret heuristics; IO permits arbitrary output artifacts.
+   enforces binary/diff/secret heuristics; IO permits arbitrary output artifacts
+   while still rejecting `.env` outputs and scanning UTF-8 text outputs for secrets.
 8. Run final verification on the exact proposed tree in another fresh worktree.
    Checks must succeed and leave that tree unchanged. Harness build artifacts
    are not shared with final verification.

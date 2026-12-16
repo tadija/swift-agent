@@ -45,11 +45,24 @@ public struct SourceUpdater {
         }
     }
 
-    // Process seam keeps failure and filesystem tests deterministic without network access.
-    func update(
-        executable: URL, onProgress: (String) -> Void = { _ in }, replace: (String, String) -> Int32 = { rename($0, $1) },
-        run: ([String], URL) throws -> CommandResult
-    ) throws {
+    /// Async variant of `update(executable:onProgress:)` using non-blocking subprocess execution.
+    public func updateAsync(executable: URL, onProgress: (String) -> Void = { _ in }) async throws {
+        let runner = CommandRunner()
+        try await updateAsync(executable: executable, onProgress: onProgress) { args, cwd in
+            try await runner.runAsync("/usr/bin/env", args, cwd: cwd)
+        }
+    }
+
+    private struct PreparedTarget {
+        let destination: URL
+        let parent: URL
+        let path: String
+        let permissions: Int
+        let fileNumber: NSNumber?
+        let systemNumber: NSNumber?
+    }
+
+    private func prepareTarget(executable: URL) throws -> PreparedTarget {
         let files = FileManager.default
         let destination = executable.resolvingSymlinksInPath().standardizedFileURL
         let parent = destination.deletingLastPathComponent()
@@ -70,35 +83,95 @@ public struct SourceUpdater {
             throw AgentError.message(
                 "Cannot write installation directory \(parent.path); use its installer (no privileges are elevated)")
         }
+        return PreparedTarget(
+            destination: destination, parent: parent, path: path, permissions: permissions.intValue & 0o777,
+            fileNumber: original[.systemFileNumber] as? NSNumber, systemNumber: original[.systemNumber] as? NSNumber)
+    }
+
+    private func acquireLock(for target: PreparedTarget) throws -> Int32 {
         // Keep this inode permanently: unlinking a flock file would permit two independent locks.
-        let lockPath = parent.appendingPathComponent(".\(destination.lastPathComponent)-update.lock").path
+        let lockPath = target.parent.appendingPathComponent(".\(target.destination.lastPathComponent)-update.lock").path
         let lock = open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard lock >= 0 else {
             throw AgentError.message("Cannot open update lock at \(lockPath): \(String(cString: strerror(errno)))")
         }
-        defer { close(lock) }
         guard flock(lock, LOCK_EX | LOCK_NB) == 0 else {
-            throw AgentError.message("Another update is targeting \(path); retry after it finishes")
+            close(lock)
+            throw AgentError.message("Another update is targeting \(target.path); retry after it finishes")
         }
-        defer { _ = flock(lock, LOCK_UN) }
+        return lock
+    }
+
+    private static func checkCancellation() throws {
+        guard !ExecutionContext.isCancellationRequested else { throw AgentError.message("Update cancelled") }
+    }
+
+    private static func verifyOutput(_ result: CommandResult, arguments: [String]) throws -> String {
+        try checkCancellation()
+        guard result.status == 0, !result.timedOut else {
+            throw AgentError.message("Update failed (\(arguments.prefix(2).joined(separator: " "))):\n\(result.output)")
+        }
+        guard !result.outputTruncated, result.outputIsUTF8 else {
+            throw AgentError.message("Update command output is truncated or not UTF-8")
+        }
+        return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func stageBuiltArtifact(buildPath: String, target: PreparedTarget) throws -> URL {
+        guard buildPath.hasPrefix("/"), !buildPath.contains("\n"), !buildPath.contains("\r") else {
+            throw AgentError.message("Swift returned an invalid build directory")
+        }
+        let files = FileManager.default
+        let artifact = URL(fileURLWithPath: buildPath).appendingPathComponent(agent.executableName)
+        let attributes = try files.attributesOfItem(atPath: artifact.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular, files.isExecutableFile(atPath: artifact.path),
+            (attributes[.size] as? NSNumber)?.intValue ?? 0 > 0
+        else { throw AgentError.message("Build did not produce a regular executable for \(agent.executableName)") }
+        let staged = target.parent.appendingPathComponent(".\(agent.executableName)-update-" + UUID().uuidString)
+        try files.copyItem(at: artifact, to: staged)
+        try files.setAttributes([.posixPermissions: target.permissions], ofItemAtPath: staged.path)
+        return staged
+    }
+
+    private func verifyAndReplace(
+        version: String, revision: String, staged: URL, target: PreparedTarget, replace: (String, String) -> Int32,
+        onProgress: (String) -> Void
+    ) throws {
+        let prefix = agent.name + " "
+        guard version.hasPrefix(prefix), version.count > prefix.count, !version.contains("\n"), !version.contains("\r") else {
+            throw AgentError.message("Built executable did not report a \(agent.name) version")
+        }
+        try Self.checkCancellation()
+        let current = try FileManager.default.attributesOfItem(atPath: target.path)
+        guard current[.systemFileNumber] as? NSNumber == target.fileNumber,
+            current[.systemNumber] as? NSNumber == target.systemNumber, current[.type] as? FileAttributeType == .typeRegular
+        else { throw AgentError.message("Installation changed during update; retry using its installer") }
+        // Same-filesystem rename preserves the existing executable on failure, even on Linux.
+        guard replace(staged.path, target.path) == 0 else {
+            throw AgentError.message("Cannot replace \(target.path): \(String(cString: strerror(errno)))")
+        }
+        onProgress("Installed \(version) (source \(revision)) at \(target.path)")
+    }
+
+    // Process seam keeps failure and filesystem tests deterministic without network access.
+    func update(
+        executable: URL, onProgress: (String) -> Void = { _ in }, replace: (String, String) -> Int32 = { rename($0, $1) },
+        run: ([String], URL) throws -> CommandResult
+    ) throws {
+        let target = try prepareTarget(executable: executable)
+        let lock = try acquireLock(for: target)
+        defer {
+            _ = flock(lock, LOCK_UN)
+            close(lock)
+        }
+        let files = FileManager.default
         let temporary = files.temporaryDirectory.appendingPathComponent("swag-update-" + UUID().uuidString)
         try files.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? files.removeItem(at: temporary) }
         let source = temporary.appendingPathComponent("source")
-        func checkCancellation() throws {
-            guard !ExecutionContext.isCancellationRequested else { throw AgentError.message("Update cancelled") }
-        }
         func checked(_ arguments: [String], at directory: URL) throws -> String {
-            try checkCancellation()
-            let result = try run(arguments, directory)
-            try checkCancellation()
-            guard result.status == 0, !result.timedOut else {
-                throw AgentError.message("Update failed (\(arguments.prefix(2).joined(separator: " "))):\n\(result.output)")
-            }
-            guard !result.outputTruncated, result.outputIsUTF8 else {
-                throw AgentError.message("Update command output is truncated or not UTF-8")
-            }
-            return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            try Self.checkCancellation()
+            return try Self.verifyOutput(try run(arguments, directory), arguments: arguments)
         }
         onProgress("Fetching \(agent.name) source (\(configuration.reference))…")
         _ = try checked(["git", "clone", "--no-checkout", "--", configuration.repository, source.path], at: temporary)
@@ -113,33 +186,48 @@ public struct SourceUpdater {
         onProgress("Building release product \(agent.executableName)…")
         _ = try checked(["swift", "build", "-c", "release", "--product", agent.executableName], at: source)
         let buildPath = try checked(["swift", "build", "-c", "release", "--show-bin-path"], at: source)
-        guard buildPath.hasPrefix("/"), !buildPath.contains("\n"), !buildPath.contains("\r") else {
-            throw AgentError.message("Swift returned an invalid build directory")
-        }
-        let artifact = URL(fileURLWithPath: buildPath).appendingPathComponent(agent.executableName)
-        let attributes = try files.attributesOfItem(atPath: artifact.path)
-        guard attributes[.type] as? FileAttributeType == .typeRegular, files.isExecutableFile(atPath: artifact.path),
-            (attributes[.size] as? NSNumber)?.intValue ?? 0 > 0
-        else { throw AgentError.message("Build did not produce a regular executable for \(agent.executableName)") }
-        let staged = parent.appendingPathComponent(".\(agent.executableName)-update-" + UUID().uuidString)
+        let staged = try stageBuiltArtifact(buildPath: buildPath, target: target)
         defer { try? files.removeItem(at: staged) }
-        try files.copyItem(at: artifact, to: staged)
-        try files.setAttributes([.posixPermissions: permissions.intValue & 0o777], ofItemAtPath: staged.path)
         let version = try checked([staged.path, "--version"], at: temporary)
-        let prefix = agent.name + " "
-        guard version.hasPrefix(prefix), version.count > prefix.count, !version.contains("\n"), !version.contains("\r") else {
-            throw AgentError.message("Built executable did not report a \(agent.name) version")
+        try verifyAndReplace(
+            version: version, revision: revision, staged: staged, target: target, replace: replace, onProgress: onProgress)
+    }
+
+    func updateAsync(
+        executable: URL, onProgress: (String) -> Void = { _ in }, replace: (String, String) -> Int32 = { rename($0, $1) },
+        run: ([String], URL) async throws -> CommandResult
+    ) async throws {
+        let target = try prepareTarget(executable: executable)
+        let lock = try acquireLock(for: target)
+        defer {
+            _ = flock(lock, LOCK_UN)
+            close(lock)
         }
-        try checkCancellation()
-        let current = try files.attributesOfItem(atPath: path)
-        guard current[.systemFileNumber] as? NSNumber == original[.systemFileNumber] as? NSNumber,
-            current[.systemNumber] as? NSNumber == original[.systemNumber] as? NSNumber,
-            current[.type] as? FileAttributeType == .typeRegular
-        else { throw AgentError.message("Installation changed during update; retry using its installer") }
-        // Same-filesystem rename preserves the existing executable on failure, even on Linux.
-        guard replace(staged.path, path) == 0 else {
-            throw AgentError.message("Cannot replace \(path): \(String(cString: strerror(errno)))")
+        let files = FileManager.default
+        let temporary = files.temporaryDirectory.appendingPathComponent("swag-update-" + UUID().uuidString)
+        try files.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? files.removeItem(at: temporary) }
+        let source = temporary.appendingPathComponent("source")
+        func checked(_ arguments: [String], at directory: URL) async throws -> String {
+            try Self.checkCancellation()
+            return try Self.verifyOutput(try await run(arguments, directory), arguments: arguments)
         }
-        onProgress("Installed \(version) (source \(revision)) at \(path)")
+        onProgress("Fetching \(agent.name) source (\(configuration.reference))…")
+        _ = try await checked(["git", "clone", "--no-checkout", "--", configuration.repository, source.path], at: temporary)
+        _ = try await checked(["git", "fetch", "--", "origin", configuration.reference], at: source)
+        let revision = try await checked(
+            ["git", "rev-parse", "--verify", "--end-of-options", "FETCH_HEAD^{commit}"], at: source)
+        guard revision.range(of: "^[0-9a-f]{40}([0-9a-f]{24})?$", options: .regularExpression) != nil else {
+            throw AgentError.message("Git returned an invalid source revision")
+        }
+        _ = try await checked(["git", "checkout", "--detach", revision], at: source)
+        onProgress("Building release product \(agent.executableName)…")
+        _ = try await checked(["swift", "build", "-c", "release", "--product", agent.executableName], at: source)
+        let buildPath = try await checked(["swift", "build", "-c", "release", "--show-bin-path"], at: source)
+        let staged = try stageBuiltArtifact(buildPath: buildPath, target: target)
+        defer { try? files.removeItem(at: staged) }
+        let version = try await checked([staged.path, "--version"], at: temporary)
+        try verifyAndReplace(
+            version: version, revision: revision, staged: staged, target: target, replace: replace, onProgress: onProgress)
     }
 }

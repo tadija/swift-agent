@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tadija/swift-agent/blob/main/Docs/Schemas/agent.schema.json",
+  "title": "SwiftAgent Product Metadata",
+  "description": "Build-time product metadata schema for Sources/<target>/agent.json consumed by AgentProductPlugin.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "version", "executableName"],
+  "properties": {
+    "name": {
+      "description": "Human-readable product display name.",
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "description": "Semantic Version string (e.g. 0.4.0).",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+    },
+    "build": {
+      "description": "Optional explicit build identifier (omit for automatic build stamping).",
+      "type": "string",
+      "minLength": 1
+    },
+    "executableName": {
+      "description": "CLI executable and namespace identifier.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "delivery": {
+      "type": "string",
+      "enum": ["local", "git"]
+    },
+    "mode": {
+      "type": "string",
+      "enum": ["standard", "io", "tasks"]
+    },
+    "gitAction": {
+      "type": "string",
+      "enum": ["commit", "push", "pr"]
+    },
+    "gitBranch": {
+      "type": "string",
+      "minLength": 1
+    },
+    "gitIdentity": {
+      "description": "'git' or 'Name <email>'.",
+      "type": "string",
+      "minLength": 1
+    },
+    "update": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository"],
+      "properties": {
+        "repository": {
+          "description": "Trusted https, ssh, or file repository URL for self-update.",
+          "type": "string",
+          "minLength": 1
+        },
+        "reference": {
+          "description": "Branch, tag, or commit reference (defaults to main).",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

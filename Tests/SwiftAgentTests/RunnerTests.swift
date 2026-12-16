@@ -106,11 +106,11 @@ final class RunnerTests: RepositoryTestCase {
     func testScheduleNeverEmbedsAPIKeysAndSourcesEnvFilesAtRuntime() async throws {
         setenv("OPENAI_API_KEY", "sk-secret-do-not-embed", 1)
         setenv("ANTHROPIC_API_KEY", "sk-ant-secret-do-not-embed", 1)
-        setenv("GEMINI_API_KEY", "AIzaSecretDoNotEmbed", 1)
+        setenv("GOOGLE_API_KEY", "AIzaSecretDoNotEmbed", 1)
         defer {
             unsetenv("OPENAI_API_KEY")
             unsetenv("ANTHROPIC_API_KEY")
-            unsetenv("GEMINI_API_KEY")
+            unsetenv("GOOGLE_API_KEY")
         }
         let scheduler = try Scheduler(dataDirectory: data)
         let defaultSchedule = try scheduler.add(
@@ -135,11 +135,15 @@ final class RunnerTests: RepositoryTestCase {
         XCTAssertTrue(explicitScript.contains(". '\(customEnv)'"))
 
         var invoked: [(String, [String])] = []
-        try scheduler.install(explicitSchedule.id) { exe, args in
+        try await scheduler.installAsync(explicitSchedule.id) { exe, args in
             invoked.append((exe, args))
             return CommandResult(status: 0, output: "", timedOut: false)
         }
-        try scheduler.uninstall(explicitSchedule.id) { exe, args in
+        let asyncStatuses = try await scheduler.statusAsync(id: explicitSchedule.id) { _, _ in
+            CommandResult(status: 0, output: "", timedOut: false)
+        }
+        XCTAssertEqual(asyncStatuses.count, 1)
+        try await scheduler.uninstallAsync(explicitSchedule.id) { exe, args in
             invoked.append((exe, args))
             return CommandResult(status: 0, output: "", timedOut: false)
         }
@@ -152,7 +156,7 @@ final class RunnerTests: RepositoryTestCase {
         #else
             XCTAssertGreaterThanOrEqual(invoked.count, 3)
         #endif
-        try scheduler.remove(explicitSchedule.id)
+        try await scheduler.removeAsync(explicitSchedule.id) { _, _ in CommandResult(status: 1, output: "", timedOut: false) }
     }
     func testExpiredDeadlineDoesNotInvokeHarness() async throws {
         let config = try Configuration.load(workspace: Workspace(at: checkout), agent: .testAgent)
@@ -872,6 +876,57 @@ final class RunnerTests: RepositoryTestCase {
                 return self.success()
             }, dataDirectory: data)
         XCTAssertEqual(allowed.outcome, .committed, allowed.detail ?? "")
+    }
+
+    func testVerificationGuardIgnoresProseCommentsAndIOScansTextSecrets() async throws {
+        var config = Configuration(agent: .testAgent)
+        config.verification = []
+        try write("README.md", "We assert that every test(case) passes.\n")
+        try write("Logic.swift", "// We assert invariants here.\nfunc contest(_ x: Int) -> Int { x }\n")
+        try git(["add", "README.md", "Logic.swift"])
+        try git(["commit", "-m", "Add prose and comment fixtures"])
+
+        // Editing prose, comments, and unrelated identifiers like `contest(` must not trigger verification guard.
+        let proseEdit = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("README.md", "Updated documentation.\n", at: cwd)
+                try self.write("Logic.swift", "// Updated comment.\nfunc compute(_ x: Int) -> Int { x }\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(proseEdit.outcome, .committed, proseEdit.detail ?? "")
+
+        // IO mode still allows binary output while blocking secrets and .env files in text output.
+        var ioConfig = Configuration(agent: .testAgent)
+        ioConfig.verification = []
+        ioConfig.workspace.mode = .io
+        try FileManager.default.createDirectory(at: checkout.appendingPathComponent("input"), withIntermediateDirectories: true)
+        try write("input/source.txt", "data\n")
+        let ioSecret = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: ioConfig,
+            harness: FakeHarness { cwd in
+                try self.write("output/report.md", "token=ghp_1234567890abcdef123456\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(ioSecret.outcome, .rejected)
+        XCTAssertTrue(ioSecret.detail?.contains("possible secrets") == true, ioSecret.detail ?? "")
+
+        let ioEnv = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: ioConfig,
+            harness: FakeHarness { cwd in
+                try self.write("output/.env.prod", "SECRET=1\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(ioEnv.outcome, .rejected)
+        XCTAssertTrue(ioEnv.detail?.contains("Environment secret file") == true, ioEnv.detail ?? "")
+
+        let ioBinary = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: ioConfig,
+            harness: FakeHarness { cwd in
+                try Data([0x00, 0x01, 0x02, 0xFF]).write(to: cwd.appendingPathComponent("output/artifact.bin"))
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(ioBinary.outcome, .committed, ioBinary.detail ?? "")
     }
 
     func testTokenBudgetStopsSessionOnceCumulativeUsageReachesMaxTokens() async throws {

@@ -1,6 +1,47 @@
 import Foundation
 
-/// Generates shell completion scripts from AgentCLI's canonical command and option tables.
+/// Single declarative command, subcommand, and option catalog shared by help routing and shell completion generation.
+struct CLICommandSpec: Sendable {
+    let name: String
+    let subcommands: [String]
+    let options: [String]
+    let requiresSourceUpdate: Bool
+
+    init(name: String, subcommands: [String] = [], options: [String] = [], requiresSourceUpdate: Bool = false) {
+        self.name = name
+        self.subcommands = subcommands
+        self.options = options
+        self.requiresSourceUpdate = requiresSourceUpdate
+    }
+
+    static var catalog: [CLICommandSpec] {
+        [
+            CLICommandSpec(name: "run", options: Array(AgentCLI.runFlags.union(AgentCLI.runValueOptions)).sorted()),
+            CLICommandSpec(name: "status", options: ["--format"]),
+            CLICommandSpec(name: "history", options: ["--limit", "--prune", "--format"]), CLICommandSpec(name: "stop"),
+            CLICommandSpec(name: "config", options: ["--prompt"]),
+            CLICommandSpec(name: "doctor", options: ["--check", "--format"]),
+            CLICommandSpec(name: "mission", subcommands: ["list"], options: ["--format"]),
+            CLICommandSpec(name: "task", subcommands: ["list", "add", "retry", "skip"], options: ["--body", "--format"]),
+            CLICommandSpec(name: "harness", options: ["--format"]),
+            CLICommandSpec(
+                name: "schedule", subcommands: ["add", "list", "status", "logs", "install", "uninstall", "remove"],
+                options: [
+                    "--at", "--duration", "--days", "--mission", "--count", "--mode", "--delivery", "--harness", "--env-file",
+                    "--tail", "--format",
+                ]), CLICommandSpec(name: "clean", options: ["--dry-run", "--format"]),
+            CLICommandSpec(name: "init", options: ["--preset"]),
+            CLICommandSpec(name: "completion", subcommands: ShellCompletion.Shell.allCases.map(\.rawValue)),
+            CLICommandSpec(name: "update", requiresSourceUpdate: true),
+        ]
+    }
+
+    static func specs(sourceUpdateEnabled: Bool) -> [CLICommandSpec] {
+        catalog.filter { !$0.requiresSourceUpdate || sourceUpdateEnabled }
+    }
+}
+
+/// Generates shell completion scripts from the canonical `CLICommandSpec` catalog.
 enum ShellCompletion {
     enum Shell: String, CaseIterable {
         case zsh
@@ -9,21 +50,39 @@ enum ShellCompletion {
     }
 
     static func generate(for shell: Shell, executable: String, sourceUpdateEnabled: Bool) -> String {
-        var commands = [
-            "run", "status", "history", "stop", "config", "doctor", "mission", "task", "harness", "schedule", "init",
-            "completion",
-        ]
-        if sourceUpdateEnabled { commands.append("update") }
-        let runOptions = (AgentCLI.runFlags.union(AgentCLI.runValueOptions)).sorted()
-        let scheduleSubs = ["add", "list", "status", "logs", "install", "uninstall", "remove"]
-        let taskSubs = ["list", "add", "retry", "skip"]
-        let missionSubs = ["list"]
-        let completionSubs = Shell.allCases.map(\.rawValue)
+        let specs = CLICommandSpec.specs(sourceUpdateEnabled: sourceUpdateEnabled)
+        let commands = specs.map(\.name)
+        let fnName = "_\(executable.replacingOccurrences(of: "-", with: "_"))"
 
         switch shell {
         case .bash:
+            var cases: [String] = []
+            for spec in specs {
+                let words = (spec.options + ["--help"]).joined(separator: " ")
+                if !spec.subcommands.isEmpty {
+                    let subs = (spec.subcommands + ["--help"]).joined(separator: " ")
+                    let allWords = (spec.subcommands + spec.options + ["--help"]).joined(separator: " ")
+                    cases.append(
+                        """
+                                \(spec.name))
+                                    if [[ ${COMP_CWORD} -eq 2 ]]; then
+                                        COMPREPLY=( $(compgen -W "\(subs)" -- "${cur}") )
+                                    else
+                                        COMPREPLY=( $(compgen -W "\(allWords)" -- "${cur}") )
+                                    fi
+                                    ;;
+                        """)
+                } else {
+                    cases.append(
+                        """
+                                \(spec.name))
+                                    COMPREPLY=( $(compgen -W "\(words)" -- "${cur}") )
+                                    ;;
+                        """)
+                }
+            }
             return """
-                _\(executable.replacingOccurrences(of: "-", with: "_"))_completions() {
+                \(fnName)_completions() {
                     local cur prev cmd
                     COMPREPLY=()
                     cur="${COMP_WORDS[COMP_CWORD]}"
@@ -34,78 +93,58 @@ enum ShellCompletion {
                         return 0
                     fi
                     case "${cmd}" in
-                        run)
-                            COMPREPLY=( $(compgen -W "\(runOptions.joined(separator: " ")) --help" -- "${cur}") )
-                            ;;
-                        schedule)
-                            if [[ ${COMP_CWORD} -eq 2 ]]; then
-                                COMPREPLY=( $(compgen -W "\(scheduleSubs.joined(separator: " ")) --help" -- "${cur}") )
-                            else
-                                COMPREPLY=( $(compgen -W "--at --duration --days --mission --count --mode --delivery --harness --env-file --tail --format --help" -- "${cur}") )
-                            fi
-                            ;;
-                        task)
-                            COMPREPLY=( $(compgen -W "\(taskSubs.joined(separator: " ")) --body --format --help" -- "${cur}") )
-                            ;;
-                        mission)
-                            COMPREPLY=( $(compgen -W "\(missionSubs.joined(separator: " ")) --format --help" -- "${cur}") )
-                            ;;
-                        completion)
-                            COMPREPLY=( $(compgen -W "\(completionSubs.joined(separator: " ")) --help" -- "${cur}") )
-                            ;;
-                        *)
-                            COMPREPLY=( $(compgen -W "--format --help" -- "${cur}") )
-                            ;;
+                \(cases.joined(separator: "\n"))
                     esac
                 }
-                complete -F _\(executable.replacingOccurrences(of: "-", with: "_"))_completions \(executable)
+                complete -F \(fnName)_completions \(executable)
                 """
         case .zsh:
             let commandSpecs = commands.map { "'\($0)'" }.joined(separator: " ")
-            let runSpecs = runOptions.map { "'\($0)'" }.joined(separator: " ")
+            var cases: [String] = []
+            for spec in specs {
+                let optList = (spec.options + ["--help"]).map { "'\($0)'" }.joined(separator: " ")
+                if !spec.subcommands.isEmpty {
+                    let subList = spec.subcommands.map { "'\($0)'" }.joined(separator: " ")
+                    cases.append(
+                        """
+                                \(spec.name))
+                                    if (( CURRENT == 3 )); then
+                                        _values 'subcommand' \(subList) '--help'
+                                    else
+                                        _values 'option' \(optList)
+                                    fi
+                                    ;;
+                        """)
+                } else {
+                    cases.append("        \(spec.name)) _values 'option' \(optList) ;;")
+                }
+            }
             return """
                 #compdef \(executable)
-                _\(executable.replacingOccurrences(of: "-", with: "_"))() {
-                    local -a commands run_opts schedule_subs task_subs completion_subs
+                \(fnName)() {
+                    local -a commands
                     commands=(\(commandSpecs))
-                    run_opts=(\(runSpecs) '--help')
-                    schedule_subs=(\(scheduleSubs.map { "'\($0)'" }.joined(separator: " ")))
-                    task_subs=(\(taskSubs.map { "'\($0)'" }.joined(separator: " ")))
-                    completion_subs=(\(completionSubs.map { "'\($0)'" }.joined(separator: " ")))
                     if (( CURRENT == 2 )); then
                         _describe 'command' commands
                         return
                     fi
                     case "${words[2]}" in
-                        run) _values 'option' $run_opts ;;
-                        schedule)
-                            if (( CURRENT == 3 )); then
-                                _describe 'subcommand' schedule_subs
-                            else
-                                _values 'option' '--at' '--duration' '--days' '--mission' '--count' '--mode' '--delivery' '--harness' '--env-file' '--tail' '--format' '--help'
-                            fi
-                            ;;
-                        task) _describe 'subcommand' task_subs ;;
-                        mission) _values 'subcommand' 'list' '--format' '--help' ;;
-                        completion) _describe 'shell' completion_subs ;;
-                        *) _values 'option' '--format' '--help' ;;
+                \(cases.joined(separator: "\n"))
                     esac
                 }
-                compdef _\(executable.replacingOccurrences(of: "-", with: "_")) \(executable)
+                compdef \(fnName) \(executable)
                 """
         case .fish:
             var lines: [String] = []
-            for cmd in commands { lines.append("complete -c \(executable) -n '__fish_use_subcommand' -a '\(cmd)'") }
-            for opt in runOptions {
-                let flag = String(opt.dropFirst(2))
-                lines.append("complete -c \(executable) -n '__fish_seen_subcommand_from run' -l '\(flag)'")
-            }
-            for sub in scheduleSubs {
-                lines.append("complete -c \(executable) -n '__fish_seen_subcommand_from schedule' -a '\(sub)'")
-            }
-            for sub in taskSubs { lines.append("complete -c \(executable) -n '__fish_seen_subcommand_from task' -a '\(sub)'") }
-            for sub in completionSubs {
-                lines.append("complete -c \(executable) -n '__fish_seen_subcommand_from completion' -a '\(sub)'")
+            for spec in specs {
+                lines.append("complete -c \(executable) -n '__fish_use_subcommand' -a '\(spec.name)'")
+                for sub in spec.subcommands {
+                    lines.append("complete -c \(executable) -n '__fish_seen_subcommand_from \(spec.name)' -a '\(sub)'")
+                }
+                for opt in spec.options {
+                    let flag = String(opt.dropFirst(2))
+                    lines.append("complete -c \(executable) -n '__fish_seen_subcommand_from \(spec.name)' -l '\(flag)'")
+                }
             }
             return lines.joined(separator: "\n")
         }

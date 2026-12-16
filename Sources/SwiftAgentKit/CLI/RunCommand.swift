@@ -39,7 +39,7 @@ extension AgentCLI {
             // Write directly to stdout so piped reports stay ordered with stderr progress without stdio buffering.
             FileHandle.standardOutput.write(Data((message + "\n").utf8))
         }
-        let workspace = try Workspace(at: directory)
+        let workspace = try await Workspace.open(at: directory)
         var configuration = try Configuration.load(workspace: workspace, agent: agent)
         var yolo = false
         var force = false

@@ -49,8 +49,10 @@ For a custom reviewer, declare the command in `tools` and select it by name in `
 }
 ```
 
-Reviewers reuse the usual harness/Ollama settings without adapter-specific rewrites.
-Reviewer selection uses
+Reviewers reuse the usual harness and provider settings without adapter-specific rewrites;
+use `harnessArgs["reviewer"]` in configuration to pass reviewer-specific CLI flags or a
+different model (e.g. `{"reviewer": ["--model", "claude-opus-4-5"]}` works for both CLI
+and native HTTP reviewers). Reviewer selection uses
 normal permission mode, independently of an executor's `--yolo` flag. Reusing a
 harness name is allowed; review is a separate invocation, not a conversation.
 

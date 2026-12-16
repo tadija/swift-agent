@@ -19,7 +19,6 @@ final class HarnessSelectionTests: XCTestCase {
                         + ["{prompt}"]
                 ), ("pi", ["pi", "--print", "--no-session"] + (yolo ? ["--approve"] : []) + ["{prompt}"]),
                 ("opencode", ["opencode", "run"] + (yolo ? ["--auto"] : []) + ["{prompt}"]),
-                ("gemini", ["gemini", "--approval-mode", yolo ? "yolo" : "auto_edit", "--prompt", "{prompt}"]),
                 (
                     "agy",
                     ["agy"] + (yolo ? ["--dangerously-skip-permissions"] : ["--mode", "accept-edits"]) + [
@@ -81,6 +80,10 @@ final class HarnessSelectionTests: XCTestCase {
             }
         }
         XCTAssertTrue(Harnesses.inspectable(configuration: configuration).map(\.name).contains("my-tool"))
+        configuration.tools = ["file-tool": ["/bin/cat", "{prompt_file}"], "stdin-tool": ["/bin/cat", "{stdin}"]]
+        configuration.executor = ["file-tool", "stdin-tool"]
+        let selectedCustom = try await Harnesses.selectAll(configuration: configuration, directory: directory)
+        XCTAssertEqual(selectedCustom.map(\.name), ["file-tool", "stdin-tool"])
         configuration.tools = [:]
         configuration.executor = ["unknown-fixture"]
         await assertThrowsAsync { try await Harnesses.select(configuration: configuration, directory: directory) }
@@ -147,5 +150,47 @@ final class HarnessSelectionTests: XCTestCase {
         let elapsed = ProcessInfo.processInfo.systemUptime - start
         XCTAssertEqual(selected?.name, "second-winner")
         XCTAssertLessThan(elapsed, 1.0, "Parallel probing should cancel slow lower-priority probes early")
+    }
+
+    func testHarnessArgsAndIndependentReviewerModelSelection() async throws {
+        var config = Configuration(agent: .testAgent)
+        config.executor = ["claude"]
+        config.harnessArgs = ["claude": ["--model", "claude-sonnet-4-5"], "reviewer": ["--model", "claude-opus-4-6"]]
+        let directory = FileManager.default.temporaryDirectory
+        let rawExecutor = try await Harnesses.select(configuration: config, directory: directory)
+        let executor = try XCTUnwrap(rawExecutor as? CommandAdapter)
+        XCTAssertEqual(
+            executor.arguments,
+            ["claude", "--print", "--permission-mode", "acceptEdits", "--model", "claude-sonnet-4-5", "{prompt}"])
+        XCTAssertEqual(executor.requiredFlags, ["--print", "--permission-mode"])
+
+        // When reviewer uses the same CLI harness, harnessArgs["reviewer"] overrides its --model flag cleanly.
+        config.reviewer = "claude"
+        let rawCLIRev = try await Harnesses.selectReviewer(configuration: config, directory: directory)
+        let cliRev = try XCTUnwrap(rawCLIRev as? CommandAdapter)
+        XCTAssertEqual(
+            cliRev.arguments,
+            ["claude", "--print", "--permission-mode", "acceptEdits", "--model", "claude-opus-4-6", "{prompt}"])
+
+        // Native provider reviewer parses --model from harnessArgs["reviewer"] without mutating the executor.
+        config.executor = ["anthropic"]
+        config.providers.anthropic.model = "claude-sonnet-4-5"
+        config.reviewer = "anthropic"
+        let rawNativeExec = try await Harnesses.select(configuration: config, directory: directory)
+        let nativeExec = try XCTUnwrap(rawNativeExec as? AnthropicAdapter)
+        XCTAssertEqual(nativeExec.configuration.providers.anthropic.model, "claude-sonnet-4-5")
+        let rawNativeRev = try await Harnesses.selectReviewer(configuration: config, directory: directory)
+        let nativeRev = try XCTUnwrap(rawNativeRev as? AnthropicAdapter)
+        XCTAssertEqual(nativeRev.configuration.providers.anthropic.model, "claude-opus-4-6")
+
+        // Unsupported flags in harnessArgs["reviewer"] are rejected for native HTTP providers.
+        var badNativeRev = config
+        badNativeRev.harnessArgs["reviewer"] = ["--unknown-flag"]
+        XCTAssertThrowsError(try badNativeRev.validate())
+
+        // Native providers cannot be placed directly in harnessArgs.
+        var invalid = Configuration(agent: .testAgent)
+        invalid.harnessArgs = ["anthropic": ["--model", "x"]]
+        XCTAssertThrowsError(try invalid.validate())
     }
 }

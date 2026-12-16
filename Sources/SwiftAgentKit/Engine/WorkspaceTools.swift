@@ -24,7 +24,7 @@ struct WorkspaceToolSchema: Sendable, Equatable {
 }
 
 /// Workspace file and command tools exposed to native HTTP model harnesses (Ollama, OpenAI, and Anthropic).
-struct WorkspaceTools {
+struct WorkspaceTools: Sendable {
     let root: URL
     let protectedPaths: [String]
     let deadline: TimeInterval
@@ -117,7 +117,8 @@ struct WorkspaceTools {
             return value
         }
         switch name {
-        case "list_files": return Self.bounded(try files(below: arguments["path"]?.stringValue ?? ".").joined(separator: "\n"))
+        case "list_files":
+            return Self.bounded(try await files(below: arguments["path"]?.stringValue ?? ".").joined(separator: "\n"))
         case "read_file":
             let lines = try read(path: string("path")).components(separatedBy: "\n")
             let start = arguments["start_line"]?.intValue ?? 1
@@ -156,7 +157,7 @@ struct WorkspaceTools {
                 expression = nil
             }
             var matches: [String] = []
-            for path in try files(below: arguments["path"]?.stringValue ?? ".") {
+            for path in try await files(below: arguments["path"]?.stringValue ?? ".") {
                 try checkBudget()
                 if let filePattern {
                     let filename = URL(fileURLWithPath: path).lastPathComponent
@@ -280,10 +281,10 @@ struct WorkspaceTools {
 
     private static let skippedDirectories: Set<String> = [".git", ".build", "node_modules", "dist", "build"]
 
-    private func gitListedFiles(below directory: URL, base: URL) throws -> [String]? {
+    private func gitListedFiles(below directory: URL, base: URL) async throws -> [String]? {
         guard mode != .io, FileManager.default.fileExists(atPath: base.appendingPathComponent(".git").path) else { return nil }
         let subpath = directory.path == base.path ? "." : String(directory.path.dropFirst(base.path.count + 1))
-        let result = try commands.run(
+        let result = try await commands.runAsync(
             "/usr/bin/env",
             [
                 "git", "-c", "core.hooksPath=/dev/null", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--",
@@ -310,10 +311,14 @@ struct WorkspaceTools {
         return paths.sorted()
     }
 
-    private func files(below path: String) throws -> [String] {
+    private func files(below path: String) async throws -> [String] {
         let directory = try resolve(path)
         let base = root.standardizedFileURL.resolvingSymlinksInPath()
-        if let listed = try gitListedFiles(below: directory, base: base) { return listed }
+        if let listed = try await gitListedFiles(below: directory, base: base) { return listed }
+        return try enumerateFiles(below: directory, base: base)
+    }
+
+    private func enumerateFiles(below directory: URL, base: URL) throws -> [String] {
         if directory.path != base.path {
             let targetRelative = String(directory.path.dropFirst(base.path.count + 1))
             if mode != .io,

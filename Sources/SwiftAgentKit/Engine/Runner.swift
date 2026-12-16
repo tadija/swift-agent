@@ -68,6 +68,12 @@ public final class Runner: Sendable {
         return try repository.currentBranch()
     }
 
+    private func targetBranchAsync(configuration: Configuration, repository: Workspace) async throws -> String {
+        if let branch = configuration.git.branch { return branch }
+        if configuration.workspace.delivery != .local, let branch = agent.gitBranch { return branch }
+        return try await repository.currentBranchAsync()
+    }
+
     private func resolve(_ configuration: Configuration, repository: Workspace) async throws -> Configuration {
         var configuration = configuration
         if configuration.workspace.mode == .io {
@@ -82,8 +88,13 @@ public final class Runner: Sendable {
             try configuration.validate()
         }
         if configuration.workspace.delivery == .git && configuration.git.action == .pr {
-            let base = try configuration.git.base ?? repository.currentBranch()
-            _ = try repository.git(["check-ref-format", "--branch", base])
+            let base: String
+            if let configuredBase = configuration.git.base {
+                base = configuredBase
+            } else {
+                base = try await repository.currentBranchAsync()
+            }
+            _ = try await repository.gitAsync(["check-ref-format", "--branch", base])
             configuration.git.base = base
             if configuration.git.branch == nil {
                 // Use a sibling name to avoid collisions with an existing default branch.
@@ -96,23 +107,23 @@ public final class Runner: Sendable {
             try await pullRequests.check(
                 repository: repository, forge: configuration.git.forge, timeout: configuration.limits.timeoutSeconds)
         } else {
-            configuration.git.branch = try targetBranch(configuration: configuration, repository: repository)
+            configuration.git.branch = try await targetBranchAsync(configuration: configuration, repository: repository)
         }
         return configuration
     }
 
-    static func snapshot(
+    static func snapshotAsync(
         repository: Workspace, at directory: URL, baseline: String, index: URL, outputPath: String? = nil
-    ) throws -> String {
+    ) async throws -> String {
         defer { try? FileManager.default.removeItem(at: index) }
         let environment = ["GIT_INDEX_FILE": index.path]
-        try repository.git(["read-tree", baseline], at: directory, environment: environment)
-        try repository.git(["add", "--all", "--", ".", ":(exclude).build"], at: directory, environment: environment)
+        try await repository.gitAsync(["read-tree", baseline], at: directory, environment: environment)
+        try await repository.gitAsync(["add", "--all", "--", ".", ":(exclude).build"], at: directory, environment: environment)
         if let outputPath, FileManager.default.fileExists(atPath: directory.appendingPathComponent(outputPath).path) {
-            try repository.git(
+            try await repository.gitAsync(
                 ["--literal-pathspecs", "add", "--all", "--force", "--", outputPath], at: directory, environment: environment)
         }
-        return try repository.git(["write-tree"], at: directory, environment: environment)
+        return try await repository.gitAsync(["write-tree"], at: directory, environment: environment)
     }
 
     public func status(at directory: URL, dataDirectory: URL? = nil) throws -> Record? {
@@ -136,13 +147,70 @@ public final class Runner: Sendable {
     @discardableResult public func pruneHistory(at directory: URL, dataDirectory: URL? = nil, keeping count: Int) throws -> Int
     { try StateStore(repository: Workspace(at: directory), dataDirectory: dataDirectory, agent: agent).prune(keeping: count) }
 
+    /// Inspect or remove abandoned disposable worktrees and temporary staging artifacts for a workspace.
+    /// Refuses to run while an active agent session holds the workspace lock.
+    public func clean(at directory: URL, dataDirectory: URL? = nil, dryRun: Bool = false) throws -> CleanupReport {
+        let repo = try Workspace(at: directory)
+        let lock = try RepositoryLock(at: repo.commonDirectory.appendingPathComponent(agent.executableName + ".lock"))
+        defer { lock.release() }
+        let store = try StateStore(repository: repo, dataDirectory: dataDirectory, agent: agent)
+        let fm = FileManager.default
+        let entries = try fm.contentsOfDirectory(at: store.directory, includingPropertiesForKeys: nil).sorted {
+            $0.lastPathComponent < $1.lastPathComponent
+        }
+        let worktreePrefixes = ["worktree-", "verify-"]
+        let artifactPrefixes = ["review-", "checks-", "proposal-", "io-", "snapshot-", "paths-", "patch-", "pr-"]
+        var removedWorktrees: [String] = []
+        var removedArtifacts: [String] = []
+        for url in entries {
+            let name = url.lastPathComponent
+            if worktreePrefixes.contains(where: name.hasPrefix) {
+                if !dryRun { if repo.isGit { try repo.removeDisposableWorktree(at: url) } else { try fm.removeItem(at: url) } }
+                removedWorktrees.append(url.path)
+            } else if artifactPrefixes.contains(where: name.hasPrefix) {
+                if !dryRun { try fm.removeItem(at: url) }
+                removedArtifacts.append(url.path)
+            }
+        }
+        return CleanupReport(dryRun: dryRun, removedWorktrees: removedWorktrees, removedArtifacts: removedArtifacts)
+    }
+
+    /// Async variant of `clean(at:dataDirectory:dryRun:)` using non-blocking Git subprocess execution.
+    public func cleanAsync(at directory: URL, dataDirectory: URL? = nil, dryRun: Bool = false) async throws -> CleanupReport {
+        let repo = try await Workspace.open(at: directory)
+        let lock = try RepositoryLock(at: repo.commonDirectory.appendingPathComponent(agent.executableName + ".lock"))
+        defer { lock.release() }
+        let store = try await StateStore.openAsync(repository: repo, dataDirectory: dataDirectory, agent: agent)
+        let fm = FileManager.default
+        let entries = try fm.contentsOfDirectory(at: store.directory, includingPropertiesForKeys: nil).sorted {
+            $0.lastPathComponent < $1.lastPathComponent
+        }
+        let worktreePrefixes = ["worktree-", "verify-"]
+        let artifactPrefixes = ["review-", "checks-", "proposal-", "io-", "snapshot-", "paths-", "patch-", "pr-"]
+        var removedWorktrees: [String] = []
+        var removedArtifacts: [String] = []
+        for url in entries {
+            let name = url.lastPathComponent
+            if worktreePrefixes.contains(where: name.hasPrefix) {
+                if !dryRun {
+                    if repo.isGit { try await repo.removeDisposableWorktreeAsync(at: url) } else { try fm.removeItem(at: url) }
+                }
+                removedWorktrees.append(url.path)
+            } else if artifactPrefixes.contains(where: name.hasPrefix) {
+                if !dryRun { try fm.removeItem(at: url) }
+                removedArtifacts.append(url.path)
+            }
+        }
+        return CleanupReport(dryRun: dryRun, removedWorktrees: removedWorktrees, removedArtifacts: removedArtifacts)
+    }
+
     public func execute(
         _ request: RunRequest, harnesses: [any HarnessAdapter]? = nil, reviewer: (any HarnessAdapter)? = nil,
         onEvent: @escaping (ExecutionEvent) -> Void = { _ in }, onHarnessesSelected: ([String]) -> Void = { _ in },
         onProgress: @escaping (String) -> Void = { _ in }, onOutput: (@Sendable (String) -> Void)? = nil,
         onIteration: (Record) -> Void = { _ in }
     ) async throws -> RunResult {
-        let repo = try Workspace(at: request.directory)
+        let repo = try await Workspace.open(at: request.directory)
         var configuration = try request.configuration ?? Configuration.load(workspace: repo, agent: agent)
         try configuration.validate(workspace: repo)
         let branchWasExplicit = configuration.git.branch != nil
@@ -170,154 +238,163 @@ public final class Runner: Sendable {
         let dataDirectory = request.dataDirectory
         let sessionLock = try RepositoryLock(at: repo.commonDirectory.appendingPathComponent(agent.executableName + ".lock"))
         defer { sessionLock.release() }
-        let store = try StateStore(repository: repo, dataDirectory: dataDirectory, agent: agent)
+        let store = try await StateStore.openAsync(repository: repo, dataDirectory: dataDirectory, agent: agent)
         let stop = repo.commonDirectory.appendingPathComponent(agent.executableName + ".stop")
         try? FileManager.default.removeItem(at: stop)
         defer { try? FileManager.default.removeItem(at: stop) }
         return try await ExecutionContext.$stopFile.withValue(stop) {
             try await ExecutionContext.$sandboxMode.withValue(configuration.workspace.sandbox) {
                 try await ExecutionContext.$sandboxImage.withValue(configuration.workspace.sandboxImage) {
-                    try await ExecutionContext.$onOutput.withValue(onOutput) {
-                        let observer = RunObserver(onEvent: onEvent, onProgress: onProgress)
-                        configuration = try await resolve(configuration, repository: repo)
-                        for harness in harnesses { try await harness.detect(in: repo.root) }
-                        let resolvedReviewer: (any HarnessAdapter)?
-                        if let reviewer {
-                            resolvedReviewer = reviewer
-                        } else {
-                            resolvedReviewer = try await Harnesses.selectReviewer(
-                                configuration: configuration, directory: repo.root)
-                        }
-                        try await resolvedReviewer?.detect(in: repo.root)
-                        let sessionID = UUID().uuidString.lowercased()
-                        onEvent(ExecutionEvent(type: .runStarted, sessionID: sessionID, workspace: repo.root.path))
-                        var stopReason = RunStopReason.iterationLimit
-                        var runOutcome = "run_failed"
-                        defer {
-                            onEvent(
-                                ExecutionEvent(
-                                    type: .runFinished, sessionID: sessionID, workspace: repo.root.path, outcome: runOutcome))
-                        }
-                        let queue =
-                            try configuration.workspace.mode == .tasks
-                            ? TaskQueue(
-                                workspace: repo, path: configuration.modes.tasks.tasksDir,
-                                reports: configuration.modes.tasks.generateReports, templates: agent.templates) : nil
-                        defer { queue?.lock.release() }
-                        if let queue {
-                            configuration.modes.tasks.tasksDir = String(queue.root.path.dropFirst(repo.root.path.count + 1))
-                            let literal = configuration.modes.tasks.tasksDir.map {
-                                "\\*?[]".contains($0) ? "\\" + String($0) : String($0)
-                            }.joined()
-                            configuration.workspace.protectedPaths += [literal, literal + "/*"]
-                        }
-                        var activeTask: (url: URL, text: String, resumed: Bool)?
-                        var records: [Record] = []
-                        var failures = 0
-                        var empty = 0
-                        var totalTokens = 0
-                        for index in 0..<configuration.limits.maxIterations {
-                            if ExecutionContext.isCancellationRequested {
-                                runOutcome = "cancelled"
-                                stopReason = .cancelled
-                                break
+                    try await ExecutionContext.$sandboxEnv.withValue(configuration.workspace.sandboxEnv) {
+                        try await ExecutionContext.$onOutput.withValue(onOutput) {
+                            let observer = RunObserver(onEvent: onEvent, onProgress: onProgress)
+                            configuration = try await resolve(configuration, repository: repo)
+                            for harness in harnesses { try await harness.detect(in: repo.root) }
+                            let resolvedReviewer: (any HarnessAdapter)?
+                            if let reviewer {
+                                resolvedReviewer = reviewer
+                            } else {
+                                resolvedReviewer = try await Harnesses.selectReviewer(
+                                    configuration: configuration, directory: repo.root)
                             }
-                            if deadline.map({ Date() >= $0 }) == true {
-                                runOutcome = "window_ended"
-                                stopReason = .deadline
-                                break
-                            }
-                            runOutcome = "run_failed"
-                            if let queue, activeTask == nil {
-                                guard let selected = try queue.next() else {
-                                    try queue.summary()
-                                    runOutcome = "tasks_empty"
-                                    stopReason = .queueEmpty
-                                    break
-                                }
-                                activeTask = selected
+                            try await resolvedReviewer?.detect(in: repo.root)
+                            let sessionID = UUID().uuidString.lowercased()
+                            onEvent(ExecutionEvent(type: .runStarted, sessionID: sessionID, workspace: repo.root.path))
+                            var stopReason = RunStopReason.iterationLimit
+                            var runOutcome = "run_failed"
+                            defer {
                                 onEvent(
                                     ExecutionEvent(
-                                        type: selected.resumed ? .taskResumed : .taskClaimed, sessionID: sessionID,
-                                        workspace: repo.root.path,
-                                        taskPath: configuration.modes.tasks.tasksDir + "/wip/" + selected.url.lastPathComponent)
-                                )
+                                        type: .runFinished, sessionID: sessionID, workspace: repo.root.path, outcome: runOutcome
+                                    ))
                             }
-                            var iterationConfig = configuration
-                            var iterationMission = mission
-                            if let activeTask {
-                                iterationConfig.mission.completionCriteria =
-                                    "The active task is fully fulfilled, with its requested results verified. "
-                                    + (configuration.mission.completionCriteria ?? "")
-                                iterationMission = agent.templates.renderKnown(
-                                    "tasks.assignment", values: ["mission": mission, "assignment": activeTask.text])
+                            let queue =
+                                try configuration.workspace.mode == .tasks
+                                ? TaskQueue(
+                                    workspace: repo, path: configuration.modes.tasks.tasksDir,
+                                    reports: configuration.modes.tasks.generateReports, templates: agent.templates) : nil
+                            defer { queue?.lock.release() }
+                            if let queue {
+                                configuration.modes.tasks.tasksDir = String(queue.root.path.dropFirst(repo.root.path.count + 1))
+                                let literal = configuration.modes.tasks.tasksDir.map {
+                                    "\\*?[]".contains($0) ? "\\" + String($0) : String($0)
+                                }.joined()
+                                configuration.workspace.protectedPaths += [literal, literal + "/*"]
                             }
-                            let budget = min(configuration.limits.timeoutSeconds, deadline?.timeIntervalSinceNow ?? .infinity)
-                            let harness = harnesses[index % harnesses.count]
-                            onProgress("Iteration \(index + 1) of \(configuration.limits.maxIterations) [\(harness.name)]")
-                            var record = try await iteration(
-                                repo: repo, config: iterationConfig, harness: harness, reviewer: resolvedReviewer, store: store,
-                                sessionID: sessionID, mission: iterationMission,
-                                taskPath: activeTask.map {
-                                    configuration.modes.tasks.tasksDir + "/wip/" + $0.url.lastPathComponent
-                                }, deadline: ProcessInfo.processInfo.systemUptime + budget, force: force,
-                                branchWasExplicit: branchWasExplicit, skipChecks: skipChecks, observer: observer)
-                            if let queue, let task = activeTask, record.outcome == .completed, !record.terminal {
-                                do {
-                                    try queue.complete(task.url, expected: task.text)
+                            var activeTask: (url: URL, text: String, resumed: Bool)?
+                            var records: [Record] = []
+                            var failures = 0
+                            var empty = 0
+                            var totalTokens = 0
+                            for index in 0..<configuration.limits.maxIterations {
+                                if ExecutionContext.isCancellationRequested {
+                                    runOutcome = "cancelled"
+                                    stopReason = .cancelled
+                                    break
+                                }
+                                if deadline.map({ Date() >= $0 }) == true {
+                                    runOutcome = "window_ended"
+                                    stopReason = .deadline
+                                    break
+                                }
+                                runOutcome = "run_failed"
+                                if let queue, activeTask == nil {
+                                    guard let selected = try queue.next() else {
+                                        try queue.summary()
+                                        runOutcome = "tasks_empty"
+                                        stopReason = .queueEmpty
+                                        break
+                                    }
+                                    activeTask = selected
                                     onEvent(
                                         ExecutionEvent(
-                                            type: .taskCompleted, sessionID: sessionID, workspace: repo.root.path,
-                                            record: record,
-                                            taskPath: configuration.modes.tasks.tasksDir + "/done/" + task.url.lastPathComponent
-                                        ))
-                                    activeTask = nil
-                                } catch {
-                                    record.outcome = .taskTransitionFailed
-                                    record.terminal = true
-                                    record.detail = String(describing: error)
-                                    try store.save(record)
+                                            type: selected.resumed ? .taskResumed : .taskClaimed, sessionID: sessionID,
+                                            workspace: repo.root.path,
+                                            taskPath: configuration.modes.tasks.tasksDir + "/wip/"
+                                                + selected.url.lastPathComponent))
                                 }
+                                var iterationConfig = configuration
+                                var iterationMission = mission
+                                if let activeTask {
+                                    iterationConfig.mission.completionCriteria =
+                                        "The active task is fully fulfilled, with its requested results verified. "
+                                        + (configuration.mission.completionCriteria ?? "")
+                                    iterationMission = agent.templates.renderKnown(
+                                        "tasks.assignment", values: ["mission": mission, "assignment": activeTask.text])
+                                }
+                                let budget = min(
+                                    configuration.limits.timeoutSeconds, deadline?.timeIntervalSinceNow ?? .infinity)
+                                let harness = harnesses[index % harnesses.count]
+                                onProgress("Iteration \(index + 1) of \(configuration.limits.maxIterations) [\(harness.name)]")
+                                var record = try await iteration(
+                                    repo: repo, config: iterationConfig, harness: harness, reviewer: resolvedReviewer,
+                                    store: store, sessionID: sessionID, mission: iterationMission,
+                                    taskPath: activeTask.map {
+                                        configuration.modes.tasks.tasksDir + "/wip/" + $0.url.lastPathComponent
+                                    }, deadline: ProcessInfo.processInfo.systemUptime + budget, force: force,
+                                    branchWasExplicit: branchWasExplicit, skipChecks: skipChecks, observer: observer)
+                                if let queue, let task = activeTask, record.outcome == .completed, !record.terminal {
+                                    do {
+                                        try queue.complete(task.url, expected: task.text)
+                                        onEvent(
+                                            ExecutionEvent(
+                                                type: .taskCompleted, sessionID: sessionID, workspace: repo.root.path,
+                                                record: record,
+                                                taskPath: configuration.modes.tasks.tasksDir + "/done/"
+                                                    + task.url.lastPathComponent))
+                                        activeTask = nil
+                                    } catch {
+                                        record.outcome = .taskTransitionFailed
+                                        record.terminal = true
+                                        record.detail = String(describing: error)
+                                        try store.save(record)
+                                    }
+                                }
+                                if configuration.modes.tasks.generateReports, let queue,
+                                    let task = activeTask?.url ?? record.taskPath.map({ repo.root.appendingPathComponent($0) })
+                                {
+                                    let summary = Planner.summary(from: record.task ?? "", prefix: agent.executableName)
+                                    let taskRecords = (records + [record]).filter { $0.taskPath == record.taskPath }
+                                    let message: String
+                                    if let lastCommit = taskRecords.compactMap(\.commit).last {
+                                        message = try await repo.gitAsync(["log", "-1", "--format=%B", lastCommit])
+                                    } else {
+                                        message = agent.executableName + ": " + summary
+                                    }
+                                    try queue.report(task: task, records: records + [record], message: message)
+                                }
+                                records.append(record)
+                                if let maxRecords = configuration.limits.maxHistoryRecords {
+                                    _ = try? store.prune(keeping: maxRecords)
+                                }
+                                observer.emit(.iterationFinished, record: record)
+                                if !record.succeeded || record.terminal { observer.emit(.failure, record: record) }
+                                runOutcome = record.terminal ? "run_failed" : record.outcome.rawValue
+                                onIteration(record)
+                                failures = record.succeeded ? 0 : failures + 1
+                                empty = record.succeeded && record.paths.isEmpty && record.outcome != .completed ? empty + 1 : 0
+                                if let usage = record.usage { totalTokens += usage.inputTokens + usage.outputTokens }
+                                if record.outcome == .cancelled {
+                                    stopReason = .cancelled
+                                } else if record.outcome == .timedOut {
+                                    stopReason = .timedOut
+                                } else if record.terminal {
+                                    stopReason = .terminalFailure
+                                } else if record.outcome == .completed, queue == nil {
+                                    stopReason = .missionCompleted
+                                } else if let maxTokens = configuration.limits.maxTokens, totalTokens >= maxTokens {
+                                    stopReason = .tokenBudget
+                                } else if failures >= configuration.limits.failureLimit {
+                                    stopReason = .failureLimit
+                                } else if empty >= configuration.limits.saturationLimit {
+                                    stopReason = .saturationLimit
+                                } else {
+                                    continue
+                                }
+                                break
                             }
-                            if configuration.modes.tasks.generateReports, let queue,
-                                let task = activeTask?.url ?? record.taskPath.map({ repo.root.appendingPathComponent($0) })
-                            {
-                                let summary = Planner.summary(from: record.task ?? "", prefix: agent.executableName)
-                                let taskRecords = (records + [record]).filter { $0.taskPath == record.taskPath }
-                                let message =
-                                    try taskRecords.compactMap(\.commit).last.map {
-                                        try repo.git(["log", "-1", "--format=%B", $0])
-                                    } ?? (agent.executableName + ": " + summary)
-                                try queue.report(task: task, records: records + [record], message: message)
-                            }
-                            records.append(record)
-                            observer.emit(.iterationFinished, record: record)
-                            if !record.succeeded || record.terminal { observer.emit(.failure, record: record) }
-                            runOutcome = record.terminal ? "run_failed" : record.outcome.rawValue
-                            onIteration(record)
-                            failures = record.succeeded ? 0 : failures + 1
-                            empty = record.succeeded && record.paths.isEmpty && record.outcome != .completed ? empty + 1 : 0
-                            if let usage = record.usage { totalTokens += usage.inputTokens + usage.outputTokens }
-                            if record.outcome == .cancelled {
-                                stopReason = .cancelled
-                            } else if record.outcome == .timedOut {
-                                stopReason = .timedOut
-                            } else if record.terminal {
-                                stopReason = .terminalFailure
-                            } else if record.outcome == .completed, queue == nil {
-                                stopReason = .missionCompleted
-                            } else if let maxTokens = configuration.limits.maxTokens, totalTokens >= maxTokens {
-                                stopReason = .tokenBudget
-                            } else if failures >= configuration.limits.failureLimit {
-                                stopReason = .failureLimit
-                            } else if empty >= configuration.limits.saturationLimit {
-                                stopReason = .saturationLimit
-                            } else {
-                                continue
-                            }
-                            break
+                            return RunResult(sessionID: sessionID, records: records, stopReason: stopReason)
                         }
-                        return RunResult(sessionID: sessionID, records: records, stopReason: stopReason)
                     }
                 }
             }
@@ -329,7 +406,7 @@ public final class Runner: Sendable {
         force: Bool = false, skipChecks: Bool = false, reviewer: (any HarnessAdapter)? = nil,
         onEvent: @escaping (ExecutionEvent) -> Void = { _ in }, onProgress: @escaping (String) -> Void = { _ in }
     ) async throws -> Record {
-        let repo = try Workspace(at: directory)
+        let repo = try await Workspace.open(at: directory)
         var config = try configuration ?? Configuration.load(workspace: repo, agent: agent)
         config.limits.maxIterations = 1
         guard
@@ -343,10 +420,10 @@ public final class Runner: Sendable {
         return record
     }
 
-    func reconcileInterruptedIfNeeded(repo: Workspace, store: StateStore) throws {
+    func reconcileInterruptedIfNeeded(repo: Workspace, store: StateStore) async throws {
         guard let previous = try store.latest, previous.outcome == .running else { return }
         var recovered = previous
-        if repo.isGit, let commit = previous.commit, repo.ref("refs/heads/" + previous.branch) == commit {
+        if repo.isGit, let commit = previous.commit, await repo.refAsync("refs/heads/" + previous.branch) == commit {
             recovered.outcome = .committed
             try store.own(branch: previous.branch, commit: commit)
         } else {
@@ -377,9 +454,8 @@ public final class Runner: Sendable {
             throw error
         }
         record.usage = response.usage
-        if !response.output.isEmpty, let logURL = store.saveLog(response.output, for: record.id) {
-            record.logPath = logURL.path
-        }
+        let logContent = response.transcript ?? response.output
+        if !logContent.isEmpty, let logURL = store.saveLog(logContent, for: record.id) { record.logPath = logURL.path }
         observer.emit(.harnessFinished, record: record)
         record.task = String((response.stdout.isEmpty ? response.output : response.stdout).suffix(8192))
         return response
@@ -419,11 +495,11 @@ public final class Runner: Sendable {
         sessionID: String, mission: String, taskPath: String?, deadline: TimeInterval, force: Bool, branchWasExplicit: Bool,
         skipChecks: Bool, observer: RunObserver
     ) async throws -> Record {
-        try reconcileInterruptedIfNeeded(repo: repo, store: store)
+        try await reconcileInterruptedIfNeeded(repo: repo, store: store)
         let backend: any IterationBackend
         if repo.isGit {
-            let branch = try targetBranch(configuration: config, repository: repo)
-            backend = try GitIterationBackend(
+            let branch = try await targetBranchAsync(configuration: config, repository: repo)
+            backend = try await GitIterationBackend(
                 repo: repo, config: config, agent: agent, harnessName: harness.name, store: store, sessionID: sessionID,
                 taskPath: taskPath, force: force, branchWasExplicit: branchWasExplicit, observer: observer, commands: commands,
                 pullRequests: pullRequests, targetBranch: branch)
@@ -459,7 +535,7 @@ public final class Runner: Sendable {
         do {
             _ = try remaining()
             try beginPhase("Setup")
-            try backend.setup()
+            try await backend.setup()
             let resolvedVerification = config.verificationCommands(at: backend.harnessWorkspace)
             let verification = skipChecks ? [] : resolvedVerification
             let baselineCommands = skipChecks ? [] : (config.baseline ?? resolvedVerification)
@@ -469,7 +545,7 @@ public final class Runner: Sendable {
                 try beginPhase("Baseline")
                 try await checks(baselineCommands, at: backend.harnessWorkspace, baseline: true)
             }
-            try backend.assertBaselineUnchanged()
+            try await backend.assertBaselineUnchanged()
             _ = try remaining()
             try beginPhase("Harness", detail: harness.name)
             let response = try await invokeHarness(
@@ -483,10 +559,10 @@ public final class Runner: Sendable {
                 backend.record.outcome = .harnessFailed
                 throw AgentError.message("Harness exited \(response.status): \(response.output.suffix(2000))")
             }
-            let candidate = try backend.collectAndValidateCandidate(
+            let candidate = try await backend.collectAndValidateCandidate(
                 claimingCompletion: Planner.claimsCompletion(response.stdout, configuration: config)
             ) { paths, worktree, baseline in
-                try validate(
+                try await validate(
                     paths: paths, repository: repo, worktree: worktree, baseline: baseline,
                     limit: config.limits.maxChangedFiles, protectedPaths: config.workspace.protectedPaths,
                     maxPatchBytes: config.limits.maxPatchBytes, allowBinary: config.workspace.mode == .io,
@@ -502,20 +578,20 @@ public final class Runner: Sendable {
                 } else {
                     try beginPhase("Verification")
                 }
-                let verificationDirectory = try backend.prepareVerificationWorkspace()
+                let verificationDirectory = try await backend.prepareVerificationWorkspace()
                 try await checks(verification, at: verificationDirectory, baseline: false)
                 observer.emit(.verificationFinished, record: backend.record)
-                try backend.assertVerificationUnchanged(
+                try await backend.assertVerificationUnchanged(
                     at: verificationDirectory, checksPassed: backend.record.checks.allSatisfy { $0.status == 0 })
                 if let reviewer {
                     try beginPhase("Independent review", detail: reviewer.name)
-                    let changes = try backend.reviewChanges(at: verificationDirectory)
+                    let changes = try await backend.reviewChanges(at: verificationDirectory)
                     try await review(
                         reviewer, record: &backend.record,
                         mission: mission + "\n" + Planner.completionContext(config, templates: agent.templates),
                         workspace: verificationDirectory, staging: store.directory, configuration: config,
                         sourceRoot: backend.checkSourceRoot, changes: changes, deadline: deadline, observer: observer)
-                    try backend.assertReviewUnchanged(verificationDirectory: verificationDirectory)
+                    try await backend.assertReviewUnchanged(verificationDirectory: verificationDirectory)
                 }
                 _ = try remaining()
             }
@@ -529,7 +605,7 @@ public final class Runner: Sendable {
             // Cleanup must still run if persisting its phase fails.
             try? beginPhase("Cleanup")
         }
-        backend.cleanup()
+        await backend.cleanup()
         try finishIteration(&backend.record, phaseStarted: phaseStarted, store: store)
         return backend.record
     }
@@ -543,6 +619,7 @@ public final class Runner: Sendable {
     ].map { try! NSRegularExpression(pattern: $0) }
 
     private static let allowedEnvTemplates: Set<String> = [".env.example", ".env.sample", ".env.template", ".env.dist"]
+    private static let documentationExtensions: Set<String> = ["md", "markdown", "txt", "rst", "adoc", "org"]
 
     private static func isSecretEnvPath(_ path: String) -> Bool {
         let filename = URL(fileURLWithPath: path).lastPathComponent.lowercased()
@@ -550,18 +627,30 @@ public final class Runner: Sendable {
         return !allowedEnvTemplates.contains(filename)
     }
 
-    private static let verificationMarkers = ["assert", "expect(", "test(", "@test", "swift test"]
-    private static let skipMarkers = [".skip(", "xctskip("]
+    private static func isDocumentationPath(_ path: String?) -> Bool {
+        guard let path else { return false }
+        return documentationExtensions.contains(URL(fileURLWithPath: path).pathExtension.lowercased())
+    }
 
-    private static func matchesAllowlist(path: String?, line: String, allowlist: [String]) -> Bool {
+    private static let verificationMarkerPattern = try! NSRegularExpression(
+        pattern: #"(?i)(?:\b(?:xctassert\w*|assert\w*!?|expect)\s*\(|#expect\s*\(|@test\b|\btest\s*\(|\bswift\s+test\b)"#)
+    private static let skipMarkerPattern = try! NSRegularExpression(pattern: #"(?i)(?:\.skip\s*\(|\bxctskip\s*\()"#)
+
+    private struct CompiledAllowlistEntry {
+        let pattern: String
+        let regex: NSRegularExpression?
+    }
+
+    private static func compileAllowlist(_ allowlist: [String]) -> [CompiledAllowlistEntry] {
+        allowlist.map { CompiledAllowlistEntry(pattern: $0, regex: try? NSRegularExpression(pattern: $0)) }
+    }
+
+    private static func matchesAllowlist(path: String?, line: String, allowlist: [CompiledAllowlistEntry]) -> Bool {
         guard !allowlist.isEmpty else { return false }
-        for pattern in allowlist {
-            if let path, fnmatch(pattern, path, 0) == 0 { return true }
-            if let regex = try? NSRegularExpression(pattern: pattern),
-                regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
-            {
-                return true
-            }
+        let range = NSRange(line.startIndex..., in: line)
+        for entry in allowlist {
+            if let path, fnmatch(entry.pattern, path, 0) == 0 { return true }
+            if let regex = entry.regex, regex.firstMatch(in: line, range: range) != nil { return true }
         }
         return false
     }
@@ -571,44 +660,58 @@ public final class Runner: Sendable {
         return secretPatterns.contains { $0.firstMatch(in: line, range: range) != nil }
     }
 
+    private static func matchesPattern(_ regex: NSRegularExpression, in text: String) -> Bool {
+        regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
     /// Shared patch validator used by both Git and ordinary-directory backends.
     static func validatePatchText(
-        _ patch: String, paths: [String], maxPatchBytes: Int, strictVerificationGuard: Bool, secretAllowlist: [String]
+        _ patch: String, paths: [String], maxPatchBytes: Int?, strictVerificationGuard: Bool, secretAllowlist: [String]
     ) throws {
         if let envFile = paths.first(where: { path in
             isSecretEnvPath(path) && !secretAllowlist.contains(where: { fnmatch($0, path, 0) == 0 })
         }) {
             throw AgentError.message("Environment secret file requires human review: \(envFile)")
         }
-        guard patch.utf8.count <= maxPatchBytes else {
+        if let maxPatchBytes, patch.utf8.count > maxPatchBytes {
             throw AgentError.message("Diff exceeds safety limits or includes symlinks, submodules, or possible secrets")
         }
+        let compiledAllowlist = compileAllowlist(secretAllowlist)
         var currentFile: String?
         var removedVerification = 0
         var addedVerification = 0
         var addedSkips = 0
         var removedSkips = 0
         for line in patch.split(separator: "\n", omittingEmptySubsequences: false) {
-            if line.hasPrefix("+++ b/") {
-                currentFile = String(line.dropFirst(6))
-                continue
-            }
             if line.hasPrefix("diff --git ") {
                 currentFile = nil
                 continue
             }
+            if line.hasPrefix("--- a/") {
+                currentFile = String(line.dropFirst(6))
+                continue
+            }
+            if line.hasPrefix("+++ b/") {
+                currentFile = String(line.dropFirst(6))
+                continue
+            }
             if line.hasPrefix("+") && !line.hasPrefix("+++") {
                 let text = String(line.dropFirst())
-                if containsSecret(text), !matchesAllowlist(path: currentFile, line: text, allowlist: secretAllowlist) {
+                if containsSecret(text), !matchesAllowlist(path: currentFile, line: text, allowlist: compiledAllowlist) {
                     throw AgentError.message("Diff exceeds safety limits or includes symlinks, submodules, or possible secrets")
                 }
-                let lower = line.lowercased()
-                if Self.verificationMarkers.contains(where: { lower.contains($0) }) { addedVerification += 1 }
-                if Self.skipMarkers.contains(where: { lower.contains($0) }) { addedSkips += 1 }
+                guard strictVerificationGuard, !isDocumentationPath(currentFile) else { continue }
+                let trimmed = text.trimmingCharacters(in: .whitespaces)
+                guard !trimmed.hasPrefix("//") else { continue }
+                if matchesPattern(verificationMarkerPattern, in: text) { addedVerification += 1 }
+                if matchesPattern(skipMarkerPattern, in: text) { addedSkips += 1 }
             } else if line.hasPrefix("-") && !line.hasPrefix("---") {
-                let lower = line.lowercased()
-                if Self.verificationMarkers.contains(where: { lower.contains($0) }) { removedVerification += 1 }
-                if Self.skipMarkers.contains(where: { lower.contains($0) }) { removedSkips += 1 }
+                guard strictVerificationGuard, !isDocumentationPath(currentFile) else { continue }
+                let text = String(line.dropFirst())
+                let trimmed = text.trimmingCharacters(in: .whitespaces)
+                guard !trimmed.hasPrefix("//") else { continue }
+                if matchesPattern(verificationMarkerPattern, in: text) { removedVerification += 1 }
+                if matchesPattern(skipMarkerPattern, in: text) { removedSkips += 1 }
             }
         }
         if strictVerificationGuard, removedVerification > addedVerification || addedSkips > removedSkips {
@@ -619,21 +722,20 @@ public final class Runner: Sendable {
     private func validate(
         paths: [String], repository: Workspace, worktree: URL, baseline: String, limit: Int, protectedPaths: [String],
         maxPatchBytes: Int, allowBinary: Bool = false, strictVerificationGuard: Bool = true, secretAllowlist: [String] = []
-    ) throws {
+    ) async throws {
         guard paths.count <= limit else { throw AgentError.message("Change exceeds maxChangedFiles") }
         for path in paths { try WorkspaceFiles.validateChange(path: path, protectedPaths: protectedPaths) }
-        let modes = try repository.git(["diff", "--cached", "--no-renames", "--raw", baseline, "--"], at: worktree)
+        let modes = try await repository.gitAsync(["diff", "--cached", "--no-renames", "--raw", baseline, "--"], at: worktree)
         for entry in modes.split(separator: "\n") {
             let fields = entry.split(separator: " ")
             guard fields.count >= 2, ![":120000", ":160000"].contains(String(fields[0])),
                 !["120000", "160000"].contains(String(fields[1]))
             else { throw AgentError.message("Symlink or submodule changes require human review") }
         }
-        let diff = try repository.git(["diff", "--cached", "--numstat", baseline, "--"], at: worktree)
+        let diff = try await repository.gitAsync(["diff", "--cached", "--numstat", baseline, "--"], at: worktree)
         guard allowBinary || !diff.split(separator: "\n").contains(where: { $0.hasPrefix("-\t-\t") }) else {
             throw AgentError.message("Binary changes require human review")
         }
-        if allowBinary { return }
         if let envFile = paths.first(where: { path in
             Self.isSecretEnvPath(path) && !secretAllowlist.contains(where: { fnmatch($0, path, 0) == 0 })
         }) {
@@ -643,16 +745,18 @@ public final class Runner: Sendable {
         guard FileManager.default.createFile(atPath: patchFile.path, contents: nil, attributes: [.posixPermissions: 0o600])
         else { throw AgentError.message("Cannot create temporary diff file") }
         defer { try? FileManager.default.removeItem(at: patchFile) }
-        try repository.git(
+        try await repository.gitAsync(
             ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--output=" + patchFile.path, baseline, "--"], at: worktree)
         let patchByteCount =
             (try FileManager.default.attributesOfItem(atPath: patchFile.path)[.size] as? NSNumber)?.intValue ?? Int.max
-        guard patchByteCount <= maxPatchBytes else {
-            throw AgentError.message("Diff exceeds safety limits or includes symlinks, submodules, or possible secrets")
+        if !allowBinary {
+            guard patchByteCount <= maxPatchBytes else {
+                throw AgentError.message("Diff exceeds safety limits or includes symlinks, submodules, or possible secrets")
+            }
         }
         let patch = String(decoding: try Data(contentsOf: patchFile), as: UTF8.self)
         try Self.validatePatchText(
-            patch, paths: paths, maxPatchBytes: maxPatchBytes, strictVerificationGuard: strictVerificationGuard,
-            secretAllowlist: secretAllowlist)
+            patch, paths: paths, maxPatchBytes: allowBinary ? nil : maxPatchBytes,
+            strictVerificationGuard: allowBinary ? false : strictVerificationGuard, secretAllowlist: secretAllowlist)
     }
 }

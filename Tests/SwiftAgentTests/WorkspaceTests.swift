@@ -398,4 +398,34 @@ final class WorkspaceTests: RepositoryTestCase {
         XCTAssertEqual(binaryBlocked.outcome, .rejected)
         XCTAssertTrue(binaryBlocked.detail?.contains("Binary changes require human review") == true)
     }
+
+    func testInventoryStatCacheAndIsolatedReviewCopy() throws {
+        let dir = temporary.appendingPathComponent("cache-test")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let aged = dir.appendingPathComponent("aged.txt")
+        let fresh = dir.appendingPathComponent("fresh.txt")
+        try Data("stable-content".utf8).write(to: aged)
+        try Data("aaaaaa".utf8).write(to: fresh)
+        // Backdate `aged.txt` beyond the 2-second racy-file window so its stat entry is cacheable.
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: aged.path)
+
+        var cache: WorkspaceFiles.InventoryCache? = WorkspaceFiles.InventoryCache()
+        let first = try WorkspaceFiles.inventory(dir, cache: &cache)
+        XCTAssertEqual(cache?.hits, 0)
+        let second = try WorkspaceFiles.inventory(dir, cache: &cache)
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(cache?.hits, 1, "Aged unchanged file should hit stat cache while fresh file re-hashes")
+
+        // Same-size in-place modification on fresh file must still be detected immediately.
+        try Data("bbbbbb".utf8).write(to: fresh)
+        let third = try WorkspaceFiles.inventory(dir, cache: &cache)
+        XCTAssertNotEqual(third["fresh.txt"], first["fresh.txt"])
+        XCTAssertEqual(third["aged.txt"], first["aged.txt"])
+
+        // Cloned review copy must be fully isolated from mutations.
+        let reviewCopy = temporary.appendingPathComponent("review-copy")
+        try WorkspaceFiles.copyForReview(dir, to: reviewCopy)
+        try Data("mutated".utf8).write(to: reviewCopy.appendingPathComponent("aged.txt"))
+        XCTAssertEqual(try String(contentsOf: aged, encoding: .utf8), "stable-content")
+    }
 }

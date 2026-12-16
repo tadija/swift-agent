@@ -53,3 +53,4 @@ same shared rules. `PRODUCT config --prompt` previews the effective assignment;
 configuration.
 
 - [Templates](Templates.md): compiled Markdown catalogs, product overrides, and placeholders.
+- [JSON Schemas](Schemas/swag.schema.json): editor validation schemas for runtime config (`swag.schema.json`) and build-time product metadata ([`agent.schema.json`](Schemas/agent.schema.json)).

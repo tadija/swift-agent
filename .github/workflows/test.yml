@@ -41,6 +41,21 @@ jobs:
           name: test-results-${{ matrix.os }}
           path: ${{ runner.temp }}/swag-tests.xml
           if-no-files-found: ignore
+      - name: Build CLI for smoke tests
+        run: |
+          if [ "${{ inputs.full }}" = "true" ]; then
+            swift build -c release --product swag
+            bin_dir=$(swift build -c release --show-bin-path)
+          else
+            swift build --product swag
+            bin_dir=$(swift build --show-bin-path)
+          fi
+          mkdir -p /tmp/swag-bin
+          cp "$bin_dir/swag" /tmp/swag-bin/
+      - run: sh Tests/Integration/generic-cli-smoke.sh /tmp/swag-bin/swag
+      - run: sh Tests/Integration/cli-commands-smoke.sh /tmp/swag-bin/swag
+      - run: sh Tests/Integration/workspace-smoke.sh /tmp/swag-bin/swag
+      - run: sh Tests/Integration/missions-smoke.sh /tmp/swag-bin/swag
       - run: sh Tests/Integration/build-tool-smoke.sh
         if: inputs.full
       - run: sh Tests/Integration/build-stamp-smoke.sh
@@ -51,21 +66,7 @@ jobs:
         if: inputs.full
       - run: sh Tests/Integration/source-update-smoke.sh
         if: inputs.full
-      - name: Build and install CLI
-        if: inputs.full
-        run: |
-          swift build -c release --product swag
-          mkdir -p /tmp/swag-bin
-          cp .build/release/swag /tmp/swag-bin/
-      - run: sh Tests/Integration/generic-cli-smoke.sh /tmp/swag-bin/swag
-        if: inputs.full
-      - run: sh Tests/Integration/cli-commands-smoke.sh /tmp/swag-bin/swag
-        if: inputs.full
       - run: sh Tests/Integration/delivery-smoke.sh /tmp/swag-bin/swag
-        if: inputs.full
-      - run: sh Tests/Integration/workspace-smoke.sh /tmp/swag-bin/swag
-        if: inputs.full
-      - run: sh Tests/Integration/missions-smoke.sh /tmp/swag-bin/swag
         if: inputs.full
       - run: swift Tests/Integration/workflows-smoke.swift /tmp/swag-bin/swag
         if: inputs.full

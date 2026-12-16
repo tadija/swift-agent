@@ -350,10 +350,12 @@ final class DeliveryTests: RepositoryTestCase {
 
         // Verify auto forge resolution detects GitLab remotes.
         try git(["remote", "set-url", "origin", "https://gitlab.com/example/project.git"])
-        let workspace = try Workspace(at: checkout)
-        XCTAssertEqual(PullRequests.resolveForge(.auto, repository: workspace), .gitlab)
+        let workspace = try await Workspace.open(at: checkout)
+        let resolvedGitLab = await PullRequests.resolveForgeAsync(.auto, repository: workspace)
+        XCTAssertEqual(resolvedGitLab, .gitlab)
         try git(["remote", "set-url", "origin", "https://github.com/example/project.git"])
-        XCTAssertEqual(PullRequests.resolveForge(.auto, repository: workspace), .github)
+        let resolvedGitHub = await PullRequests.resolveForgeAsync(.auto, repository: workspace)
+        XCTAssertEqual(resolvedGitHub, .github)
 
         // Verify custom PullRequestProvider injection works end-to-end.
         struct StubProvider: PullRequestProvider {

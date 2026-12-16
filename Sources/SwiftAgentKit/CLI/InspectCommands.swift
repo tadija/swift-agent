@@ -81,7 +81,7 @@ extension AgentCLI {
         guard remaining.isEmpty else { throw AgentError.message("Use harness or harness --format json") }
         let configuration: Configuration
         let probeDirectory: URL
-        if let repository = try? Workspace(at: directory) {
+        if let repository = try? await Workspace.open(at: directory) {
             configuration = try Configuration.load(workspace: repository, agent: agent)
             probeDirectory = repository.root
         } else {

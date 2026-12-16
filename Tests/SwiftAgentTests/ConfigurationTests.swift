@@ -303,7 +303,9 @@ final class ConfigurationTests: XCTestCase {
             for (key, value) in dict {
                 let path = prefix.isEmpty ? key : "\(prefix).\(key)"
                 paths.insert(path)
-                if path != "tools", value is [String: Any] { paths.formUnion(keyPaths(in: value, prefix: path)) }
+                if path != "tools" && path != "harnessArgs", value is [String: Any] {
+                    paths.formUnion(keyPaths(in: value, prefix: path))
+                }
             }
             return paths
         }
@@ -324,9 +326,65 @@ final class ConfigurationTests: XCTestCase {
             to: fixture.appendingPathComponent("comment-agent.json"))
         let agent = AgentDefinition(name: "Comment", executableName: "comment-agent")
         let loaded = try Configuration.load(workspace: try Workspace(at: fixture), agent: agent)
-        XCTAssertEqual(loaded.reviewer, "gemini")
+        XCTAssertEqual(loaded.reviewer, "agy")
         XCTAssertEqual(loaded.baseline, ["swift build"])
         XCTAssertEqual(loaded.providers.ollama.host, "http://127.0.0.1:11434")
         XCTAssertEqual(loaded.workspace.protectedPaths, ["vendor/*"])
+        XCTAssertEqual(loaded.limits.maxHistoryRecords, 100)
+
+        var invalidRetention = Configuration()
+        invalidRetention.limits.maxHistoryRecords = 0
+        XCTAssertThrowsError(try invalidRetention.validate())
+    }
+
+    func testJSONSchemasStaySynchronizedWithConfigurationAndAgentMetadata() throws {
+        let packageRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let schemas = packageRoot.appendingPathComponent("Docs/Schemas")
+
+        // Verify swag.schema.json declares every key path of Configuration().
+        let swagSchemaObj = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: schemas.appendingPathComponent("swag.schema.json")))
+                as? [String: Any])
+        func schemaKeyPaths(in node: [String: Any], prefix: String = "") -> Set<String> {
+            guard let props = node["properties"] as? [String: Any] else { return [] }
+            var paths: Set<String> = []
+            for (key, value) in props {
+                let path = prefix.isEmpty ? key : "\(prefix).\(key)"
+                paths.insert(path)
+                if let nested = value as? [String: Any], nested["properties"] != nil {
+                    paths.formUnion(schemaKeyPaths(in: nested, prefix: path))
+                }
+            }
+            return paths
+        }
+        func configKeyPaths(in object: Any, prefix: String = "") -> Set<String> {
+            guard let dict = object as? [String: Any] else { return [] }
+            var paths: Set<String> = []
+            for (key, value) in dict {
+                let path = prefix.isEmpty ? key : "\(prefix).\(key)"
+                paths.insert(path)
+                if path != "tools" && path != "harnessArgs", value is [String: Any] {
+                    paths.formUnion(configKeyPaths(in: value, prefix: path))
+                }
+            }
+            return paths
+        }
+        let expectedConfigKeys = configKeyPaths(
+            in: try JSONSerialization.jsonObject(with: JSONEncoder().encode(Configuration())))
+        let actualSchemaKeys = schemaKeyPaths(in: swagSchemaObj)
+        XCTAssertEqual(actualSchemaKeys, expectedConfigKeys)
+
+        // Verify agent.schema.json covers all build-time product metadata keys.
+        let agentSchemaObj = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: schemas.appendingPathComponent("agent.schema.json")))
+                as? [String: Any])
+        let agentProps = try XCTUnwrap(agentSchemaObj["properties"] as? [String: Any])
+        XCTAssertEqual(
+            Set(agentProps.keys),
+            [
+                "name", "version", "build", "executableName", "delivery", "mode", "gitAction", "gitBranch", "gitIdentity",
+                "update",
+            ])
     }
 }

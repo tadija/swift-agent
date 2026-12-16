@@ -317,22 +317,25 @@ public struct WorkspaceConfiguration: Codable, Sendable, Equatable {
     public var delivery: Delivery = .local
     public var sandbox: SandboxMode = .off
     public var sandboxImage: String?
+    public var sandboxEnv: [String] = []
     public var protectedPaths: [String] = []
     public var inventorySkips: [String]?
     public var secretAllowlist: [String] = []
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case mode, delivery, sandbox, sandboxImage, protectedPaths, inventorySkips, secretAllowlist
+        case mode, delivery, sandbox, sandboxImage, sandboxEnv, protectedPaths, inventorySkips, secretAllowlist
     }
 
     public init(
         mode: ExecutionMode = .standard, delivery: Delivery = .local, sandbox: SandboxMode = .off, sandboxImage: String? = nil,
-        protectedPaths: [String] = [], inventorySkips: [String]? = nil, secretAllowlist: [String] = []
+        sandboxEnv: [String] = [], protectedPaths: [String] = [], inventorySkips: [String]? = nil,
+        secretAllowlist: [String] = []
     ) {
         self.mode = mode
         self.delivery = delivery
         self.sandbox = sandbox
         self.sandboxImage = sandboxImage
+        self.sandboxEnv = sandboxEnv
         self.protectedPaths = protectedPaths
         self.inventorySkips = inventorySkips
         self.secretAllowlist = secretAllowlist
@@ -346,6 +349,7 @@ public struct WorkspaceConfiguration: Codable, Sendable, Equatable {
         delivery = try values.decodeIfPresent(Delivery.self, forKey: .delivery) ?? defaults.delivery
         sandbox = try values.decodeIfPresent(SandboxMode.self, forKey: .sandbox) ?? defaults.sandbox
         sandboxImage = try values.decodeIfPresent(String.self, forKey: .sandboxImage)
+        sandboxEnv = try values.decodeIfPresent([String].self, forKey: .sandboxEnv) ?? defaults.sandboxEnv
         protectedPaths = try values.decodeIfPresent([String].self, forKey: .protectedPaths) ?? defaults.protectedPaths
         inventorySkips = try values.decodeIfPresent([String].self, forKey: .inventorySkips)
         secretAllowlist = try values.decodeIfPresent([String].self, forKey: .secretAllowlist) ?? defaults.secretAllowlist
@@ -357,6 +361,7 @@ public struct WorkspaceConfiguration: Codable, Sendable, Equatable {
         try container.encode(delivery, forKey: .delivery)
         try container.encode(sandbox, forKey: .sandbox)
         try container.encode(sandboxImage, forKey: .sandboxImage)
+        try container.encode(sandboxEnv, forKey: .sandboxEnv)
         try container.encode(protectedPaths, forKey: .protectedPaths)
         try container.encode(inventorySkips, forKey: .inventorySkips)
         try container.encode(secretAllowlist, forKey: .secretAllowlist)
@@ -368,6 +373,9 @@ public struct WorkspaceConfiguration: Codable, Sendable, Equatable {
         }
         guard secretAllowlist.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
             throw AgentError.message("workspace.secretAllowlist entries must be nonempty patterns")
+        }
+        guard sandboxEnv.allSatisfy({ $0.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil }) else {
+            throw AgentError.message("workspace.sandboxEnv entries must be valid environment variable names")
         }
         if let sandboxImage {
             guard !sandboxImage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -444,16 +452,17 @@ public struct LimitsConfiguration: Codable, Sendable, Equatable {
     public var maxPatchBytes: Int = 100_000
     public var strictVerificationGuard: Bool = true
     public var maxTokens: Int?
+    public var maxHistoryRecords: Int?
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case maxIterations, failureLimit, saturationLimit, timeoutSeconds, maxChangedFiles, maxPatchBytes,
-            strictVerificationGuard, maxTokens
+            strictVerificationGuard, maxTokens, maxHistoryRecords
     }
 
     public init(
         maxIterations: Int = 1, failureLimit: Int = 3, saturationLimit: Int = AgentDefinition.generic.saturationLimit,
         timeoutSeconds: Double = 1800, maxChangedFiles: Int = 12, maxPatchBytes: Int = 100_000,
-        strictVerificationGuard: Bool = true, maxTokens: Int? = nil
+        strictVerificationGuard: Bool = true, maxTokens: Int? = nil, maxHistoryRecords: Int? = nil
     ) {
         self.maxIterations = maxIterations
         self.failureLimit = failureLimit
@@ -463,6 +472,7 @@ public struct LimitsConfiguration: Codable, Sendable, Equatable {
         self.maxPatchBytes = maxPatchBytes
         self.strictVerificationGuard = strictVerificationGuard
         self.maxTokens = maxTokens
+        self.maxHistoryRecords = maxHistoryRecords
     }
 
     public init(from decoder: Decoder) throws {
@@ -478,6 +488,7 @@ public struct LimitsConfiguration: Codable, Sendable, Equatable {
         strictVerificationGuard =
             try values.decodeIfPresent(Bool.self, forKey: .strictVerificationGuard) ?? defaults.strictVerificationGuard
         maxTokens = try values.decodeIfPresent(Int.self, forKey: .maxTokens)
+        maxHistoryRecords = try values.decodeIfPresent(Int.self, forKey: .maxHistoryRecords)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -490,12 +501,13 @@ public struct LimitsConfiguration: Codable, Sendable, Equatable {
         try container.encode(maxPatchBytes, forKey: .maxPatchBytes)
         try container.encode(strictVerificationGuard, forKey: .strictVerificationGuard)
         try container.encode(maxTokens, forKey: .maxTokens)
+        try container.encode(maxHistoryRecords, forKey: .maxHistoryRecords)
     }
 
     func validate() throws {
         guard maxIterations > 0, failureLimit > 0, saturationLimit > 0, timeoutSeconds.isFinite, timeoutSeconds > 0,
             timeoutSeconds <= 86400, maxChangedFiles > 0, maxChangedFiles <= 100, maxPatchBytes >= 1_000,
-            maxPatchBytes <= 10_000_000, maxTokens.map({ $0 > 0 }) ?? true
+            maxPatchBytes <= 10_000_000, maxTokens.map({ $0 > 0 }) ?? true, maxHistoryRecords.map({ $0 > 0 }) ?? true
         else { throw AgentError.message("Invalid limits in repository configuration") }
     }
 }

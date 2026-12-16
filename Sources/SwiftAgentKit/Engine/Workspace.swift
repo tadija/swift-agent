@@ -40,6 +40,13 @@ enum WorkspaceFiles {
         return directory
     }
 
+    private static func copyRegularFile(_ source: URL, to destination: URL) throws {
+        #if os(macOS)
+            if clonefile(source.path, destination.path, 0) == 0 { return }
+        #endif
+        try FileManager.default.copyItem(at: source, to: destination)
+    }
+
     /// A detached filesystem copy: reviewer mutations are never used for delivery.
     static func copyForReview(_ source: URL, to target: URL) throws {
         let source = source.standardizedFileURL.resolvingSymlinksInPath()
@@ -65,7 +72,7 @@ enum WorkspaceFiles {
             if values.isDirectory == true {
                 try fm.createDirectory(at: destination, withIntermediateDirectories: true)
             } else if values.isRegularFile == true {
-                try fm.copyItem(at: url, to: destination)
+                try copyRegularFile(url, to: destination)
             }
         }
     }
@@ -89,15 +96,52 @@ enum WorkspaceFiles {
         }
     }
 
+    struct FileStatSignature: Equatable, Sendable {
+        let inode: UInt64
+        let size: Int64
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let mode: UInt16
+    }
+
+    struct InventoryCache: Sendable {
+        var entries: [String: (stat: FileStatSignature, hash: Int)] = [:]
+        var hits: Int = 0
+    }
+
+    private static func statSignature(atPath path: String) -> FileStatSignature? {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return nil }
+        #if os(Linux)
+            let mtimeSec = info.st_mtim.tv_sec
+            let mtimeNsec = info.st_mtim.tv_nsec
+        #else
+            let mtimeSec = info.st_mtimespec.tv_sec
+            let mtimeNsec = info.st_mtimespec.tv_nsec
+        #endif
+        return FileStatSignature(
+            inode: UInt64(info.st_ino), size: Int64(info.st_size), mtimeSec: mtimeSec, mtimeNsec: mtimeNsec,
+            mode: UInt16(info.st_mode & 0o7777))
+    }
+
     static let defaultInventoryExclusions: Set<String> = [".git", ".build", ".swiftpm", "node_modules", "DerivedData"]
 
     static func inventory(_ root: URL, excludingMetadata: Bool = true, extraExclusions: [String] = []) throws -> [String: Int] {
+        var unused: InventoryCache? = nil
+        return try inventory(root, excludingMetadata: excludingMetadata, extraExclusions: extraExclusions, cache: &unused)
+    }
+
+    static func inventory(
+        _ root: URL, excludingMetadata: Bool = true, extraExclusions: [String] = [], cache: inout InventoryCache?
+    ) throws -> [String: Int] {
         let fm = FileManager.default
         if !excludingMetadata, (try? root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
             throw AgentError.message("IO paths must be real directories")
         }
         let root = root.standardizedFileURL.resolvingSymlinksInPath()
         guard fm.fileExists(atPath: root.path) else { return [:] }
+        // Only trust cached stat metadata for files strictly older than the racy-file window (2s).
+        let safeCacheCutoffSec = Int(Date().timeIntervalSince1970) - 2
         var result: [String: Int] = [:]
         if !excludingMetadata {
             let values = try root.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
@@ -134,12 +178,22 @@ enum WorkspaceFiles {
                 continue
             }
             if values.isRegularFile == true {
+                let signature = statSignature(atPath: url.path)
+                if let signature, signature.mtimeSec < safeCacheCutoffSec, let cached = cache?.entries[relative],
+                    cached.stat == signature
+                {
+                    cache?.hits += 1
+                    result[relative] = cached.hash
+                    continue
+                }
                 var hasher = Hasher()
                 let handle = try FileHandle(forReadingFrom: url)
                 defer { try? handle.close() }
                 while let chunk = try handle.read(upToCount: 65536), !chunk.isEmpty { hasher.combine(chunk) }
                 hasher.combine((try fm.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.intValue)
-                result[relative] = hasher.finalize()
+                let digest = hasher.finalize()
+                result[relative] = digest
+                if let signature { cache?.entries[relative] = (signature, digest) }
             } else if values.isDirectory == true {
                 if !excludingMetadata { result[relative + "/"] = 0 }
             } else {
@@ -277,6 +331,7 @@ final class DirectIterationBackend: IterationBackend {
     private let workspace: URL
     private var before: [String: Int] = [:]
     private var after: [String: Int] = [:]
+    private var inventoryCache: WorkspaceFiles.InventoryCache? = WorkspaceFiles.InventoryCache()
     private var beforeText: [String: String] = [:]
     private var candidateDiff: String = ""
     let recent: [Record]
@@ -311,7 +366,8 @@ final class DirectIterationBackend: IterationBackend {
 
     private func inventory() throws -> [String: Int] {
         try WorkspaceFiles.inventory(
-            workspace, excludingMetadata: config.workspace.mode != .io, extraExclusions: config.workspace.inventorySkips ?? [])
+            workspace, excludingMetadata: config.workspace.mode != .io, extraExclusions: config.workspace.inventorySkips ?? [],
+            cache: &inventoryCache)
     }
 
     func setup() throws {
@@ -386,31 +442,35 @@ final class DirectIterationBackend: IterationBackend {
     }
 
     func collectAndValidateCandidate(
-        claimingCompletion: Bool, validateGitCandidate: (_ paths: [String], _ worktree: URL, _ baseline: String) throws -> Void
-    ) throws -> (paths: [String], hasCandidate: Bool) {
+        claimingCompletion: Bool,
+        validateGitCandidate: (_ paths: [String], _ worktree: URL, _ baseline: String) async throws -> Void
+    ) async throws -> (paths: [String], hasCandidate: Bool) {
         after = try inventory()
         let paths = Set(before.keys).union(after.keys).filter { before[$0] != after[$0] }.sorted()
         guard paths.filter({ !$0.hasSuffix("/") }).count <= config.limits.maxChangedFiles else {
             throw AgentError.message("Change exceeds maxChangedFiles")
         }
         for path in paths { try WorkspaceFiles.validateChange(path: path, protectedPaths: config.workspace.protectedPaths) }
-        if !paths.isEmpty && config.workspace.mode != .io {
+        if !paths.isEmpty {
+            let isIO = config.workspace.mode == .io
             let fm = FileManager.default
-            for path in paths where !path.hasSuffix("/") {
-                let url = workspace.appendingPathComponent(path)
-                if fm.fileExists(atPath: url.path), let attrs = try? fm.attributesOfItem(atPath: url.path),
-                    attrs[.type] as? FileAttributeType == .typeRegular, let handle = try? FileHandle(forReadingFrom: url)
-                {
-                    defer { try? handle.close() }
-                    if let sample = try? handle.read(upToCount: 8192), sample.contains(0) {
-                        throw AgentError.message("Binary changes require human review")
+            if !isIO {
+                for path in paths where !path.hasSuffix("/") {
+                    let url = workspace.appendingPathComponent(path)
+                    if fm.fileExists(atPath: url.path), let attrs = try? fm.attributesOfItem(atPath: url.path),
+                        attrs[.type] as? FileAttributeType == .typeRegular, let handle = try? FileHandle(forReadingFrom: url)
+                    {
+                        defer { try? handle.close() }
+                        if let sample = try? handle.read(upToCount: 8192), sample.contains(0) {
+                            throw AgentError.message("Binary changes require human review")
+                        }
                     }
                 }
             }
             candidateDiff = buildDiff(for: paths)
             try Runner.validatePatchText(
-                candidateDiff, paths: paths, maxPatchBytes: config.limits.maxPatchBytes,
-                strictVerificationGuard: config.limits.strictVerificationGuard,
+                candidateDiff, paths: paths, maxPatchBytes: isIO ? nil : config.limits.maxPatchBytes,
+                strictVerificationGuard: isIO ? false : config.limits.strictVerificationGuard,
                 secretAllowlist: config.workspace.secretAllowlist)
         } else {
             candidateDiff = ""

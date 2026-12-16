@@ -46,7 +46,8 @@ print(result.stopReason, result.records.count)
 Use `Configuration(agent: agent)` for defaults without loading files. Create or
 load configuration with the same agent to apply its identity and stop defaults.
 `Runner.run` executes one iteration; `execute` executes a bounded sequence.
-`Runner.prompt`, `status`, `history`, and `stop` provide repository operations.
+`Runner.prompt`, `status`, `history`, `pruneHistory`, `clean` / `cleanAsync`, and `stop` provide repository operations.
+`Workspace.open(at:)` and `Scheduler` (`statusAsync`, `installAsync`, `uninstallAsync`, `removeAsync`) provide non-blocking async alternatives for Swift Concurrency callers.
 `Record` and `Check` report results, including session identity, harness, delivery,
 outcome, phase timings, destination checkout, and pull-request URL.
 `Record.succeeded` recognizes local changes, commits, pushes, PRs, and no-op results.
@@ -111,7 +112,7 @@ of a statically linked binary. Supply the version display string through `AgentC
 
 `SourceUpdateConfiguration(repository:reference:)` is a throwing initializer;
 `reference` defaults to `main`. `SourceUpdater(configuration:agent:)` exposes
-`update(executable:onProgress:)` for programmatic use without either plugin or an
+`update(executable:onProgress:)` and `updateAsync(executable:onProgress:)` for programmatic use without either plugin or an
 embedded mission. Product/executable identity comes from `AgentDefinition`.
 See [source updater lifecycle and trust boundary](SourceUpdates.md).
 

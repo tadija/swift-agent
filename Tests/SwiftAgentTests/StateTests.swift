@@ -1,3 +1,4 @@
+import Synchronization
 import XCTest
 @testable import SwiftAgentKit
 
@@ -169,5 +170,82 @@ final class StateTests: XCTestCase {
         let afterInode = (try FileManager.default.attributesOfItem(atPath: indexURL.path)[.systemFileNumber] as? NSNumber)?
             .uint64Value
         XCTAssertEqual(afterInode, beforeInode)
+    }
+
+    func testCleanRemovesAbandonedWorktreesAndArtifactsAndRefusesActiveLock() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspaceDir = root.appendingPathComponent("workspace")
+        let dataDir = root.appendingPathComponent("data")
+        try FileManager.default.createDirectory(at: workspaceDir, withIntermediateDirectories: true)
+
+        let workspace = try Workspace(at: workspaceDir)
+        let store = try StateStore(repository: workspace, dataDirectory: dataDir)
+        let abandonedWT = store.directory.appendingPathComponent("worktree-old")
+        let abandonedReview = store.directory.appendingPathComponent("review-old")
+        let retainedCheckout = store.directory.appendingPathComponent("checkout-user")
+        try FileManager.default.createDirectory(at: abandonedWT, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: abandonedReview, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: retainedCheckout, withIntermediateDirectories: true)
+        try Data("temp".utf8).write(to: store.directory.appendingPathComponent("patch-old"))
+
+        let runner = Runner(agent: .generic)
+        // Dry-run reports candidates without deleting them.
+        let dryReport = try runner.clean(at: workspaceDir, dataDirectory: dataDir, dryRun: true)
+        XCTAssertTrue(dryReport.dryRun)
+        XCTAssertEqual(dryReport.removedWorktrees.map { URL(fileURLWithPath: $0).lastPathComponent }, ["worktree-old"])
+        XCTAssertEqual(
+            dryReport.removedArtifacts.map { URL(fileURLWithPath: $0).lastPathComponent }.sorted(), ["patch-old", "review-old"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: abandonedWT.path))
+
+        // Active lock blocks cleanup.
+        let lock = try RepositoryLock(at: workspace.commonDirectory.appendingPathComponent("swag.lock"))
+        XCTAssertThrowsError(try runner.clean(at: workspaceDir, dataDirectory: dataDir))
+        lock.release()
+
+        // Live clean removes disposable worktrees and artifacts while preserving checkout-* directories.
+        let report = try runner.clean(at: workspaceDir, dataDirectory: dataDir, dryRun: false)
+        XCTAssertFalse(report.dryRun)
+        XCTAssertEqual(report.removedWorktrees.map { URL(fileURLWithPath: $0).lastPathComponent }, ["worktree-old"])
+        XCTAssertEqual(report.removedArtifacts.count, 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: abandonedWT.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: abandonedReview.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: retainedCheckout.path))
+    }
+
+    func testMaxHistoryRecordsAutoPrunesDuringSession() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspaceDir = root.appendingPathComponent("workspace")
+        let dataDir = root.appendingPathComponent("data")
+        try FileManager.default.createDirectory(at: workspaceDir, withIntermediateDirectories: true)
+
+        var config = Configuration(agent: .generic)
+        config.mission.name = "documentation"
+        config.workspace.delivery = .local
+        config.verification = []
+        config.limits.maxIterations = 4
+        config.limits.maxHistoryRecords = 2
+        final class CounterHarness: HarnessAdapter {
+            let name = "counter"
+            let counter = Mutex(0)
+            func detect(in directory: URL) async throws {}
+            func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult {
+                let n = counter.withLock { c -> Int in
+                    c += 1
+                    return c
+                }
+                try Data("run \(n)\n".utf8).write(to: cwd.appendingPathComponent("note.txt"))
+                return CommandResult(status: 0, output: "Update \(n)", timedOut: false)
+            }
+        }
+        let runner = Runner(agent: .generic)
+        let result = try await runner.execute(
+            RunRequest(directory: workspaceDir, configuration: config, dataDirectory: dataDir), harnesses: [CounterHarness()])
+        XCTAssertEqual(result.records.count, 4)
+        let remaining = try runner.history(at: workspaceDir, dataDirectory: dataDir)
+        XCTAssertEqual(remaining.count, 2)
     }
 }

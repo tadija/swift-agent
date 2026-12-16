@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// An OpenAI-compatible HTTP chat-completions agent reusing SwiftAgent's workspace tool loop.
 struct OpenAIAdapter: HarnessAdapter {
@@ -8,6 +9,7 @@ struct OpenAIAdapter: HarnessAdapter {
 
     init(configuration: Configuration) {
         self.configuration = configuration
+        let includeStreamOptions = Mutex(true)
         self.request = { endpoint, body, timeout in
             var headers: [String: String] = [:]
             if let key = ProcessInfo.processInfo.environment[configuration.providers.openai.apiKeyEnv],
@@ -17,10 +19,21 @@ struct OpenAIAdapter: HarnessAdapter {
             }
             var streamingBody = body
             streamingBody["stream"] = .bool(true)
-            streamingBody["stream_options"] = .object(["include_usage": .bool(true)])
-            return try await HTTPTransport.postOpenAISSEStream(
-                provider: "OpenAI", host: configuration.providers.openai.baseURL, endpoint: endpoint, body: streamingBody,
-                timeout: timeout, headers: headers)
+            let sentStreamOptions = includeStreamOptions.withLock { $0 }
+            if sentStreamOptions { streamingBody["stream_options"] = .object(["include_usage": .bool(true)]) }
+            do {
+                return try await HTTPTransport.postOpenAISSEStream(
+                    provider: "OpenAI", host: configuration.providers.openai.baseURL, endpoint: endpoint, body: streamingBody,
+                    timeout: timeout, headers: headers)
+            } catch {
+                // Some OpenAI-compatible servers reject `stream_options` with HTTP 400; fall back gracefully.
+                guard sentStreamOptions, String(describing: error).contains("HTTP 400") else { throw error }
+                includeStreamOptions.withLock { $0 = false }
+                streamingBody.removeValue(forKey: "stream_options")
+                return try await HTTPTransport.postOpenAISSEStream(
+                    provider: "OpenAI", host: configuration.providers.openai.baseURL, endpoint: endpoint, body: streamingBody,
+                    timeout: timeout, headers: headers)
+            }
         }
     }
 

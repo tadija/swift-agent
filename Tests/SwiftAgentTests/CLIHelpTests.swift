@@ -154,11 +154,26 @@ final class CLIHelpTests: XCTestCase {
             XCTAssertTrue(script.contains("completion"), "\(shell)")
             XCTAssertTrue(script.contains("update"), "\(shell)")
             XCTAssertTrue(script.contains(shell == .fish ? "stream" : "--stream"), "\(shell)")
+            for spec in CLICommandSpec.specs(sourceUpdateEnabled: true) {
+                XCTAssertTrue(script.contains(spec.name), "\(shell) missing command \(spec.name)")
+                for sub in spec.subcommands {
+                    XCTAssertTrue(script.contains(sub), "\(shell) missing subcommand \(spec.name) \(sub)")
+                }
+                for opt in spec.options {
+                    let needle = shell == .fish ? String(opt.dropFirst(2)) : opt
+                    XCTAssertTrue(script.contains(needle), "\(shell) missing option \(spec.name) \(opt)")
+                }
+            }
         }
         let withoutUpdate = ShellCompletion.generate(for: .zsh, executable: "scout", sourceUpdateEnabled: false)
         XCTAssertTrue(withoutUpdate.contains("#compdef scout"))
         XCTAssertFalse(withoutUpdate.contains("'update'"))
         XCTAssertEqual(AgentCLI.helpTarget(for: ["completion", "--help"]), "completion")
+        XCTAssertEqual(AgentCLI.helpTarget(for: ["clean", "--help"]), "clean")
+        XCTAssertTrue(
+            AgentCLI.commandHelpText(
+                for: "clean", agent: .generic, sourceUpdateEnabled: true, scaffoldingEnabled: true, help: CLIHelp()
+            ).contains("--dry-run"))
         XCTAssertEqual(AgentCLI.helpTarget(for: ["schedule", "status", "--help"]), "schedule")
         XCTAssertEqual(AgentCLI.helpTarget(for: ["schedule", "logs", "--help"]), "schedule")
     }

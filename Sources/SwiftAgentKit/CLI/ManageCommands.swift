@@ -9,11 +9,11 @@ extension AgentCLI {
         let skipped: [String]
     }
 
-    static func updateCommand(args: [String], agent: AgentDefinition, sourceUpdate: SourceUpdateConfiguration?) throws {
+    static func updateCommand(args: [String], agent: AgentDefinition, sourceUpdate: SourceUpdateConfiguration?) async throws {
         guard args.count == 1 else { throw AgentError.message("update takes no options") }
         guard let executable = Bundle.main.executableURL else { throw AgentError.message("Cannot resolve executable path") }
         if let sourceUpdate {
-            try SourceUpdater(configuration: sourceUpdate, agent: agent).update(executable: executable) { print($0) }
+            try await SourceUpdater(configuration: sourceUpdate, agent: agent).updateAsync(executable: executable) { print($0) }
         } else {
             throw AgentError.message("Self-update is unavailable for this agent; rebuild from its source package")
         }
@@ -37,6 +37,26 @@ extension AgentCLI {
         guard args.count == 1 else { throw AgentError.message("stop takes no options") }
         try runner.stop(at: directory)
         print("Cancellation requested.")
+    }
+
+    static func cleanCommand(args rawArgs: [String], directory: URL, runner: Runner) async throws {
+        let (format, remaining) = try CLIOptions.extractFormat(from: Array(rawArgs.dropFirst()))
+        let dryRun = remaining == ["--dry-run"]
+        guard remaining.isEmpty || dryRun else { throw AgentError.message("Use clean [--dry-run] [--format json]") }
+        let report = try await runner.cleanAsync(at: directory, dryRun: dryRun)
+        if format == .json {
+            print(try CLIOptions.encodeJSON(report))
+            return
+        }
+        let total = report.removedWorktrees.count + report.removedArtifacts.count
+        if total == 0 {
+            print("Workspace state is clean; no abandoned worktrees or artifacts found.")
+            return
+        }
+        let verb = dryRun ? "Would remove" : "Removed"
+        for path in report.removedWorktrees { print("\(verb) worktree: \(path)") }
+        for path in report.removedArtifacts { print("\(verb) artifact: \(path)") }
+        print("\(verb) \(report.removedWorktrees.count) worktree(s) and \(report.removedArtifacts.count) staging artifact(s).")
     }
 
     static func taskCommand(args rawArgs: [String], directory: URL, agent: AgentDefinition) throws {
@@ -123,7 +143,7 @@ extension AgentCLI {
         print(ShellCompletion.generate(for: shell, executable: agent.executableName, sourceUpdateEnabled: sourceUpdateEnabled))
     }
 
-    static func scheduleCommand(args rawArgs: [String], directory: URL, agent: AgentDefinition) throws {
+    static func scheduleCommand(args rawArgs: [String], directory: URL, agent: AgentDefinition) async throws {
         let args = CLIOptions.normalize(rawArgs)
         let scheduler = try Scheduler(agent: agent)
         if args.count >= 2 && args[1] == "list" {
@@ -143,7 +163,7 @@ extension AgentCLI {
         } else if args.count >= 2 && args[1] == "status" {
             let (format, remaining) = try CLIOptions.extractFormat(from: Array(args.dropFirst(2)))
             guard remaining.count <= 1 else { throw AgentError.message("Use schedule status [ID] [--format json]") }
-            let statuses = try scheduler.status(id: remaining.first)
+            let statuses = try await scheduler.statusAsync(id: remaining.first)
             if format == .json {
                 print(try CLIOptions.encodeJSON(statuses))
             } else if statuses.isEmpty {
@@ -169,13 +189,13 @@ extension AgentCLI {
             let content = try scheduler.logs(id, tail: tail)
             if content.isEmpty { print("No log output yet for schedule \(id).") } else { print(content) }
         } else if args.count == 3 && args[1] == "install" {
-            try scheduler.install(args[2])
+            try await scheduler.installAsync(args[2])
             print("Installed native schedule \(args[2]).")
         } else if args.count == 3 && args[1] == "uninstall" {
-            try scheduler.uninstall(args[2])
+            try await scheduler.uninstallAsync(args[2])
             print("Uninstalled native schedule \(args[2]).")
         } else if args.count == 3 && args[1] == "remove" {
-            try scheduler.remove(args[2])
+            try await scheduler.removeAsync(args[2])
             print("Removed schedule \(args[2]).")
         } else if args.count >= 6 && args[1] == "add" {
             guard let executable = Bundle.main.executableURL?.path else {

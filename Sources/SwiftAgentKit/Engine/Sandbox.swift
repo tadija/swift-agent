@@ -14,7 +14,10 @@ public enum SandboxMode: String, Codable, Sendable, CaseIterable {
 
 /// Optional OS-level filesystem/network sandboxing and container wrapping for harness and check subprocesses.
 enum Sandbox {
-    static let defaultDeniedHomeEntries = [".ssh", ".aws", ".gnupg", ".kube", ".netrc", ".config/gh", ".config/glab-cli"]
+    static let defaultDeniedHomeEntries = [
+        ".ssh", ".aws", ".gnupg", ".kube", ".netrc", ".config/gh", ".config/glab-cli", ".config/gcloud", ".azure", ".npmrc",
+        ".pypirc", ".docker/config.json",
+    ]
 
     private static func escapeSBPL(_ path: String) -> String {
         path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
@@ -99,11 +102,47 @@ enum Sandbox {
         return args
     }
 
+    /// Resolve host Git metadata directories referenced by a linked worktree `.git` file so `git` works inside containers.
+    static func linkedGitDirectories(for workspace: URL) -> [URL] {
+        let dotGit = workspace.appendingPathComponent(".git")
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dotGit.path, isDirectory: &isDir), !isDir.boolValue,
+            let raw = try? String(contentsOf: dotGit, encoding: .utf8)
+        else { return [] }
+        guard let line = raw.split(separator: "\n").first(where: { $0.hasPrefix("gitdir:") }) else { return [] }
+        let target = line.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { return [] }
+        let gitDir = URL(fileURLWithPath: target, relativeTo: workspace).standardizedFileURL.resolvingSymlinksInPath()
+        var mounts: [URL] = []
+        let commondirFile = gitDir.appendingPathComponent("commondir")
+        if let rel = try? String(contentsOf: commondirFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+            !rel.isEmpty
+        {
+            let commonDir = URL(fileURLWithPath: rel, relativeTo: gitDir).standardizedFileURL.resolvingSymlinksInPath()
+            mounts.append(commonDir)
+            if !gitDir.path.hasPrefix(commonDir.path + "/") && gitDir.path != commonDir.path { mounts.append(gitDir) }
+        } else {
+            mounts.append(gitDir)
+        }
+        return mounts
+    }
+
     static func containerArguments(
-        executable: String, arguments: [String], workspace: URL, image: String, denyNetwork: Bool = false
+        executable: String, arguments: [String], workspace: URL, image: String, denyNetwork: Bool = false,
+        extraMounts: [(host: URL, container: String)] = [], forwardedEnv: [String] = []
     ) -> [String] {
         let resolvedWorkspace = workspace.standardizedFileURL.resolvingSymlinksInPath().path
         var args = ["run", "--rm", "-i", "-v", "\(resolvedWorkspace):/workspace", "-w", "/workspace"]
+        var mountedPaths: Set<String> = [resolvedWorkspace]
+        for gitMount in linkedGitDirectories(for: workspace) {
+            let path = gitMount.path
+            if mountedPaths.insert(path).inserted { args += ["-v", "\(path):\(path)"] }
+        }
+        for mount in extraMounts {
+            let hostPath = mount.host.standardizedFileURL.resolvingSymlinksInPath().path
+            args += ["-v", "\(hostPath):\(mount.container)"]
+        }
+        for name in forwardedEnv where ProcessInfo.processInfo.environment[name] != nil { args += ["-e", name] }
         if denyNetwork { args += ["--network", "none"] }
         args.append(image)
         args.append(executable)
@@ -122,7 +161,8 @@ enum Sandbox {
 
     static func wrap(
         executable: String, arguments: [String], mode: SandboxMode, workspace: URL, extraWritablePaths: [URL] = [],
-        allowTempDirectory: Bool = true, deniedReadPaths: [URL]? = nil, denyNetwork: Bool = false, containerImage: String? = nil
+        allowTempDirectory: Bool = true, deniedReadPaths: [URL]? = nil, denyNetwork: Bool = false,
+        containerImage: String? = nil, containerMounts: [(host: URL, container: String)] = [], forwardedEnv: [String]? = nil
     ) throws -> (executable: String, arguments: [String]) {
         switch mode {
         case .off: return (executable, arguments)
@@ -137,7 +177,8 @@ enum Sandbox {
             return (
                 runtime,
                 containerArguments(
-                    executable: executable, arguments: arguments, workspace: workspace, image: image, denyNetwork: denyNetwork)
+                    executable: executable, arguments: arguments, workspace: workspace, image: image, denyNetwork: denyNetwork,
+                    extraMounts: containerMounts, forwardedEnv: forwardedEnv ?? ExecutionContext.sandboxEnv)
             )
         case .workspace, .strict:
             let readDenylist = deniedReadPaths ?? (mode == .strict ? defaultDeniedReadPaths() : [])

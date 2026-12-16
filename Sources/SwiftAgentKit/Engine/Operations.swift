@@ -36,10 +36,16 @@ public struct DiagnosticCheckResult: Sendable {
     public let output: String
 }
 
+public struct CleanupReport: Codable, Sendable, Equatable {
+    public let dryRun: Bool
+    public let removedWorktrees: [String]
+    public let removedArtifacts: [String]
+}
+
 extension Runner {
     /// Resolve the mission and probe every configured harness without executing an iteration.
     public func diagnose(at directory: URL) async throws -> WorkspaceDiagnostics {
-        let workspace = try Workspace(at: directory)
+        let workspace = try await Workspace.open(at: directory)
         let configuration = try Configuration.load(workspace: workspace, agent: agent)
         try configuration.validate(workspace: workspace)
         _ = try configuration.resolvedMission(workspace: workspace, agent: agent)
@@ -56,7 +62,7 @@ extension Runner {
     public func diagnoseChecks(
         at directory: URL, configuration: Configuration
     ) async throws -> (baseline: [DiagnosticCheckResult], verification: [DiagnosticCheckResult]) {
-        let root = (try? Workspace(at: directory).root) ?? directory
+        let root = (try? await Workspace.open(at: directory).root) ?? directory
         let runner = CommandRunner()
         let verificationCommands = configuration.verificationCommands(at: root)
         let baselineCommands = configuration.baseline ?? verificationCommands

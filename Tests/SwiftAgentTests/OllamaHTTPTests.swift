@@ -362,6 +362,90 @@ final class OllamaHTTPTests: XCTestCase {
         }
         XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 2.0)
     }
+
+    func testTransientTransportErrorsRetryAndOversizedResponseAborts() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockURLProtocol.self]
+        let attempts = Mutex(0)
+        MockURLProtocol.handler = { request, client, stub in
+            let current = attempts.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            if current < 3 {
+                client.urlProtocol(stub, didFailWithError: URLError(.networkConnectionLost))
+                return
+            }
+            client.urlProtocol(
+                stub, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(stub, didLoad: Data(#"{"recovered":true}"#.utf8))
+            client.urlProtocolDidFinishLoading(stub)
+        }
+        let result = try await HTTPTransport.post(
+            provider: "OpenAI", host: "http://127.0.0.1:8080/v1", endpoint: "chat/completions", body: [:], timeout: 5,
+            configuration: config, maxRetries: 3, baseDelay: 0.01)
+        XCTAssertEqual(attempts.withLock { $0 }, 3)
+        XCTAssertEqual(result["recovered"]?.boolValue, true)
+
+        // Verify oversized JSON response is rejected incrementally before decoding.
+        MockURLProtocol.handler = { request, client, stub in
+            client.urlProtocol(
+                stub, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                cacheStoragePolicy: .notAllowed)
+            let chunk = Data(repeating: UInt8(ascii: "a"), count: 1_048_576)
+            for _ in 0..<5 { client.urlProtocol(stub, didLoad: chunk) }
+            client.urlProtocolDidFinishLoading(stub)
+        }
+        await assertThrowsAsync {
+            try await HTTPTransport.post(
+                provider: "Ollama", host: "http://127.0.0.1:11434", endpoint: "api/show", body: [:], timeout: 5,
+                configuration: config, maxRetries: 0)
+        } verify: { error in
+            XCTAssertTrue(String(describing: error).contains("size limit"), "\(error)")
+        }
+    }
+
+    func testAnthropicSSEPreservesThinkingAndRedactedThinkingBlocks() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockURLProtocol.self]
+        MockURLProtocol.handler = { request, client, stub in
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!
+            client.urlProtocol(stub, didReceive: response, cacheStoragePolicy: .notAllowed)
+            let chunks = [
+                "event: message_start\ndata: " + #"{"type":"message_start","message":{"usage":{"input_tokens":50}}}"# + "\n\n",
+                "event: content_block_start\ndata: "
+                    + #"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"# + "\n\n",
+                "event: content_block_delta\ndata: "
+                    + #"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Step 1"}}"#
+                    + "\n\n",
+                "event: content_block_delta\ndata: "
+                    + #"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig_abc"}}"#
+                    + "\n\n",
+                "event: content_block_start\ndata: "
+                    + #"{"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"opaque"}}"#
+                    + "\n\n",
+                "event: content_block_start\ndata: "
+                    + #"{"type":"content_block_start","index":2,"content_block":{"type":"text","text":"Answer"}}"# + "\n\n",
+                "event: message_delta\ndata: " + #"{"type":"message_delta","usage":{"output_tokens":12}}"# + "\n\n",
+                "event: message_stop\ndata: " + #"{"type":"message_stop"}"# + "\n\n",
+            ]
+            for chunk in chunks { client.urlProtocol(stub, didLoad: Data(chunk.utf8)) }
+            client.urlProtocolDidFinishLoading(stub)
+        }
+        let result = try await HTTPTransport.postAnthropicSSEStream(
+            provider: "Anthropic", host: "http://127.0.0.1:8080/v1", endpoint: "messages", body: ["stream": true], timeout: 5,
+            configuration: config, maxRetries: 0)
+        let content = try XCTUnwrap(result["content"]?.arrayValue)
+        XCTAssertEqual(content.count, 3)
+        XCTAssertEqual(content[0]["type"]?.stringValue, "thinking")
+        XCTAssertEqual(content[0]["thinking"]?.stringValue, "Step 1")
+        XCTAssertEqual(content[0]["signature"]?.stringValue, "sig_abc")
+        XCTAssertEqual(content[1]["type"]?.stringValue, "redacted_thinking")
+        XCTAssertEqual(content[1]["data"]?.stringValue, "opaque")
+        XCTAssertEqual(content[2]["text"]?.stringValue, "Answer")
+    }
 }
 
 private final class MockURLProtocol: URLProtocol {

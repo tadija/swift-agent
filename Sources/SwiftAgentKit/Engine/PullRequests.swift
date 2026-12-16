@@ -13,9 +13,10 @@ struct PullRequests: @unchecked Sendable {
     var command: (([String], URL, TimeInterval) async throws -> CommandResult)?
     var provider: (any PullRequestProvider)?
 
-    static func resolveForge(_ configured: GitForge, repository: Workspace) -> GitForge {
+    static func resolveForgeAsync(_ configured: GitForge, repository: Workspace) async -> GitForge {
         guard configured == .auto else { return configured }
-        if let remote = try? repository.git(["remote", "get-url", "origin"]), remote.lowercased().contains("gitlab") {
+        if let remote = try? await repository.gitAsync(["remote", "get-url", "origin"]), remote.lowercased().contains("gitlab")
+        {
             return .gitlab
         }
         return .github
@@ -45,7 +46,7 @@ struct PullRequests: @unchecked Sendable {
             try await provider.check(repository: repository, timeout: timeout)
             return
         }
-        switch Self.resolveForge(forge, repository: repository) {
+        switch await Self.resolveForgeAsync(forge, repository: repository) {
         case .gitlab:
             _ = try await runCLI(
                 executable: "glab", environment: ["GIT_TERMINAL_PROMPT": "0", "NO_PROMPT": "1"], arguments: ["auth", "status"],
@@ -65,7 +66,7 @@ struct PullRequests: @unchecked Sendable {
             return try await provider.publish(
                 repository: repository, branch: branch, base: base, title: title, bodyFile: bodyFile, timeout: timeout)
         }
-        let resolved = Self.resolveForge(forge, repository: repository)
+        let resolved = await Self.resolveForgeAsync(forge, repository: repository)
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         let url: String
         switch resolved {

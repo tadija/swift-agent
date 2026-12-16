@@ -7,10 +7,82 @@ public struct ReviewResult: Codable, Sendable {
 }
 
 extension Harnesses {
+    /// Extract `--model NAME`, `--model=NAME`, or `-m NAME` from `harnessArgs["reviewer"]` for native HTTP providers.
+    static func parseNativeReviewerModel(from args: [String]) throws -> String? {
+        var model: String?
+        var index = 0
+        while index < args.count {
+            let token = args[index]
+            if token == "--model" || token == "-m" {
+                guard index + 1 < args.count else {
+                    throw AgentError.message("harnessArgs.reviewer option \(token) requires a model name")
+                }
+                let value = args[index + 1].trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !value.isEmpty else { throw AgentError.message("harnessArgs.reviewer model must not be empty") }
+                model = value
+                index += 2
+            } else if token.hasPrefix("--model=") {
+                let value = String(token.dropFirst("--model=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !value.isEmpty else { throw AgentError.message("harnessArgs.reviewer model must not be empty") }
+                model = value
+                index += 1
+            } else {
+                throw AgentError.message(
+                    "Unsupported harnessArgs.reviewer option '\(token)' for native HTTP provider; only --model/-m is supported")
+            }
+        }
+        return model
+    }
+
+    private static func stripModelFlag(from args: [String]) -> [String] {
+        var result: [String] = []
+        var index = 0
+        while index < args.count {
+            let token = args[index]
+            if token == "--model" || token == "-m" {
+                index += min(2, args.count - index)
+            } else if token.hasPrefix("--model=") {
+                index += 1
+            } else {
+                result.append(token)
+                index += 1
+            }
+        }
+        return result
+    }
+
+    private static func containsModelFlag(_ args: [String]) -> Bool {
+        args.contains { $0 == "--model" || $0 == "-m" || $0.hasPrefix("--model=") }
+    }
+
     public static func selectReviewer(configuration: Configuration, directory: URL) async throws -> (any HarnessAdapter)? {
         guard let name = configuration.reviewer else { return nil }
         var single = configuration
         single.executor = [name]
+        let reviewerExtra = configuration.harnessArgs["reviewer"] ?? []
+        if !reviewerExtra.isEmpty {
+            switch name {
+            case "ollama":
+                if let model = try parseNativeReviewerModel(from: reviewerExtra) { single.providers.ollama.model = model }
+            case "openai":
+                if let model = try parseNativeReviewerModel(from: reviewerExtra) { single.providers.openai.model = model }
+            case "anthropic":
+                if let model = try parseNativeReviewerModel(from: reviewerExtra) { single.providers.anthropic.model = model }
+            default:
+                if var customCommand = single.tools[name] {
+                    let insertIndex =
+                        customCommand.firstIndex(where: {
+                            $0.contains("{prompt}") || $0.contains("{prompt_file}") || $0 == "{stdin}"
+                        }) ?? customCommand.count
+                    customCommand.insert(contentsOf: reviewerExtra, at: insertIndex)
+                    single.tools[name] = customCommand
+                } else {
+                    var base = single.harnessArgs[name] ?? []
+                    if containsModelFlag(reviewerExtra) { base = stripModelFlag(from: base) }
+                    single.harnessArgs[name] = base + reviewerExtra
+                }
+            }
+        }
         return try await select(configuration: single, directory: directory)
     }
 }
@@ -105,7 +177,8 @@ extension Runner {
                     at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try WorkspaceFiles.copy(input, to: target)
             }
-            let before = try WorkspaceFiles.inventory(directory, excludingMetadata: false)
+            var reviewCache: WorkspaceFiles.InventoryCache? = WorkspaceFiles.InventoryCache()
+            let before = try WorkspaceFiles.inventory(directory, excludingMetadata: false, cache: &reviewCache)
             let checks = record.checks.map { "\($0.command): exit \($0.status)\n\($0.output.suffix(8000))" }.joined(
                 separator: "\n")
             let prompt = agent.templates.renderKnown(
@@ -122,7 +195,7 @@ extension Runner {
             _ = try ExecutionContext.remaining(until: deadline)
             guard !response.timedOut else { throw AgentError.timedOut }
             guard response.status == 0 else { throw AgentError.message("Reviewer exited \(response.status)") }
-            guard try WorkspaceFiles.inventory(directory, excludingMetadata: false) == before else {
+            guard try WorkspaceFiles.inventory(directory, excludingMetadata: false, cache: &reviewCache) == before else {
                 throw AgentError.message("Reviewer modified its evaluation workspace")
             }
             let verdict = try Self.decodeVerdict(from: response.stdout)

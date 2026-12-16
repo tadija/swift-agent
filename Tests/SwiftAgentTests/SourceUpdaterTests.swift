@@ -255,4 +255,28 @@ final class SourceUpdaterTests: XCTestCase {
             }
         }
     }
+
+    func testUpdateAsyncReplacesExecutableViaAsyncProcessSeam() async throws {
+        let root = files.temporaryDirectory.appendingPathComponent("source-update-async-" + UUID().uuidString)
+        try files.createDirectory(at: root, withIntermediateDirectories: false)
+        defer {
+            try? files.removeItem(at: root)
+            CLISignals.requested = 0
+        }
+        let destination = root.appendingPathComponent("fixture")
+        let build = root.appendingPathComponent("build")
+        try files.createDirectory(at: build, withIntermediateDirectories: false)
+        for (url, value) in [(destination, "old binary"), (build.appendingPathComponent("fixture"), "new binary")] {
+            try Data(value.utf8).write(to: url)
+            try files.setAttributes([.posixPermissions: 0o751], ofItemAtPath: url.path)
+        }
+        let updater = SourceUpdater(
+            configuration: try .init(repository: "file:///trusted/source", reference: "refs/tags/v1"), agent: agent)
+        var messages: [String] = []
+        try await updater.updateAsync(executable: destination, onProgress: { messages.append($0) }) { args, _ in
+            self.result(args, build)
+        }
+        XCTAssertTrue(messages.contains { $0.contains("Fixture Agent 1.0.0") })
+        XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), "new binary")
+    }
 }

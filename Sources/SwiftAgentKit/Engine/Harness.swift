@@ -8,15 +8,34 @@ public protocol HarnessAdapter: Sendable {
 
 /// Each invocation is a new process; custom arguments never pass through a shell.
 struct CommandAdapter: HarnessAdapter {
+    /// Delivery mechanism used when a prompt exceeds `argvPromptByteLimit` to avoid `ARG_MAX` / `E2BIG`.
+    enum LargePromptFallback: Sendable, Equatable {
+        case stdin([String])
+        case promptFile([String])
+        case streamJSON([String])
+
+        var arguments: [String] {
+            switch self {
+            case .stdin(let args), .promptFile(let args), .streamJSON(let args): return args
+            }
+        }
+    }
+
+    /// Threshold (bytes) above which built-in harnesses switch from argv to a large-prompt fallback to avoid E2BIG.
+    static let defaultArgvPromptByteLimit = 65_536
+
     let name: String
     let arguments: [String]
     let helpArguments: [String]?
     let requiredFlags: [String]?
     let capturesFinalMessage: Bool
     let isCustom: Bool
+    let largePromptFallback: LargePromptFallback?
+    let argvPromptByteLimit: Int
     init(
         name: String, arguments: [String], helpArguments: [String]? = nil, requiredFlags: [String]? = nil,
-        capturesFinalMessage: Bool = false, isCustom: Bool = false
+        capturesFinalMessage: Bool = false, isCustom: Bool = false, largePromptFallback: LargePromptFallback? = nil,
+        argvPromptByteLimit: Int = CommandAdapter.defaultArgvPromptByteLimit
     ) {
         self.name = name
         self.arguments = arguments
@@ -24,6 +43,8 @@ struct CommandAdapter: HarnessAdapter {
         self.requiredFlags = requiredFlags
         self.capturesFinalMessage = capturesFinalMessage
         self.isCustom = isCustom
+        self.largePromptFallback = largePromptFallback
+        self.argvPromptByteLimit = argvPromptByteLimit
     }
     func detect(in directory: URL) async throws {
         if isCustom {
@@ -48,23 +69,80 @@ struct CommandAdapter: HarnessAdapter {
         }
     }
     func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult {
-        let message =
-            capturesFinalMessage
-            ? FileManager.default.temporaryDirectory.appendingPathComponent("swag-" + name + "-" + UUID().uuidString) : nil
+        let isContainer = ExecutionContext.sandboxMode == .container
+        let activeFallback: LargePromptFallback? = (prompt.utf8.count > argvPromptByteLimit) ? largePromptFallback : nil
+        let activeArguments = activeFallback?.arguments ?? arguments
+        let usesPromptFile = activeArguments.contains { $0.contains("{prompt_file}") }
+        let usesStdinSentinel = activeArguments.contains("{stdin}")
+
+        let containerStage: URL?
+        if isContainer && (capturesFinalMessage || usesPromptFile) {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("swag-container-" + UUID().uuidString)
+            try FileManager.default.createDirectory(
+                at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            containerStage = dir
+        } else {
+            containerStage = nil
+        }
+        defer { if let containerStage { try? FileManager.default.removeItem(at: containerStage) } }
+
+        let message: URL?
+        if capturesFinalMessage {
+            let base = containerStage ?? FileManager.default.temporaryDirectory
+            message = base.appendingPathComponent("swag-" + name + "-" + UUID().uuidString)
+        } else {
+            message = nil
+        }
         defer { if let message { try? FileManager.default.removeItem(at: message) } }
-        let expanded = arguments.map { argument in
-            argument.components(separatedBy: "{prompt}").map { part in
-                let value = part.replacingOccurrences(of: "{cwd}", with: cwd.path)
-                return message.map { value.replacingOccurrences(of: "{output}", with: $0.path) } ?? value
+
+        let promptFile: URL?
+        if usesPromptFile {
+            let base = containerStage ?? FileManager.default.temporaryDirectory
+            let url = base.appendingPathComponent("swag-prompt-" + UUID().uuidString + ".md")
+            guard FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+                throw AgentError.message("Cannot create temporary prompt file")
+            }
+            try Data(prompt.utf8).write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            promptFile = url
+        } else {
+            promptFile = nil
+        }
+        defer { if let promptFile { try? FileManager.default.removeItem(at: promptFile) } }
+
+        let stdinData: Data?
+        switch activeFallback {
+        case .stdin: stdinData = Data(prompt.utf8)
+        case .streamJSON: stdinData = try Self.encodeStreamJSONUserEvent(prompt)
+        case .promptFile, .none: stdinData = usesStdinSentinel ? Data(prompt.utf8) : nil
+        }
+        let effectiveCwdPath = isContainer ? "/workspace" : cwd.path
+        let effectiveOutputPath = message.map { isContainer ? "/swag-io/" + $0.lastPathComponent : $0.path }
+        let effectivePromptFilePath = promptFile.map { isContainer ? "/swag-io/" + $0.lastPathComponent : $0.path }
+        let expanded: [String] = activeArguments.compactMap { argument in
+            if argument == "{stdin}" { return nil }
+            return argument.components(separatedBy: "{prompt}").map { part in
+                var value = part.replacingOccurrences(of: "{cwd}", with: effectiveCwdPath)
+                if let effectiveOutputPath { value = value.replacingOccurrences(of: "{output}", with: effectiveOutputPath) }
+                if let effectivePromptFilePath {
+                    value = value.replacingOccurrences(of: "{prompt_file}", with: effectivePromptFilePath)
+                }
+                return value
             }.joined(separator: prompt)
         }
         let extraWritable = message.map { [$0.deletingLastPathComponent()] } ?? []
+        let containerMounts = containerStage.map { [($0, "/swag-io")] } ?? []
         let wrapped = try Sandbox.wrap(
             executable: "/usr/bin/env", arguments: expanded, mode: ExecutionContext.sandboxMode, workspace: cwd,
-            extraWritablePaths: extraWritable)
+            extraWritablePaths: extraWritable, containerMounts: containerMounts)
         let result = try await CommandRunner().runAsync(
-            wrapped.executable, wrapped.arguments, cwd: cwd, timeout: timeout, streamOutput: true)
+            wrapped.executable, wrapped.arguments, cwd: cwd, timeout: timeout, streamOutput: true, stdinData: stdinData)
         let usage = result.usage ?? Self.parseUsage(from: result.stdout, stderr: result.stderr)
+        if case .streamJSON = activeFallback, let decoded = Self.parseStreamJSONResponse(from: result.stdout) {
+            return CommandResult(
+                status: result.status, output: decoded, stdout: decoded, stderr: result.stderr, timedOut: result.timedOut,
+                outputTruncated: result.outputTruncated, outputIsUTF8: result.outputIsUTF8, usage: usage)
+        }
         guard let message, let final = try? String(contentsOf: message, encoding: .utf8) else {
             return CommandResult(
                 status: result.status, output: result.output, stdout: result.stdout, stderr: result.stderr,
@@ -75,14 +153,36 @@ struct CommandAdapter: HarnessAdapter {
             status: result.status, output: final, stdout: final, stderr: result.stderr, timedOut: result.timedOut, usage: usage)
     }
 
+    static func encodeStreamJSONUserEvent(_ prompt: String) throws -> Data {
+        let payload: [String: Any] = ["event": "user", "message": ["content": prompt]]
+        var data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+        data.append(0x0A)
+        return data
+    }
+
+    /// Extract the final response text from `agy --output-format stream-json` NDJSON output.
+    static func parseStreamJSONResponse(from stdout: String) -> String? {
+        for line in stdout.split(separator: "\n").reversed() {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.hasPrefix("{"), let obj = try? JSONValue.decodeObject(from: Data(trimmed.utf8)) else { continue }
+            if obj["event"]?.stringValue == "result", let result = obj["result"]?.objectValue,
+                let response = result["response"]?.stringValue
+            {
+                return response
+            }
+        }
+        return nil
+    }
+
     /// Best-effort extraction of token usage from JSON or summary lines emitted by CLI harnesses.
     static func parseUsage(from stdout: String, stderr: String = "") -> TokenUsage? {
         func extractFromObject(_ object: [String: JSONValue]) -> TokenUsage? {
-            let source = object["usage"]?.objectValue ?? object
+            let container = object["result"]?.objectValue ?? object
+            let source = container["usage"]?.objectValue ?? container
             let input = source["input_tokens"]?.intValue ?? source["prompt_tokens"]?.intValue
             let output = source["output_tokens"]?.intValue ?? source["completion_tokens"]?.intValue
             guard input != nil || output != nil else { return nil }
-            let turns = object["num_turns"]?.intValue ?? object["turns"]?.intValue ?? 1
+            let turns = container["num_turns"]?.intValue ?? container["turns"]?.intValue ?? 1
             return TokenUsage(inputTokens: input ?? 0, outputTokens: output ?? 0, turns: max(1, turns))
         }
         for candidate in [stdout, stderr] where !candidate.isEmpty {
@@ -138,38 +238,51 @@ public enum Harnesses {
     }
 
     public static func builtins(yolo: Bool, configuration: Configuration = Configuration()) -> [any HarnessAdapter] {
+        func extra(_ name: String) -> [String] { configuration.harnessArgs[name] ?? [] }
         let codex =
             yolo
             ? ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox"]
             : ["codex", "--ask-for-approval", "never", "exec", "--sandbox", "workspace-write"]
         let codexFlags = yolo ? ["--dangerously-bypass-approvals-and-sandbox"] : ["--sandbox"]
+        let claudeModeFlags = yolo ? ["--dangerously-skip-permissions"] : ["--permission-mode", "acceptEdits"]
+        let piYoloFlags = yolo ? ["--approve"] : []
+        let opencodeYoloFlags = yolo ? ["--auto"] : []
+        let agyModeFlags = yolo ? ["--dangerously-skip-permissions"] : ["--mode", "accept-edits"]
+        let copilotModeFlags = yolo ? ["--yolo"] : ["--allow-tool", "write"]
         return [
             CommandAdapter(
-                name: "codex", arguments: codex + ["--cd", "{cwd}", "--output-last-message", "{output}", "{prompt}"],
+                name: "codex",
+                arguments: codex + extra("codex") + ["--cd", "{cwd}", "--output-last-message", "{output}", "{prompt}"],
                 helpArguments: ["codex", "--ask-for-approval", "never", "exec", "--help"],
-                requiredFlags: codexFlags + ["--cd", "--output-last-message"], capturesFinalMessage: true),
+                requiredFlags: codexFlags + ["--cd", "--output-last-message"], capturesFinalMessage: true,
+                largePromptFallback: .stdin(
+                    codex + extra("codex") + ["--cd", "{cwd}", "--output-last-message", "{output}", "-"])),
             CommandAdapter(
-                name: "claude",
-                arguments: ["claude", "--print"]
-                    + (yolo ? ["--dangerously-skip-permissions"] : ["--permission-mode", "acceptEdits"]) + ["{prompt}"]),
+                name: "claude", arguments: ["claude", "--print"] + claudeModeFlags + extra("claude") + ["{prompt}"],
+                requiredFlags: ["--print"] + claudeModeFlags.filter { $0.hasPrefix("--") },
+                largePromptFallback: .stdin(["claude", "--print"] + claudeModeFlags + extra("claude"))),
             CommandAdapter(
-                name: "pi", arguments: ["pi", "--print", "--no-session"] + (yolo ? ["--approve"] : []) + ["{prompt}"]),
+                name: "pi", arguments: ["pi", "--print", "--no-session"] + piYoloFlags + extra("pi") + ["{prompt}"],
+                requiredFlags: ["--print", "--no-session"] + piYoloFlags,
+                largePromptFallback: .stdin(["pi", "--print", "--no-session"] + piYoloFlags + extra("pi"))),
             CommandAdapter(
-                name: "opencode", arguments: ["opencode", "run"] + (yolo ? ["--auto"] : []) + ["{prompt}"],
-                helpArguments: ["opencode", "run", "--help"]),
+                name: "opencode", arguments: ["opencode", "run"] + opencodeYoloFlags + extra("opencode") + ["{prompt}"],
+                helpArguments: ["opencode", "run", "--help"], requiredFlags: opencodeYoloFlags,
+                largePromptFallback: .promptFile(
+                    ["opencode", "run"] + opencodeYoloFlags + extra("opencode") + [
+                        "--file", "{prompt_file}", "Follow all instructions in the attached prompt file.",
+                    ])),
             CommandAdapter(
-                name: "gemini", arguments: ["gemini", "--approval-mode", yolo ? "yolo" : "auto_edit", "--prompt", "{prompt}"],
-                requiredFlags: ["--approval-mode", "--prompt", yolo ? "yolo" : "auto_edit"]),
-            CommandAdapter(
-                name: "agy",
-                arguments: ["agy"] + (yolo ? ["--dangerously-skip-permissions"] : ["--mode", "accept-edits"]) + [
-                    "--print", "{prompt}",
-                ], requiredFlags: (yolo ? ["--dangerously-skip-permissions"] : ["--mode", "accept-edits"]) + ["--print"]),
+                name: "agy", arguments: ["agy"] + agyModeFlags + extra("agy") + ["--print", "{prompt}"],
+                requiredFlags: agyModeFlags.filter { $0.hasPrefix("--") } + ["--print"],
+                largePromptFallback: .streamJSON(
+                    ["agy"] + agyModeFlags + extra("agy") + ["--input-format", "stream-json", "--output-format", "stream-json"])
+            ),
             CommandAdapter(
                 name: "copilot",
-                arguments: ["copilot", "--silent"] + (yolo ? ["--yolo"] : ["--allow-tool", "write"]) + [
-                    "--prompt", "{prompt}",
-                ], requiredFlags: ["--silent", yolo ? "--yolo" : "--allow-tool", "--prompt"]),
+                arguments: ["copilot", "--silent"] + copilotModeFlags + extra("copilot") + ["--prompt", "{prompt}"],
+                requiredFlags: ["--silent"] + copilotModeFlags.filter { $0.hasPrefix("--") } + ["--prompt"],
+                largePromptFallback: .stdin(["copilot", "--silent"] + copilotModeFlags + extra("copilot"))),
             OllamaAdapter(configuration: configuration),
         ]
     }
@@ -223,7 +336,7 @@ public enum Harnesses {
         }
         if let adapter = await selectFirstAvailable(from: adapters, directory: directory) { return adapter }
         throw AgentError.message(
-            "Install Codex, Claude Code, Pi, OpenCode, Gemini, Antigravity or Copilot, or configure Ollama, OpenAI, Anthropic or a custom harness"
+            "Install Codex, Claude Code, Pi, OpenCode, Antigravity or Copilot, or configure Ollama, OpenAI, Anthropic or a custom harness"
         )
     }
 

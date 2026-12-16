@@ -71,6 +71,7 @@ public enum ExecutionContext {
     @TaskLocal static var onOutput: (@Sendable (String) -> Void)?
     @TaskLocal static var sandboxMode: SandboxMode = .off
     @TaskLocal static var sandboxImage: String?
+    @TaskLocal static var sandboxEnv: [String] = []
     public static var isCancellationRequested: Bool {
         Task.isCancelled || (cancellationNotifier?.isCancelled == true) || isRequested()
             || stopFile.map { FileManager.default.fileExists(atPath: $0.path) } == true
@@ -104,9 +105,10 @@ public struct CommandResult: Sendable {
     public let outputTruncated: Bool
     public let outputIsUTF8: Bool
     public let usage: TokenUsage?
+    public let transcript: String?
     public init(
         status: Int32, output: String, stdout: String? = nil, stderr: String = "", timedOut: Bool,
-        outputTruncated: Bool = false, outputIsUTF8: Bool = true, usage: TokenUsage? = nil
+        outputTruncated: Bool = false, outputIsUTF8: Bool = true, usage: TokenUsage? = nil, transcript: String? = nil
     ) {
         self.status = status
         self.output = output
@@ -116,6 +118,53 @@ public struct CommandResult: Sendable {
         self.outputTruncated = outputTruncated
         self.outputIsUTF8 = outputIsUTF8
         self.usage = usage
+        self.transcript = transcript
+    }
+}
+
+/// Incrementally decodes UTF-8 byte chunks without corrupting multi-byte scalars split across reads.
+struct UTF8ChunkDecoder: Sendable {
+    private var pending = Data()
+
+    mutating func decode(_ chunk: Data) -> String {
+        guard !chunk.isEmpty else { return "" }
+        pending.append(chunk)
+        let trailing = Self.incompleteTrailingByteCount(in: pending)
+        let completeCount = pending.count - trailing
+        guard completeCount > 0 else { return "" }
+        let complete = pending.prefix(completeCount)
+        pending.removeFirst(completeCount)
+        return String(decoding: complete, as: UTF8.self)
+    }
+
+    mutating func finish() -> String {
+        guard !pending.isEmpty else { return "" }
+        let remainder = pending
+        pending.removeAll(keepingCapacity: false)
+        return String(decoding: remainder, as: UTF8.self)
+    }
+
+    private static func incompleteTrailingByteCount(in data: Data) -> Int {
+        guard !data.isEmpty else { return 0 }
+        let inspectCount = min(3, data.count)
+        let tail = Array(data.suffix(inspectCount))
+        for offset in 1...inspectCount {
+            let byte = tail[tail.count - offset]
+            if byte & 0x80 == 0 { return 0 }  // ASCII ends cleanly
+            if byte & 0xC0 == 0x80 { continue }  // Continuation byte; keep scanning back for lead byte
+            let expectedLength: Int
+            if byte & 0xE0 == 0xC0 {
+                expectedLength = 2
+            } else if byte & 0xF0 == 0xE0 {
+                expectedLength = 3
+            } else if byte & 0xF8 == 0xF0 {
+                expectedLength = 4
+            } else {
+                return 0  // Invalid lead byte; let UTF-8 decoder emit replacement
+            }
+            return offset < expectedLength ? offset : 0
+        }
+        return 0
     }
 }
 
@@ -144,53 +193,156 @@ public final class CommandRunner: Sendable {
         return (String(decoding: data, as: UTF8.self), size > limit, String(data: data, encoding: .utf8) != nil)
     }
 
-    public func run(
-        _ executable: String, _ arguments: [String], cwd: URL, timeout: TimeInterval = 1800,
-        environment: [String: String] = [:], cancellable: Bool = true, streamOutput: Bool = false
-    ) throws -> CommandResult {
-        let stdoutFile = try createOutputFile()
-        defer { try? FileManager.default.removeItem(at: stdoutFile.url) }
-        defer { try? stdoutFile.handle.close() }
-        let stderrFile = try createOutputFile()
-        defer { try? FileManager.default.removeItem(at: stderrFile.url) }
-        defer { try? stderrFile.handle.close() }
-        let outputCallback = streamOutput ? ExecutionContext.onOutput : nil
-        let stdoutReader = outputCallback != nil ? try? FileHandle(forReadingFrom: stdoutFile.url) : nil
-        let stderrReader = outputCallback != nil ? try? FileHandle(forReadingFrom: stderrFile.url) : nil
-        defer {
-            try? stdoutReader?.close()
-            try? stderrReader?.close()
+    private func openInputDescriptor(stdinData: Data?) throws -> (fd: Int32, tempURL: URL?) {
+        guard let stdinData else {
+            let input = open("/dev/null", O_RDONLY | O_CLOEXEC)
+            guard input >= 0 else { throw AgentError.message("Cannot open /dev/null") }
+            return (input, nil)
         }
-        func drainStreams() {
-            guard let callback = outputCallback else { return }
-            for reader in [stdoutReader, stderrReader].compactMap({ $0 }) {
-                while let chunk = try? reader.read(upToCount: 16384), !chunk.isEmpty {
-                    callback(String(decoding: chunk, as: UTF8.self))
+        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("swag-stdin-" + UUID().uuidString)
+        guard FileManager.default.createFile(atPath: temporary.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        else { throw AgentError.message("Cannot create stdin buffer file") }
+        do {
+            try stdinData.write(to: temporary, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
+            let input = open(temporary.path, O_RDONLY | O_CLOEXEC)
+            guard input >= 0 else {
+                throw AgentError.message("Cannot open stdin buffer file: \(String(cString: strerror(errno)))")
+            }
+            return (input, temporary)
+        } catch {
+            try? FileManager.default.removeItem(at: temporary)
+            throw error
+        }
+    }
+
+    private struct SpawnedProcess {
+        let pid: pid_t
+        let stdoutURL: URL
+        let stderrURL: URL
+    }
+
+    private struct LiveStreamDrainer {
+        let callback: @Sendable (String) -> Void
+        var stdoutReader: FileHandle?
+        var stderrReader: FileHandle?
+        var stdoutDecoder = UTF8ChunkDecoder()
+        var stderrDecoder = UTF8ChunkDecoder()
+
+        init(stdoutURL: URL, stderrURL: URL, callback: @escaping @Sendable (String) -> Void) {
+            self.callback = callback
+            self.stdoutReader = try? FileHandle(forReadingFrom: stdoutURL)
+            self.stderrReader = try? FileHandle(forReadingFrom: stderrURL)
+        }
+
+        mutating func drain(flush: Bool = false) {
+            if let stdoutReader {
+                while let chunk = try? stdoutReader.read(upToCount: 16384), !chunk.isEmpty {
+                    let decoded = stdoutDecoder.decode(chunk)
+                    if !decoded.isEmpty { callback(decoded) }
+                }
+                if flush {
+                    let tail = stdoutDecoder.finish()
+                    if !tail.isEmpty { callback(tail) }
+                }
+            }
+            if let stderrReader {
+                while let chunk = try? stderrReader.read(upToCount: 16384), !chunk.isEmpty {
+                    let decoded = stderrDecoder.decode(chunk)
+                    if !decoded.isEmpty { callback(decoded) }
+                }
+                if flush {
+                    let tail = stderrDecoder.finish()
+                    if !tail.isEmpty { callback(tail) }
                 }
             }
         }
-        let input = open("/dev/null", O_RDONLY | O_CLOEXEC)
-        guard input >= 0 else { throw AgentError.message("Cannot open /dev/null") }
-        defer { close(input) }
+
+        mutating func close() {
+            try? stdoutReader?.close()
+            try? stderrReader?.close()
+            stdoutReader = nil
+            stderrReader = nil
+        }
+    }
+
+    private func spawnProcess(
+        _ executable: String, _ arguments: [String], cwd: URL, environment: [String: String], stdinData: Data?
+    ) throws -> SpawnedProcess {
+        let stdoutFile = try createOutputFile()
+        let stderrFile: (url: URL, handle: FileHandle)
+        do { stderrFile = try createOutputFile() } catch {
+            try? stdoutFile.handle.close()
+            try? FileManager.default.removeItem(at: stdoutFile.url)
+            throw error
+        }
+        let inputSpec: (fd: Int32, tempURL: URL?)
+        do { inputSpec = try openInputDescriptor(stdinData: stdinData) } catch {
+            try? stdoutFile.handle.close()
+            try? stderrFile.handle.close()
+            try? FileManager.default.removeItem(at: stdoutFile.url)
+            try? FileManager.default.removeItem(at: stderrFile.url)
+            throw error
+        }
         let inherited = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("GIT_") }
         let environmentValues = inherited.merging(environment) { _, new in new }.map { "\($0.key)=\($0.value)" }
         let argumentPointers = ([executable] + arguments).map { strdup($0) } + [nil]
         let environmentPointers = environmentValues.map { strdup($0) } + [nil]
-        defer {
-            argumentPointers.forEach { free($0) }
-            environmentPointers.forEach { free($0) }
-        }
         var pid: pid_t = 0
         let spawnResult = argumentPointers.withUnsafeBufferPointer { argv in
             environmentPointers.withUnsafeBufferPointer { envp in
                 swift_agent_spawn(
-                    executable, argv.baseAddress!, envp.baseAddress!, cwd.path, input, stdoutFile.handle.fileDescriptor,
+                    executable, argv.baseAddress!, envp.baseAddress!, cwd.path, inputSpec.fd, stdoutFile.handle.fileDescriptor,
                     stderrFile.handle.fileDescriptor, &pid)
             }
         }
+        argumentPointers.forEach { free($0) }
+        environmentPointers.forEach { free($0) }
+        close(inputSpec.fd)
+        if let tempURL = inputSpec.tempURL { try? FileManager.default.removeItem(at: tempURL) }
+        try? stdoutFile.handle.close()
+        try? stderrFile.handle.close()
         guard spawnResult == 0 else {
+            try? FileManager.default.removeItem(at: stdoutFile.url)
+            try? FileManager.default.removeItem(at: stderrFile.url)
             throw AgentError.message("Cannot launch \(executable): \(String(cString: strerror(spawnResult)))")
         }
+        return SpawnedProcess(pid: pid, stdoutURL: stdoutFile.url, stderrURL: stderrFile.url)
+    }
+
+    private func buildResult(stdoutURL: URL, stderrURL: URL, rawStatus: Int32, timedOut: Bool) throws -> CommandResult {
+        let stdoutStream = try readTail(of: stdoutURL)
+        let stderrStream = try readTail(of: stderrURL)
+        let combined: String
+        if stderrStream.text.isEmpty {
+            combined = stdoutStream.text
+        } else if stdoutStream.text.isEmpty {
+            combined = stderrStream.text
+        } else {
+            combined = stdoutStream.text + (stdoutStream.text.hasSuffix("\n") ? "" : "\n") + stderrStream.text
+        }
+        let exitCode: Int32 = (rawStatus & 0x7f) == 0 ? (rawStatus >> 8) & 0xff : 128 + (rawStatus & 0x7f)
+        return CommandResult(
+            status: exitCode, output: combined, stdout: stdoutStream.text, stderr: stderrStream.text, timedOut: timedOut,
+            outputTruncated: stdoutStream.truncated || stderrStream.truncated,
+            outputIsUTF8: stdoutStream.isUTF8 && stderrStream.isUTF8)
+    }
+
+    public func run(
+        _ executable: String, _ arguments: [String], cwd: URL, timeout: TimeInterval = 1800,
+        environment: [String: String] = [:], cancellable: Bool = true, streamOutput: Bool = false, stdinData: Data? = nil
+    ) throws -> CommandResult {
+        let spawned = try spawnProcess(executable, arguments, cwd: cwd, environment: environment, stdinData: stdinData)
+        defer {
+            try? FileManager.default.removeItem(at: spawned.stdoutURL)
+            try? FileManager.default.removeItem(at: spawned.stderrURL)
+        }
+        let pid = spawned.pid
+        let outputCallback = streamOutput ? ExecutionContext.onOutput : nil
+        var drainer = outputCallback.map {
+            LiveStreamDrainer(stdoutURL: spawned.stdoutURL, stderrURL: spawned.stderrURL, callback: $0)
+        }
+        defer { drainer?.close() }
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         var expired = false
         var status: Int32 = 0
@@ -208,7 +360,7 @@ public final class CommandRunner: Sendable {
             var pollInterval: TimeInterval = 0.002
         #endif
         while true {
-            drainStreams()
+            drainer?.drain()
             let waited = waitpid(pid, &status, WNOHANG)
             if waited == pid { break }
             if waited == -1 {
@@ -243,62 +395,17 @@ public final class CommandRunner: Sendable {
         }
         // Clean up ordinary background children even after the main command exited.
         kill(-pid, SIGKILL)
-        drainStreams()
-        let stdoutStream = try readTail(of: stdoutFile.url)
-        let stderrStream = try readTail(of: stderrFile.url)
-        let combined: String
-        if stderrStream.text.isEmpty {
-            combined = stdoutStream.text
-        } else if stdoutStream.text.isEmpty {
-            combined = stderrStream.text
-        } else {
-            combined = stdoutStream.text + (stdoutStream.text.hasSuffix("\n") ? "" : "\n") + stderrStream.text
-        }
-        let exitCode: Int32 = (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
-        return CommandResult(
-            status: exitCode, output: combined, stdout: stdoutStream.text, stderr: stderrStream.text, timedOut: expired,
-            outputTruncated: stdoutStream.truncated || stderrStream.truncated,
-            outputIsUTF8: stdoutStream.isUTF8 && stderrStream.isUTF8)
+        drainer?.drain(flush: true)
+        return try buildResult(stdoutURL: spawned.stdoutURL, stderrURL: spawned.stderrURL, rawStatus: status, timedOut: expired)
     }
 
     /// Non-blocking Swift Concurrency subprocess execution using event-driven exit/timer sources.
     public func runAsync(
         _ executable: String, _ arguments: [String], cwd: URL, timeout: TimeInterval = 1800,
-        environment: [String: String] = [:], cancellable: Bool = true, streamOutput: Bool = false
+        environment: [String: String] = [:], cancellable: Bool = true, streamOutput: Bool = false, stdinData: Data? = nil
     ) async throws -> CommandResult {
-        let stdoutFile = try createOutputFile()
-        let stderrFile = try createOutputFile()
-        let input = open("/dev/null", O_RDONLY | O_CLOEXEC)
-        guard input >= 0 else {
-            try? stdoutFile.handle.close()
-            try? stderrFile.handle.close()
-            try? FileManager.default.removeItem(at: stdoutFile.url)
-            try? FileManager.default.removeItem(at: stderrFile.url)
-            throw AgentError.message("Cannot open /dev/null")
-        }
-        let inherited = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("GIT_") }
-        let environmentValues = inherited.merging(environment) { _, new in new }.map { "\($0.key)=\($0.value)" }
-        let argumentPointers = ([executable] + arguments).map { strdup($0) } + [nil]
-        let environmentPointers = environmentValues.map { strdup($0) } + [nil]
-        var pid: pid_t = 0
-        let spawnResult = argumentPointers.withUnsafeBufferPointer { argv in
-            environmentPointers.withUnsafeBufferPointer { envp in
-                swift_agent_spawn(
-                    executable, argv.baseAddress!, envp.baseAddress!, cwd.path, input, stdoutFile.handle.fileDescriptor,
-                    stderrFile.handle.fileDescriptor, &pid)
-            }
-        }
-        argumentPointers.forEach { free($0) }
-        environmentPointers.forEach { free($0) }
-        close(input)
-        try? stdoutFile.handle.close()
-        try? stderrFile.handle.close()
-        guard spawnResult == 0 else {
-            try? FileManager.default.removeItem(at: stdoutFile.url)
-            try? FileManager.default.removeItem(at: stderrFile.url)
-            throw AgentError.message("Cannot launch \(executable): \(String(cString: strerror(spawnResult)))")
-        }
-
+        let spawned = try spawnProcess(executable, arguments, cwd: cwd, environment: environment, stdinData: stdinData)
+        let pid = spawned.pid
         let outputCallback = streamOutput ? ExecutionContext.onOutput : nil
         let stopFile = ExecutionContext.stopFile
         let isRequested = ExecutionContext.isRequested
@@ -312,7 +419,7 @@ public final class CommandRunner: Sendable {
             let runner: CommandRunner
             let deadline: TimeInterval
             let cancellable: Bool
-            let outputCallback: (@Sendable (String) -> Void)?
+            let hasOutputCallback: Bool
             let stopFile: URL?
             let isRequested: @Sendable () -> Bool
             let notifier: CancellationNotifier?
@@ -328,8 +435,7 @@ public final class CommandRunner: Sendable {
             #if os(macOS)
                 var exitSource: DispatchSourceProcess?
             #endif
-            var stdoutReader: FileHandle?
-            var stderrReader: FileHandle?
+            var drainer: LiveStreamDrainer?
             var continuation: CheckedContinuation<CommandResult, Error>?
             var cancelToken: UUID?
 
@@ -344,23 +450,13 @@ public final class CommandRunner: Sendable {
                 self.runner = runner
                 self.deadline = deadline
                 self.cancellable = cancellable
-                self.outputCallback = outputCallback
+                self.hasOutputCallback = outputCallback != nil
                 self.stopFile = stopFile
                 self.isRequested = isRequested
                 self.notifier = notifier
                 self.queue = queue
-                if outputCallback != nil {
-                    self.stdoutReader = try? FileHandle(forReadingFrom: stdoutURL)
-                    self.stderrReader = try? FileHandle(forReadingFrom: stderrURL)
-                }
-            }
-
-            func drainStreams() {
-                guard let callback = outputCallback else { return }
-                for reader in [stdoutReader, stderrReader].compactMap({ $0 }) {
-                    while let chunk = try? reader.read(upToCount: 16384), !chunk.isEmpty {
-                        callback(String(decoding: chunk, as: UTF8.self))
-                    }
+                self.drainer = outputCallback.map {
+                    LiveStreamDrainer(stdoutURL: stdoutURL, stderrURL: stderrURL, callback: $0)
                 }
             }
 
@@ -376,11 +472,9 @@ public final class CommandRunner: Sendable {
                 notifier?.remove(cancelToken)
                 cancelToken = nil
                 kill(-pid, SIGKILL)
-                drainStreams()
-                try? stdoutReader?.close()
-                try? stderrReader?.close()
-                stdoutReader = nil
-                stderrReader = nil
+                drainer?.drain(flush: true)
+                drainer?.close()
+                drainer = nil
                 let continuation = self.continuation
                 self.continuation = nil
                 defer {
@@ -392,23 +486,9 @@ public final class CommandRunner: Sendable {
                     return
                 }
                 do {
-                    let stdoutStream = try runner.readTail(of: stdoutURL)
-                    let stderrStream = try runner.readTail(of: stderrURL)
-                    let combined: String
-                    if stderrStream.text.isEmpty {
-                        combined = stdoutStream.text
-                    } else if stdoutStream.text.isEmpty {
-                        combined = stderrStream.text
-                    } else {
-                        combined = stdoutStream.text + (stdoutStream.text.hasSuffix("\n") ? "" : "\n") + stderrStream.text
-                    }
-                    let rawStatus = status ?? 0
-                    let exitCode: Int32 = (rawStatus & 0x7f) == 0 ? (rawStatus >> 8) & 0xff : 128 + (rawStatus & 0x7f)
-                    continuation?.resume(
-                        returning: CommandResult(
-                            status: exitCode, output: combined, stdout: stdoutStream.text, stderr: stderrStream.text,
-                            timedOut: expired, outputTruncated: stdoutStream.truncated || stderrStream.truncated,
-                            outputIsUTF8: stdoutStream.isUTF8 && stderrStream.isUTF8))
+                    let result = try runner.buildResult(
+                        stdoutURL: stdoutURL, stderrURL: stderrURL, rawStatus: status ?? 0, timedOut: expired)
+                    continuation?.resume(returning: result)
                 } catch { continuation?.resume(throwing: error) }
             }
 
@@ -443,7 +523,7 @@ public final class CommandRunner: Sendable {
                     exitSource.resume()
                 #endif
                 let timer = DispatchSource.makeTimerSource(queue: queue)
-                let intervalMs = outputCallback != nil ? 25 : 50
+                let intervalMs = hasOutputCallback ? 25 : 50
                 timer.schedule(deadline: .now(), repeating: .milliseconds(intervalMs))
                 timer.setEventHandler { self.checkProcess() }
                 self.timer = timer
@@ -454,7 +534,7 @@ public final class CommandRunner: Sendable {
 
             func checkProcess() {
                 guard !finished else { return }
-                drainStreams()
+                drainer?.drain()
                 var status: Int32 = 0
                 let waited = waitpid(pid, &status, WNOHANG)
                 if waited == pid {
@@ -480,7 +560,7 @@ public final class CommandRunner: Sendable {
         }
 
         let monitor = ProcessMonitor(
-            pid: pid, stdoutURL: stdoutFile.url, stderrURL: stderrFile.url, runner: self,
+            pid: pid, stdoutURL: spawned.stdoutURL, stderrURL: spawned.stderrURL, runner: self,
             deadline: ProcessInfo.processInfo.systemUptime + timeout, cancellable: cancellable, outputCallback: outputCallback,
             stopFile: stopFile, isRequested: isRequested, notifier: notifier, queue: queue)
 

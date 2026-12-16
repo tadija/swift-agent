@@ -149,4 +149,36 @@ final class ProcessTests: XCTestCase {
         XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 0.8)
         XCTAssertEqual(result.status, 128 + SIGTERM)
     }
+
+    func testStdinDataPipesPromptBytesToSyncAndAsyncSubprocesses() async throws {
+        let payload = Data("hello from stdin\nsecond line\n".utf8)
+        let syncResult = try commands.run("/bin/cat", [], cwd: directory, stdinData: payload)
+        XCTAssertEqual(syncResult.status, 0)
+        XCTAssertEqual(syncResult.stdout, "hello from stdin\nsecond line\n")
+
+        let asyncResult = try await commands.runAsync("/bin/cat", [], cwd: directory, stdinData: payload)
+        XCTAssertEqual(asyncResult.status, 0)
+        XCTAssertEqual(asyncResult.stdout, "hello from stdin\nsecond line\n")
+    }
+
+    func testUTF8ChunkDecoderPreservesSplitMultiByteCharacters() throws {
+        let original = "prefix 🌍 café 日本語 suffix"
+        let bytes = Array(original.utf8)
+        var decoder = UTF8ChunkDecoder()
+        var reconstructed = ""
+        // Feed 1 byte at a time so every multi-byte UTF-8 scalar straddles chunk boundaries.
+        for byte in bytes { reconstructed += decoder.decode(Data([byte])) }
+        reconstructed += decoder.finish()
+        XCTAssertEqual(reconstructed, original)
+        XCTAssertFalse(reconstructed.contains("\u{FFFD}"))
+
+        // Verify live CommandRunner streaming across 16 KiB boundaries preserves multi-byte UTF-8.
+        let chunk = String(repeating: "a", count: 16_382) + "🌍" + String(repeating: "b", count: 100)
+        let streamed = Mutex("")
+        let result = try ExecutionContext.$onOutput.withValue({ part in streamed.withLock { $0 += part } }) {
+            try commands.run("/bin/cat", [], cwd: directory, streamOutput: true, stdinData: Data(chunk.utf8))
+        }
+        XCTAssertEqual(result.status, 0)
+        XCTAssertEqual(streamed.withLock { $0 }, chunk)
+    }
 }
