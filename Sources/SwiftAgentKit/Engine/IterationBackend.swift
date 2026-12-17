@@ -281,7 +281,9 @@ final class GitIterationBackend: IterationBackend {
                 let commit = try await repo.gitAsync(
                     [
                         "commit-tree", candidateTree, "-p", baseline, "-m",
-                        Planner.commitMessage(from: response.stdout, prefix: agent.executableName),
+                        Planner.commitMessage(
+                            from: response.stdout, prefix: agent.executableName,
+                            harness: config.git.includeHarness ? record.harness : nil),
                     ], at: worktree, environment: try config.commitEnvironment())
                 record.commit = commit
                 try store.save(record)

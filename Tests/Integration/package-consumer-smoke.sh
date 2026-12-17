@@ -76,7 +76,7 @@ git add .
 git commit -qm Initial
 "$fixture/doc-agent" run > "$fixture/run"
 grep -q 'committed on doc-agent/project' "$fixture/run"
-[ "$(git show -s --format='%an <%ae>|%s' doc-agent/project)" = 'Documentation Agent <documentation@localhost>|doc-agent: Document the usage example' ]
+[ "$(git show -s --format='%an <%ae>|%s' doc-agent/project)" = 'Documentation Agent <documentation@localhost>|doc-agent: Document the usage example [documenter]' ]
 [ "$(cat README.md)" = Initial ]
 "$fixture/doc-agent" run > "$fixture/noop"
 grep -q no_candidate "$fixture/noop"

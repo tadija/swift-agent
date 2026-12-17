@@ -12,6 +12,7 @@ need no checkout or download.
 
 | Mission | Mode | Task |
 | --- | --- | --- |
+| `boy-scout` | `standard` | Leave the codebase a little better than you found it |
 | `documentation` | `standard` | Improve one useful piece of project documentation per iteration |
 | `code-review` | `standard` | Find, fix, and verify one concrete defect per iteration |
 | `release-notes` | `io` | Produce `output/release-notes.md` from supplied source material |
@@ -21,7 +22,7 @@ need no checkout or download.
 | `data-extraction` | `io` | Produce `output/records.json` and `output/report.md`; supply a schema if needed |
 
 Select the mode explicitly; choosing a mission does not change mode, delivery,
-or iteration limits. `documentation` and `code-review` are continuous. The IO examples include
+or iteration limits. `boy-scout`, `documentation`, and `code-review` are continuous. The IO examples include
 completion criteria and stop after a completion claim passes verification and
 acceptance, including when existing output already fulfills the objective.
 

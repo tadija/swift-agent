@@ -286,14 +286,24 @@ public enum Harnesses {
             OllamaAdapter(configuration: configuration),
         ]
     }
+    /// Preferred built-in CLI harnesses rotated automatically when `executor` is unset.
+    static let defaultAutoDetectOrder = ["codex", "claude", "agy"]
+
     /// Ordered selection; detection of every adapter occurs before session execution.
     public static func selectAll(
         configuration: Configuration, directory: URL, yolo: Bool = false
     ) async throws -> [any HarnessAdapter] {
-        guard let names = configuration.executor else {
-            return [try await select(configuration: configuration, directory: directory, yolo: yolo)]
-        }
         try configuration.validate()
+        guard let names = configuration.executor else {
+            let adapters = builtins(yolo: yolo, configuration: configuration)
+            let selected = await selectDefaultAvailable(from: adapters, directory: directory)
+            guard !selected.isEmpty else {
+                throw AgentError.message(
+                    "Install Codex, Claude Code, Pi, OpenCode, Antigravity or Copilot, or configure Ollama, OpenAI, Anthropic or a custom harness"
+                )
+            }
+            return selected
+        }
         var selected: [any HarnessAdapter] = []
         for name in names {
             var single = configuration
@@ -334,10 +344,46 @@ public enum Harnesses {
             }
             return adapter
         }
-        if let adapter = await selectFirstAvailable(from: adapters, directory: directory) { return adapter }
+        let ordered = prioritizedAdapters(from: adapters)
+        if let adapter = await selectFirstAvailable(from: ordered, directory: directory) { return adapter }
         throw AgentError.message(
             "Install Codex, Claude Code, Pi, OpenCode, Antigravity or Copilot, or configure Ollama, OpenAI, Anthropic or a custom harness"
         )
+    }
+
+    private static func prioritizedAdapters(
+        from adapters: [any HarnessAdapter], preferred: [String] = defaultAutoDetectOrder
+    ) -> [any HarnessAdapter] {
+        let preferredAdapters = preferred.compactMap { name in adapters.first { $0.name == name } }
+        let preferredNames = Set(preferredAdapters.map(\.name))
+        let fallbackAdapters = adapters.filter { !preferredNames.contains($0.name) }
+        return preferredAdapters + fallbackAdapters
+    }
+
+    /// Auto-detect all available harnesses from `preferred` (in order); if none are available, fall back to the first
+    /// available among the remaining adapters.
+    static func selectDefaultAvailable(
+        from adapters: [any HarnessAdapter], preferred: [String] = defaultAutoDetectOrder, directory: URL
+    ) async -> [any HarnessAdapter] {
+        let preferredAdapters = preferred.compactMap { name in adapters.first { $0.name == name } }
+        let preferredNames = Set(preferredAdapters.map(\.name))
+        let fallbackAdapters = adapters.filter { !preferredNames.contains($0.name) }
+        if !preferredAdapters.isEmpty {
+            let availablePreferred = await withTaskGroup(of: (Int, Bool).self) { group in
+                for (index, adapter) in preferredAdapters.enumerated() {
+                    group.addTask {
+                        let available = (try? await adapter.detect(in: directory)) != nil
+                        return (index, available)
+                    }
+                }
+                var winners: [Int] = []
+                for await (index, available) in group where available { winners.append(index) }
+                return winners.sorted().map { preferredAdapters[$0] }
+            }
+            if !availablePreferred.isEmpty { return availablePreferred }
+        }
+        if let fallback = await selectFirstAvailable(from: fallbackAdapters, directory: directory) { return [fallback] }
+        return []
     }
 
     static func selectFirstAvailable(from adapters: [any HarnessAdapter], directory: URL) async -> (any HarnessAdapter)? {

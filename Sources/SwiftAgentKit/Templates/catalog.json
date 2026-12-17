@@ -14,6 +14,11 @@
     "summary": "Continuously improve project documentation (standard)",
     "completionCriteria": null
   },
+  "missions.boy-scout": {
+    "placeholders": [],
+    "summary": "Leave the codebase a little better than you found it (standard)",
+    "completionCriteria": null
+  },
   "missions.code-review": {
     "placeholders": [],
     "summary": "Continuously review and fix concrete defects (standard)",

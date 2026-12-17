@@ -68,18 +68,20 @@ public struct GitConfiguration: Codable, Sendable, Equatable {
     public var branch: String?
     public var base: String?
     public var identity: String = AgentDefinition.generic.gitIdentity
+    public var includeHarness: Bool = true
 
-    private enum CodingKeys: String, CodingKey, CaseIterable { case action, forge, branch, base, identity }
+    private enum CodingKeys: String, CodingKey, CaseIterable { case action, forge, branch, base, identity, includeHarness }
 
     public init(
         action: GitAction = .commit, forge: GitForge = .auto, branch: String? = nil, base: String? = nil,
-        identity: String = AgentDefinition.generic.gitIdentity
+        identity: String = AgentDefinition.generic.gitIdentity, includeHarness: Bool = true
     ) {
         self.action = action
         self.forge = forge
         self.branch = branch
         self.base = base
         self.identity = identity
+        self.includeHarness = includeHarness
     }
 
     public init(from decoder: Decoder) throws {
@@ -91,6 +93,7 @@ public struct GitConfiguration: Codable, Sendable, Equatable {
         branch = try values.decodeIfPresent(String.self, forKey: .branch)
         base = try values.decodeIfPresent(String.self, forKey: .base)
         identity = try values.decodeIfPresent(String.self, forKey: .identity) ?? defaults.identity
+        includeHarness = try values.decodeIfPresent(Bool.self, forKey: .includeHarness) ?? defaults.includeHarness
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -100,6 +103,7 @@ public struct GitConfiguration: Codable, Sendable, Equatable {
         try container.encode(branch, forKey: .branch)
         try container.encode(base, forKey: .base)
         try container.encode(identity, forKey: .identity)
+        try container.encode(includeHarness, forKey: .includeHarness)
     }
 
     func commitEnvironment() throws -> [String: String] {

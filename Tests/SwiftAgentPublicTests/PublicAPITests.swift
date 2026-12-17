@@ -71,7 +71,7 @@ final class PublicAPITests: XCTestCase {
         XCTAssertEqual(records.first?.branch, "doc-agent/project")
         XCTAssertEqual(
             try git(["show", "-s", "--format=%an <%ae>|%s", "doc-agent/project"]),
-            "Documentation Agent <doc-agent@localhost>|doc-agent: Document the example")
+            "Documentation Agent <doc-agent@localhost>|doc-agent: Document the example [documentation-fixture]")
         XCTAssertEqual(try git(["status", "--porcelain"]), "")
         XCTAssertEqual(try runner.history(at: checkout, dataDirectory: state).count, 1)
         // A second run sees the accepted contents and creates no empty commit.

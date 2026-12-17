@@ -31,7 +31,7 @@ A minimal hand-written configuration also works (`//` and `/* ... */` comments a
 
 | Setting | Default or behavior |
 | --- | --- |
-| `executor` | `null` (automatic discovery), a single harness name (`"codex"`), or an ordered array to rotate (`["codex", "claude"]`). Accepts built-ins (`codex`, `claude`, `pi`, `opencode`, `agy`, `copilot`, `ollama`, `openai`, `anthropic`) or any tool defined in `tools`. Override with `--harness NAME[,NAME...]`. |
+| `executor` | `null` (automatic discovery: rotates all available harnesses from `codex`, `claude`, `agy`, or falls back to the first available among `pi`, `opencode`, `copilot`, `ollama`), a single harness name (`"codex"`), or an ordered array to rotate (`["codex", "claude"]`). Accepts built-ins (`codex`, `claude`, `pi`, `opencode`, `agy`, `copilot`, `ollama`, `openai`, `anthropic`) or any tool defined in `tools`. Override with `--harness NAME[,NAME...]`. |
 | `reviewer` | `null` (disabled), or a single reviewer name selected independently of `executor` (built-in, provider, or `tools` entry); override with `--reviewer NAME`. |
 | `instructions` | Additional project preferences for the agent. Override for one run with `--instructions "..."`. |
 | `baseline` | Ordered shell commands before the harness. Defaults to the resolved `verification` commands. Set `[]` to skip baseline commands. |
@@ -56,6 +56,7 @@ A minimal hand-written configuration also works (`//` and `/* ... */` comments a
 | `git.branch` | Working branch for local/commit/push, topic branch for PRs. Defaults to the current branch (application defaults may override commit/push); PRs generate a topic branch. Override with `--branch`. |
 | `git.base` | Starting revision for a new branch. In PR delivery, the target/base branch, defaulting to the branch from which the session starts. Override with `--base`. |
 | `git.identity` | Author and committer for SwiftAgent commits. Default: `Swift Agent <swag@localhost>`. Set `git` to use the configured Git identity, or supply `Name <email>`. Override with `--identity`. |
+| `git.includeHarness` | `true` by default; appends the active harness signature (e.g. `[codex]`, `[agy]`) to the end of generated commit subjects. Set `false` to omit it. |
 | `providers.ollama.model` | `null`; required when selecting Ollama. Name of an installed model with tool support. Override with `--ollama-model`. |
 | `providers.ollama.host` | `http://127.0.0.1:11434`; server base URL. Override with `--ollama-host`. |
 | `providers.ollama.maxTurns` | 40 model responses per iteration (1–200). Exhaustion fails the iteration without committing. |
@@ -438,7 +439,7 @@ move conflicting files, or choose another branch, before retrying.
 
 `mission.name` selects a discovered workspace/user mission or a compiled-in Markdown mission. `swag mission list` lists
 effective names and origins; `swag mission NAME` prints the Markdown.
-Discovery is filesystem-only; see [personal missions](Missions.md#personal-mission-discovery). Set `mode` explicitly: documentation and
+Discovery is filesystem-only; see [personal missions](Missions.md#personal-mission-discovery). Set `mode` explicitly: boy-scout, documentation, and
 code-review use standard; release-notes, translation, and data-extraction use io.
 Library missions do not silently change execution limits, mode, or delivery.
 

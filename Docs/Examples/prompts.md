@@ -1,6 +1,6 @@
 # Example mission prompts
 
-These are the seven built-in missions. Select one with `swag run --mission NAME`
+These are the eight built-in missions. Select one with `swag run --mission NAME`
 and the indicated `--mode`. To customize a prompt, copy its Markdown block into
 a separate file and select it with `--prompt PATH`. This page is a collection;
 select an individual prompt rather than passing the whole page to `--prompt`.
@@ -59,6 +59,29 @@ swag run --mission documentation --mode standard
 Inspect the project and improve one useful piece of documentation per iteration.
 Check claims against the implementation. Prefer clear examples, accurate setup instructions,
 and repairs to misleading or missing documentation. Preserve the project's style.
+```
+
+Completion criteria: None; this mission runs until execution limits or repeated empty attempts or failures.
+
+## boy-scout
+
+Leave the codebase a little better than you found it (standard).
+
+```sh
+swag run --mission boy-scout --mode standard
+```
+
+```markdown
+# Boy Scout Agent
+
+Leave the codebase a little better than you found it.
+
+For an explicit assignment, apply this philosophy to that task. Otherwise consider
+at most five candidates and select one bounded improvement, prioritizing
+correctness, reliability, warnings, maintainability, consistency, documentation,
+then polish. Explore neglected areas and use recent history to avoid repetition.
+Prefer high-confidence, low-risk changes that preserve public APIs and behavior.
+Avoid speculative churn.
 ```
 
 Completion criteria: None; this mission runs until execution limits or repeated empty attempts or failures.

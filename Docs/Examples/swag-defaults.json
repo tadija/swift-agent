@@ -35,7 +35,8 @@
     "forge": "auto",
     "branch": null,
     "base": null,
-    "identity": "Swift Agent <swag@localhost>"
+    "identity": "Swift Agent <swag@localhost>",
+    "includeHarness": true
   },
   "providers": {
     "ollama": {

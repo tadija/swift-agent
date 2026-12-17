@@ -44,16 +44,18 @@ swag run --prompt mission.md --instructions "Focus on setup." --count 3
 swag config --prompt
 swag init --preset auto
 
-# Refine IO artifacts or run a Markdown task queue.
-swag run --mission release-notes --mode io --count 5
+# Deliver to a Git branch or open a GitHub/GitLab PR.
+swag run --mission boy-scout --delivery git --count 3 --yolo
+swag run --mission documentation --delivery git --branch improvements/docs --identity git
+swag run --mission code-review --delivery git --action pr --forge auto
+
+# Plan an idea into Markdown tasks, add tasks, and work through the queue.
+swag run --mission planning --instructions "Add CSV export with tests."
 swag task add "Fix parser edge case" --body "Handle empty lines cleanly."
 swag run --mode tasks --count 10
 
-# Deliver to a Git branch or open a GitHub/GitLab PR.
-swag run --mission documentation --delivery git --branch improvements/docs --identity git
-swag run --mission documentation --delivery git --action pr --forge auto
-
-# Rotate harnesses, add an independent reviewer, isolate writes, or emit JSONL.
+# Refine IO artifacts, rotate harnesses with review, isolate writes, or emit JSONL.
+swag run --mission release-notes --mode io --count 5
 swag run --mission documentation --count 6 --harness codex,claude --reviewer agy
 swag run --mission code-review --sandbox workspace --format jsonl
 
@@ -80,7 +82,7 @@ swift build -c release
 
 See [build tooling](Docs/BuildTooling.md), [templates](Docs/Templates.md), and
 [Boy Scout Agent](https://github.com/tadija/boy-scout-agent) for a complete product,
-or import `SwiftAgentKit` directly ([API guide](Docs/API.md)).
+or check the [API guide](Docs/API.md) to embed `SwiftAgentKit` directly in your Swift app.
 
 [Documentation](Docs/README.md) · [Configuration](Docs/Configuration.md) · [Specification](Docs/Specs.md) · [Testing](Docs/Tests.md)
 

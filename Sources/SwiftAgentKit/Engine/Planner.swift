@@ -44,7 +44,7 @@ struct Planner {
         return first.map { sanitizeSubject($0, prefix: prefix) } ?? "Improve workspace"
     }
 
-    static func commitMessage(from response: String, prefix: String) -> String {
+    static func commitMessage(from response: String, prefix: String, harness: String? = nil) -> String {
         let lines = response.split(separator: "\n", omittingEmptySubsequences: false)
         let subjectIndex = lines.firstIndex {
             let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -53,7 +53,14 @@ struct Planner {
         let subjectText = subjectIndex.map { sanitizeSubject(String(lines[$0]), prefix: prefix) } ?? "Improve workspace"
         let tail = subjectIndex.map { lines.dropFirst(lines.distance(from: lines.startIndex, to: $0) + 1) } ?? []
         let details = tail.map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.hasPrefix("- ") }
-        let subject = prefix + ": " + subjectText
+        let suffix: String
+        if let harness, !harness.isEmpty {
+            let tag = "[\(harness)]"
+            suffix = subjectText.lowercased().hasSuffix(tag.lowercased()) ? "" : " " + tag
+        } else {
+            suffix = ""
+        }
+        let subject = prefix + ": " + subjectText + suffix
         return details.isEmpty ? subject : subject + "\n\n" + details.joined(separator: "\n")
     }
 

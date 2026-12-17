@@ -156,9 +156,10 @@ final class ReviewExecutionTests: RepositoryTestCase {
             })
         XCTAssertEqual(record.outcome, .committed, record.detail ?? "")
         XCTAssertEqual(record.review?.reason, "Verified fenced verdict")
-        XCTAssertEqual(try git(["log", "-1", "--format=%s", record.branch]), "swag: Update value")
+        XCTAssertEqual(try git(["log", "-1", "--format=%s", record.branch]), "swag: Update value [fake]")
         XCTAssertEqual(
-            try git(["log", "-1", "--format=%B", record.branch]), "swag: Update value\n\n- Preserve verification details")
+            try git(["log", "-1", "--format=%B", record.branch]), "swag: Update value [fake]\n\n- Preserve verification details"
+        )
     }
 
     func testProgressOutputIdentifiesHarnessReviewerAndSkipReason() async throws {

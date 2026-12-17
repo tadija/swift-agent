@@ -150,6 +150,43 @@ final class HarnessSelectionTests: XCTestCase {
         let elapsed = ProcessInfo.processInfo.systemUptime - start
         XCTAssertEqual(selected?.name, "second-winner")
         XCTAssertLessThan(elapsed, 1.0, "Parallel probing should cancel slow lower-priority probes early")
+
+        // Default auto-detect rotates all available preferred harnesses (codex, claude, agy) in order.
+        let allPreferred: [any HarnessAdapter] = [
+            DelayedAdapter(name: "codex", delayNs: 40_000_000, available: true),
+            DelayedAdapter(name: "claude", delayNs: 20_000_000, available: true),
+            DelayedAdapter(name: "pi", delayNs: 5_000_000, available: true),
+            DelayedAdapter(name: "opencode", delayNs: 5_000_000, available: true),
+            DelayedAdapter(name: "agy", delayNs: 10_000_000, available: true),
+            DelayedAdapter(name: "copilot", delayNs: 5_000_000, available: true),
+        ]
+        let detectedAll = await Harnesses.selectDefaultAvailable(
+            from: allPreferred, directory: FileManager.default.temporaryDirectory)
+        XCTAssertEqual(detectedAll.map(\.name), ["codex", "claude", "agy"])
+
+        // Subset of preferred harnesses returns only the installed ones in preferred order.
+        let partialPreferred: [any HarnessAdapter] = [
+            DelayedAdapter(name: "codex", delayNs: 10_000_000, available: false),
+            DelayedAdapter(name: "claude", delayNs: 30_000_000, available: true),
+            DelayedAdapter(name: "pi", delayNs: 5_000_000, available: true),
+            DelayedAdapter(name: "agy", delayNs: 10_000_000, available: true),
+        ]
+        let detectedPartial = await Harnesses.selectDefaultAvailable(
+            from: partialPreferred, directory: FileManager.default.temporaryDirectory)
+        XCTAssertEqual(detectedPartial.map(\.name), ["claude", "agy"])
+
+        // When none of codex/claude/agy is available, falls back to the first available remaining built-in.
+        let fallbackOnly: [any HarnessAdapter] = [
+            DelayedAdapter(name: "codex", delayNs: 10_000_000, available: false),
+            DelayedAdapter(name: "claude", delayNs: 10_000_000, available: false),
+            DelayedAdapter(name: "pi", delayNs: 10_000_000, available: false),
+            DelayedAdapter(name: "opencode", delayNs: 20_000_000, available: true),
+            DelayedAdapter(name: "agy", delayNs: 10_000_000, available: false),
+            DelayedAdapter(name: "copilot", delayNs: 5_000_000, available: true),
+        ]
+        let detectedFallback = await Harnesses.selectDefaultAvailable(
+            from: fallbackOnly, directory: FileManager.default.temporaryDirectory)
+        XCTAssertEqual(detectedFallback.map(\.name), ["opencode"])
     }
 
     func testHarnessArgsAndIndependentReviewerModelSelection() async throws {

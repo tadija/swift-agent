@@ -375,4 +375,40 @@ final class DeliveryTests: RepositoryTestCase {
         XCTAssertEqual(customRecord.outcome, .prOpened, customRecord.detail ?? "")
         XCTAssertEqual(customRecord.pullRequest, "https://forge.example.com/pr/99")
     }
+
+    func testLocalDeliverySnapshotsCleanlyWhenDotBuildIsIgnoredAndPresent() async throws {
+        try write(".gitignore", ".build\n")
+        try git(["add", ".gitignore"])
+        try git(["commit", "-m", "Ignore .build"])
+        try FileManager.default.createDirectory(
+            at: checkout.appendingPathComponent(".build/debug"), withIntermediateDirectories: true)
+        try write(".build/debug/artifact", "compiled\n")
+        try write("untracked-note.txt", "keep me\n")
+
+        let record = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config(.local), harness: edit("updated-with-build\n"), dataDirectory: data)
+        XCTAssertEqual(record.outcome, .changed, record.detail ?? "")
+        XCTAssertEqual(
+            try String(contentsOf: checkout.appendingPathComponent("value.txt"), encoding: .utf8), "updated-with-build\n")
+        XCTAssertEqual(
+            try String(contentsOf: checkout.appendingPathComponent(".build/debug/artifact"), encoding: .utf8), "compiled\n")
+        XCTAssertEqual(
+            try String(contentsOf: checkout.appendingPathComponent("untracked-note.txt"), encoding: .utf8), "keep me\n")
+    }
+
+    func testGitIncludeHarnessControlsCommitSubjectSignature() async throws {
+        var withTag = config(.git, branch: "with-harness-tag")
+        XCTAssertTrue(withTag.git.includeHarness)
+        let tagged = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: withTag, harness: edit("tagged\n"), dataDirectory: data)
+        XCTAssertEqual(tagged.outcome, .committed, tagged.detail ?? "")
+        XCTAssertEqual(try git(["log", "-1", "--format=%s", tagged.branch]), "swag: Correct the value fixture [fake]")
+
+        withTag.git.branch = "without-harness-tag"
+        withTag.git.includeHarness = false
+        let untagged = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: withTag, harness: edit("untagged\n"), dataDirectory: data)
+        XCTAssertEqual(untagged.outcome, .committed, untagged.detail ?? "")
+        XCTAssertEqual(try git(["log", "-1", "--format=%s", untagged.branch]), "swag: Correct the value fixture")
+    }
 }

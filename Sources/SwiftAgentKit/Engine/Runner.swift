@@ -118,7 +118,19 @@ public final class Runner: Sendable {
         defer { try? FileManager.default.removeItem(at: index) }
         let environment = ["GIT_INDEX_FILE": index.path]
         try await repository.gitAsync(["read-tree", baseline], at: directory, environment: environment)
-        try await repository.gitAsync(["add", "--all", "--", ".", ":(exclude).build"], at: directory, environment: environment)
+        // Avoid `git add -- . :(exclude).build`: newer Git rejects explicit exclude pathspecs matching .gitignore.
+        try await repository.gitAsync(["add", "--update", "--", "."], at: directory, environment: environment)
+        let untracked = try await repository.gitAsync(
+            ["ls-files", "--others", "--exclude-standard", "-z", "--", ".", ":(exclude).build"], at: directory,
+            environment: environment)
+        if !untracked.isEmpty {
+            let pathspec = index.deletingLastPathComponent().appendingPathComponent("paths-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: pathspec) }
+            try Data(untracked.utf8).write(to: pathspec, options: .atomic)
+            try await repository.gitAsync(
+                ["--literal-pathspecs", "add", "--all", "--pathspec-file-nul", "--pathspec-from-file=" + pathspec.path],
+                at: directory, environment: environment)
+        }
         if let outputPath, FileManager.default.fileExists(atPath: directory.appendingPathComponent(outputPath).path) {
             try await repository.gitAsync(
                 ["--literal-pathspecs", "add", "--all", "--force", "--", outputPath], at: directory, environment: environment)

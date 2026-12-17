@@ -41,6 +41,10 @@ final class MissionDiscoveryTests: RepositoryTestCase {
         XCTAssertNil(translation.completionCriteria)
         XCTAssertEqual(try Missions.named("personal", workspace: workspace, userDirectory: user).origin, "user")
         XCTAssertEqual(try Missions.named("documentation", workspace: workspace, userDirectory: user).origin, "bundled")
+        let boyScout = try Missions.named("boy-scout", workspace: workspace, userDirectory: user)
+        XCTAssertEqual(boyScout.origin, "bundled")
+        XCTAssertTrue(boyScout.markdown.contains("Leave the codebase a little better than you found it."))
+        XCTAssertNil(boyScout.completionCriteria)
         var config = Configuration()
         config.mission.name = "translation"
         let resolved = try config.resolvedMission(workspace: workspace)

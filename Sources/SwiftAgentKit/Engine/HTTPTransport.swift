@@ -44,10 +44,11 @@ struct StreamLineBuffer: Sendable {
 /// Shared native async HTTP JSON and streaming transport for model harnesses with retry/backoff.
 enum HTTPTransport {
     static let retryableStatusCodes: Set<Int> = [408, 429, 500, 502, 503, 504]
-    private static let retryableURLErrorCodes: Set<URLError.Code> = [
-        .timedOut, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost, .dnsLookupFailed, .notConnectedToInternet,
-        .internationalRoamingOff, .callIsActive, .dataNotAllowed, .cannotLoadFromNetwork,
-    ]
+    private static let retryableURLErrorCodes: Set<Int> = Set(
+        [
+            URLError.Code.timedOut, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost, .dnsLookupFailed,
+            .notConnectedToInternet, .internationalRoamingOff, .callIsActive, .dataNotAllowed, .cannotLoadFromNetwork,
+        ].map(\.rawValue))
     private static let sharedEphemeralSession: URLSession = URLSession(configuration: .ephemeral)
 
     struct RetryableError: Error {
@@ -56,9 +57,9 @@ enum HTTPTransport {
     }
 
     static func isRetryableTransportError(_ error: Error) -> Bool {
-        if let urlError = error as? URLError { return retryableURLErrorCodes.contains(urlError.code) }
+        if let urlError = error as? URLError { return retryableURLErrorCodes.contains(urlError.code.rawValue) }
         let nsError = error as NSError
-        if nsError.domain == NSURLErrorDomain { return retryableURLErrorCodes.contains(URLError.Code(rawValue: nsError.code)) }
+        if nsError.domain == NSURLErrorDomain { return retryableURLErrorCodes.contains(nsError.code) }
         return false
     }
 

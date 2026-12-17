@@ -36,7 +36,7 @@ grep -q 'committed on swag/project' "$fixture/run"
 grep -q 'no_candidate on swag/project' "$fixture/run"
 [ "$(git rev-list --all --count)" = 2 ]
 [ "$(cat README.md)" = Initial ]
-[ "$(git show -s --format=%s swag/project)" = 'swag: Document the usage example' ]
+[ "$(git show -s --format=%s swag/project)" = 'swag: Document the usage example [documenter]' ]
 "$agent" history > "$fixture/history"
 grep -q committed "$fixture/history"
 [ -d "$XDG_DATA_HOME/swag/repositories" ]

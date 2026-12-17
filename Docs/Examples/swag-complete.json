@@ -14,7 +14,7 @@
     "swift test"
   ],
   "mission": {
-    // Workspace, user, or bundled mission: tasks, planning, documentation, code-review, release-notes, translation, data-extraction.
+    // Workspace, user, or bundled mission: boy-scout, code-review, data-extraction, documentation, planning, release-notes, tasks, translation.
     "name": "documentation",
     // Path to a custom mission Markdown file (takes precedence over mission.name when non-null).
     "prompt": "mission.md",
@@ -71,7 +71,9 @@
     // Starting revision for new branches, or PR target/base branch (null = current branch).
     "base": "main",
     // Commit author/committer: "Name <email>" or "git" (use repository's configured Git identity).
-    "identity": "Swift Agent <swag@localhost>"
+    "identity": "Swift Agent <swag@localhost>",
+    // Append "[harness]" to the end of commit subjects (true by default).
+    "includeHarness": true
   },
   "providers": {
     "ollama": {

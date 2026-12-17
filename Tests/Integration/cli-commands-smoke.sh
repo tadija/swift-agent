@@ -38,6 +38,11 @@ printf 'after\n' > value.txt
 printf 'Correct the value fixture\n' > "$2"
 CODEX
 chmod +x "$fixture/bin/codex"
+# Shadow any host-installed built-in CLIs so early auto-detect assertions stay hermetically isolated.
+for other in claude pi opencode agy copilot; do
+  printf '#!/bin/sh\nexit 1\n' > "$fixture/bin/$other"
+  chmod +x "$fixture/bin/$other"
+done
 export PATH="$fixture/bin:$PATH"
 export XDG_DATA_HOME="$fixture/data"
 export XDG_CONFIG_HOME="$fixture/config-home"
@@ -269,6 +274,7 @@ grep -q 'committed on swag/skipped' "$fixture/skipped"
 "$agent" doctor > "$fixture/skipped-doctor" 2> "$fixture/skipped-doctor-stderr"
 if grep -q 'No verification configured' "$fixture/skipped-progress" "$fixture/skipped-doctor-stderr"; then exit 1; fi
 grep -q 'Baseline: skipped. Verification: skipped' "$fixture/skipped-doctor"
+grep -q 'Harnesses: codex, claude, agy.' "$fixture/skipped-doctor"
 grep -q 'Workspace (Git) and mission OK' "$fixture/skipped-doctor"
 grep -q 'Completed 1 iteration(s): 1 change(s), 0 failure(s).' "$fixture/skipped"
 # The CLI flag overrides both phases without changing configuration.

@@ -205,6 +205,11 @@ final class PromptTests: RepositoryTestCase {
             Planner.commitMessage(from: "## **swag: Fix edge case**\n- Checked", prefix: "swag"),
             "swag: Fix edge case\n\n- Checked")
         XCTAssertEqual(Planner.commitMessage(from: "`Update docs`", prefix: "swag"), "swag: Update docs")
+        XCTAssertEqual(
+            Planner.commitMessage(from: "Fix edge case\n- Checked", prefix: "swag", harness: "codex"),
+            "swag: Fix edge case [codex]\n\n- Checked")
+        XCTAssertEqual(
+            Planner.commitMessage(from: "Fix edge case [agy]", prefix: "swag", harness: "agy"), "swag: Fix edge case [agy]")
         let longLine = String(repeating: "a", count: 140)
         let summary = Planner.summary(from: longLine, prefix: "swag")
         XCTAssertEqual(summary.count, 100)

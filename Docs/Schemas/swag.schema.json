@@ -100,7 +100,8 @@
         "forge": { "type": "string", "enum": ["auto", "github", "gitlab"] },
         "branch": { "type": ["string", "null"], "minLength": 1 },
         "base": { "type": ["string", "null"], "minLength": 1 },
-        "identity": { "type": "string", "minLength": 1 }
+        "identity": { "type": "string", "minLength": 1 },
+        "includeHarness": { "type": "boolean" }
       }
     },
     "providers": {
