@@ -102,7 +102,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "action": { "type": "string", "enum": ["commit", "push", "pr"] },
+        "action": { "type": "string", "enum": ["commit", "push", "pr", "squash"] },
         "forge": { "type": "string", "enum": ["auto", "github", "gitlab"] },
         "branch": { "type": ["string", "null"], "minLength": 1 },
         "base": { "type": ["string", "null"], "minLength": 1 },

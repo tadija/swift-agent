@@ -46,10 +46,11 @@ swag run --prompt mission.md --instructions "Focus on setup." --count 3
 swag config --prompt
 swag init --preset auto
 
-# Deliver to a Git branch or open a GitHub/GitLab PR.
+# Deliver to a Git branch, open a PR, or run a full audit & squash into main.
 swag run --mission boy-scout --delivery git --count 3 --yolo
 swag run --mission documentation --delivery git --branch improvements/docs --identity git
 swag run --mission code-review --delivery git --action pr --forge auto
+swag run --mission audit --delivery git --action squash --branch feature/next --base main --count 25
 
 # Plan an idea into Markdown tasks, add tasks, and work through the queue.
 swag run --mission planning --instructions "Add CSV export with tests."

@@ -3,7 +3,7 @@ import Foundation
 /// Delivery is independent of the Git action and workspace mode.
 public enum Delivery: String, Codable, Sendable, CaseIterable { case local, git }
 
-public enum GitAction: String, Codable, Sendable, CaseIterable { case commit, push, pr }
+public enum GitAction: String, Codable, Sendable, CaseIterable { case commit, push, pr, squash }
 public enum GitForge: String, Codable, Sendable, CaseIterable { case auto, github, gitlab }
 public enum ExecutionMode: String, Codable, Sendable, CaseIterable { case standard, io, tasks }
 

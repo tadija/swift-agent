@@ -1,4 +1,9 @@
 {
+  "missions.audit": {
+    "placeholders": [],
+    "summary": "Audit project, execute roadmap, refine, and clean up AUDIT.md (standard)",
+    "completionCriteria": "AUDIT.md has been created with strong/weak points and a roadmap, every roadmap item implemented and verified, a refinement pass completed confirming all weak points are resolved, and AUDIT.md removed from the repository."
+  },
   "missions.tasks": {
     "placeholders": [],
     "summary": "Fulfill queued Markdown assignments (tasks)",

@@ -225,6 +225,7 @@ extension AgentCLI {
             if let phase = record.phase { print("Phase: \(phase)") }
             if let commit = record.commit { print("Commit candidate: \(commit)") }
             if let logPath = record.logPath { print("Log: \(logPath)") }
+            for archive in record.archivedFiles { print("Archived: \(archive)") }
             if let detail = record.detail { print(detail) }
         } else {
             print("No \(agent.name) sessions recorded for this repository.")

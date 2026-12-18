@@ -37,7 +37,7 @@
     },
     "gitAction": {
       "type": "string",
-      "enum": ["commit", "push", "pr"]
+      "enum": ["commit", "push", "pr", "squash"]
     },
     "gitBranch": {
       "type": "string",

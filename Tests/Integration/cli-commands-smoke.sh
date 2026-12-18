@@ -65,7 +65,7 @@ if "$agent" init ../bad > "$fixture/init-out" 2> "$fixture/init-error"; then exi
 [ ! -s "$fixture/init-out" ]
 grep -q 'swag init:' "$fixture/init-error"
 if "$agent" init ../invalid > "$fixture/invalid-init" 2>&1; then exit 1; fi
-for command in init update run config status history logs stop doctor harness task schedule; do
+for command in init update run squash config status history logs stop doctor harness task schedule; do
   "$agent" "$command" --help > "$fixture/command-help"
   if [ "$command" = init ]; then
     grep -q 'init IDENTIFIER' "$fixture/command-help"
@@ -373,4 +373,9 @@ prefix_id=$(printf '%s' "$latest_id" | cut -c1-8)
 [ "$(wc -l < "$fixture/logs-tail" | tr -d ' ')" = 1 ]
 "$agent" logs "$prefix_id" --checks > "$fixture/logs-checks"
 grep -q 'No checks recorded for iteration' "$fixture/logs-checks"
+# `swag squash` atomically squashes a topic branch onto main with --no-ai and --format json.
+git checkout -- value.txt
+"$agent" squash --branch swag/cli --into main --no-ai --format json > "$fixture/squash-json"
+grep -q '"sourceBranch" : "swag/cli"' "$fixture/squash-json"
+grep -q '"targetBranch" : "main"' "$fixture/squash-json"
 printf 'CLI command smoke test passed\n'

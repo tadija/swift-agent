@@ -69,8 +69,8 @@ struct ProductMetadata: Decodable {
         if let delivery = metadata.delivery, !["local", "git"].contains(delivery) {
             throw GenerationError("delivery must be local or git")
         }
-        if let action = metadata.gitAction, !["commit", "push", "pr"].contains(action) {
-            throw GenerationError("gitAction must be commit, push, or pr")
+        if let action = metadata.gitAction, !["commit", "push", "pr", "squash"].contains(action) {
+            throw GenerationError("gitAction must be commit, push, pr, or squash")
         }
         if let mode = metadata.mode, !["standard", "io", "tasks"].contains(mode) {
             throw GenerationError("mode must be standard, io, or tasks")

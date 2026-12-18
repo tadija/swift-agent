@@ -79,10 +79,10 @@ public enum AgentCLI {
 
                 Delivery & Git:
                   --delivery DELIVERY               local or git (default: \(defaults.workspace.delivery.rawValue))
-                  --action ACTION                   commit, push, or pr (default: \(defaults.git.action.rawValue))
+                  --action ACTION                   commit, push, pr, or squash (default: \(defaults.git.action.rawValue))
                   --forge FORGE                     auto (default), github (gh), or gitlab (glab) for PR delivery
-                  --branch NAME                     Working branch (commit/push/local) or PR topic branch
-                  --base REV                        Starting revision for a new branch, or PR base branch
+                  --branch NAME                     Working branch or topic branch (PR/squash)
+                  --base REV                        Starting revision for a new branch, or base branch (PR/squash)
                   --force                           Adopt an existing target branch from its tip
                   --identity VALUE                  "Name <email>" or git for configured Git identity
 
@@ -97,6 +97,21 @@ public enum AgentCLI {
                   CLI options override workspace and user configuration.
                   Harness: auto-detect. Checks: swift test for Swift packages; configure verification or [] to skip.
                   State: $XDG_DATA_HOME/\(name) (default ~/.local/share/\(name)).
+                """
+        case "squash":
+            return """
+                Usage: \(name) squash --branch NAME [options]
+
+                Atomically squash-merge a topic branch onto a base branch with a structured commit message.
+
+                Options:
+                  --branch NAME                     Source topic branch to squash (required)
+                  --into NAME                       Target base branch (alias: --base; defaults to current branch)
+                  --message TEXT                    Explicit commit message (alias: -m; skips AI generation)
+                  --harness NAME                    Harness to generate the commit message from the final diff
+                  --no-ai                           Use a deterministic commit message without invoking a harness
+                  --delete-branch                   Delete the source branch after squashing (if not checked out)
+                  --format FORMAT                   text (default) or json
                 """
         case "config":
             return """
@@ -251,7 +266,7 @@ public enum AgentCLI {
             \(overview)\(examples)
 
             Inspect: \(name) config, \(name) config --prompt, \(name) status, \(name) history, \(name) logs
-            Control: \(name) stop, \(name) doctor, \(name) harness, \(name) mission, \(name) task, \(name) schedule, \(name) clean
+            Control: \(name) squash, \(name) stop, \(name) doctor, \(name) harness, \(name) mission, \(name) task, \(name) schedule, \(name) clean
             Setup: \(name) init\(sourceUpdateEnabled ? ", " + name + " update" : "")
 
             Command options: \(name) <command> --help (e.g. \(name) run --help)
@@ -375,6 +390,7 @@ public enum AgentCLI {
                 return try await runCommand(
                     args: args, directory: directory, agent: agent, runner: runner, writeEvent: writeEvent,
                     setStructured: { structuredOutput = $0 })
+            case "squash": try await squashCommand(args: args, directory: directory, agent: agent, runner: runner)
             case "schedule": try await scheduleCommand(args: args, directory: directory, agent: agent)
             case "clean": try await cleanCommand(args: args, directory: directory, runner: runner)
             case "completion": try completionCommand(args: args, agent: agent, sourceUpdateEnabled: sourceUpdate != nil)

@@ -101,7 +101,7 @@ public final class Runner: Sendable {
             }
             try configuration.validate()
         }
-        if configuration.workspace.delivery == .git && configuration.git.action == .pr {
+        if configuration.workspace.delivery == .git && [.pr, .squash].contains(configuration.git.action) {
             let base: String
             if let configuredBase = configuration.git.base {
                 base = configuredBase
@@ -113,13 +113,17 @@ public final class Runner: Sendable {
             if configuration.git.branch == nil {
                 // Use a sibling name to avoid collisions with an existing default branch.
                 let prefix = (agent.gitBranch ?? agent.executableName).replacingOccurrences(of: "/", with: "-")
-                configuration.git.branch = "\(prefix)-change-\(UUID().uuidString.lowercased().prefix(8))"
+                let tag = configuration.git.action == .squash ? "squash" : "change"
+                configuration.git.branch = "\(prefix)-\(tag)-\(UUID().uuidString.lowercased().prefix(8))"
             }
             guard configuration.git.branch != base else {
-                throw AgentError.message("A PR topic branch must differ from its base")
+                let kind = configuration.git.action == .squash ? "squash" : "PR"
+                throw AgentError.message("A \(kind) topic branch must differ from its base")
             }
-            try await pullRequests.check(
-                repository: repository, forge: configuration.git.forge, timeout: configuration.limits.timeoutSeconds)
+            if configuration.git.action == .pr {
+                try await pullRequests.check(
+                    repository: repository, forge: configuration.git.forge, timeout: configuration.limits.timeoutSeconds)
+            }
         } else {
             configuration.git.branch = try await targetBranchAsync(configuration: configuration, repository: repository)
         }
@@ -351,6 +355,7 @@ public final class Runner: Sendable {
             }
             var activeTask: (url: URL, text: String, resumed: Bool)?
             var records: [Record] = []
+            var archivedFiles: [String] = []
             var failures = 0
             var empty = 0
             var totalTokens = 0
@@ -440,6 +445,8 @@ public final class Runner: Sendable {
                     try queue.report(task: task, records: taskRecords, message: message)
                 }
                 records.append(record)
+                archivedFiles.append(contentsOf: record.archivedFiles)
+                for path in record.archivedFiles { onProgress("Archived audit: \(path)") }
                 if let maxRecords = configuration.limits.maxHistoryRecords { _ = try? store.prune(keeping: maxRecords) }
                 observer.emit(.iterationFinished, record: record)
                 if !record.succeeded || record.terminal { observer.emit(.failure, record: record) }
@@ -467,7 +474,30 @@ public final class Runner: Sendable {
                 }
                 break
             }
-            return RunResult(sessionID: sessionID, records: records, stopReason: stopReason)
+            var squashCommit: String?
+            if configuration.workspace.delivery == .git && configuration.git.action == .squash,
+                stopReason == .missionCompleted || (stopReason == .queueEmpty && !records.isEmpty),
+                let sourceBranch = configuration.git.branch, let targetBranch = configuration.git.base,
+                let sourceSHA = await repo.refAsync("refs/heads/" + sourceBranch),
+                let targetSHA = await repo.refAsync("refs/heads/" + targetBranch),
+                (try? await repo.gitAsync(["rev-parse", sourceSHA + "^{tree}"]))
+                    != (try? await repo.gitAsync(["rev-parse", targetSHA + "^{tree}"]))
+            {
+                let squashBudget = min(configuration.limits.timeoutSeconds, deadline?.timeIntervalSinceNow ?? .infinity)
+                let squashResult = try await squashLocked(
+                    repo: repo, configuration: configuration, sourceBranch: sourceBranch, targetBranch: targetBranch,
+                    harness: harnesses.first, useHarness: true, deleteBranch: false, store: store,
+                    deadline: ProcessInfo.processInfo.systemUptime + max(30, squashBudget), onProgress: onProgress)
+                squashCommit = squashResult.commit
+                onProgress("Squashed \(sourceBranch) into \(targetBranch) (\(squashResult.commit.prefix(12)))")
+                onEvent(
+                    ExecutionEvent(
+                        type: .squashed, sessionID: sessionID, workspace: repo.root.path, record: records.last,
+                        outcome: "squashed"))
+            }
+            return RunResult(
+                sessionID: sessionID, records: records, stopReason: stopReason, squashCommit: squashCommit,
+                archivedFiles: archivedFiles)
         }
     }
 

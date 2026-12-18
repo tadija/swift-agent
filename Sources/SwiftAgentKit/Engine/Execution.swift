@@ -36,6 +36,19 @@ public struct RunResult: Sendable {
     public let sessionID: String
     public let records: [Record]
     public let stopReason: RunStopReason
+    public let squashCommit: String?
+    public let archivedFiles: [String]
+
+    public init(
+        sessionID: String, records: [Record], stopReason: RunStopReason, squashCommit: String? = nil,
+        archivedFiles: [String] = []
+    ) {
+        self.sessionID = sessionID
+        self.records = records
+        self.stopReason = stopReason
+        self.squashCommit = squashCommit
+        self.archivedFiles = archivedFiles
+    }
 }
 
 /// Owns one running session. Consume events from one reader and await result for completion.

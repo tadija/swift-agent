@@ -596,6 +596,10 @@ final class DirectIterationBackend: IterationBackend {
             try WorkspaceFiles.validatePath(output, within: repo.root)
             try WorkspaceFiles.deliver(proposal.appendingPathComponent(config.modes.io.outputDir), to: output)
         }
+        if !record.paths.isEmpty {
+            record.archivedFiles = AuditArchive.archiveDirectChanges(
+                paths: record.paths, beforeSnapshots: beforeText, workspace: workspace, branch: record.branch, store: store)
+        }
         record.outcome = record.paths.isEmpty ? .noCandidate : .changed
     }
 

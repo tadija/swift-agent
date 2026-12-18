@@ -32,6 +32,7 @@ Use `SwiftAgentKit` to:
 - ``RunRequest``
 - ``RunSession``
 - ``RunResult``
+- ``SquashResult``
 - ``RunStopReason``
 - ``ExecutionEvent``
 - ``ExecutionContext``

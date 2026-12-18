@@ -85,6 +85,7 @@ public struct Record: Codable, Sendable {
     public var taskPath: String?
     public var usage: TokenUsage?
     public var logPath: String?
+    public var archivedFiles: [String] = []
 
     public init(
         id: String, delivery: Delivery = .git, gitAction: GitAction? = nil, mode: ExecutionMode = .standard,
@@ -92,7 +93,8 @@ public struct Record: Codable, Sendable {
         repository: String, branch: String, started: Date, finished: Date? = nil, phase: String? = nil,
         phaseSeconds: [String: Double] = [:], outcome: Outcome, baseline: String? = nil, commit: String? = nil,
         task: String? = nil, paths: [String] = [], baselineChecks: [Check] = [], checks: [Check] = [], detail: String? = nil,
-        review: ReviewResult? = nil, taskPath: String? = nil, usage: TokenUsage? = nil, logPath: String? = nil
+        review: ReviewResult? = nil, taskPath: String? = nil, usage: TokenUsage? = nil, logPath: String? = nil,
+        archivedFiles: [String] = []
     ) {
         self.id = id
         self.delivery = delivery
@@ -121,6 +123,7 @@ public struct Record: Codable, Sendable {
         self.taskPath = taskPath
         self.usage = usage
         self.logPath = logPath
+        self.archivedFiles = archivedFiles
     }
 
     public init(from decoder: Decoder) throws {
@@ -152,6 +155,7 @@ public struct Record: Codable, Sendable {
         taskPath = try container.decodeIfPresent(String.self, forKey: .taskPath)
         usage = try container.decodeIfPresent(TokenUsage.self, forKey: .usage)
         logPath = try container.decodeIfPresent(String.self, forKey: .logPath)
+        archivedFiles = try container.decodeIfPresent([String].self, forKey: .archivedFiles) ?? []
     }
 }
 

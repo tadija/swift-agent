@@ -17,6 +17,7 @@ public struct ExecutionEvent: Codable, Sendable {
         case reviewStarted = "review_started"
         case reviewFinished = "review_finished"
         case deliveryFinished = "delivery_finished"
+        case squashed = "squashed"
         case missionCompleted = "mission_completed"
         case failure = "failure"
         case taskClaimed = "task_claimed"

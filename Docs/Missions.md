@@ -12,6 +12,7 @@ need no checkout or download.
 
 | Mission | Mode | Task |
 | --- | --- | --- |
+| `audit` | `standard` | Audit the codebase (`AUDIT.md`), implement the roadmap, refine, and clean up for squash delivery |
 | `boy-scout` | `standard` | Leave the codebase a little better than you found it |
 | `documentation` | `standard` | Improve one useful piece of project documentation per iteration |
 | `code-review` | `standard` | Find, fix, and verify one concrete defect per iteration |

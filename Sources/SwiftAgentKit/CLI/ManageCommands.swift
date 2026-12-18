@@ -260,7 +260,7 @@ extension AgentCLI {
                     delivery = parsed
                 case "--action":
                     guard let parsed = GitAction(rawValue: value) else {
-                        throw AgentError.message("--action must be commit, push, or pr")
+                        throw AgentError.message("--action must be commit, push, pr, or squash")
                     }
                     action = parsed
                 case "--forge":
@@ -299,6 +299,56 @@ extension AgentCLI {
             throw AgentError.message(
                 "Use schedule add --at HH:MM --duration 4h, schedule list, schedule install ID, schedule uninstall ID, or schedule remove ID"
             )
+        }
+    }
+
+    static func squashCommand(args rawArgs: [String], directory: URL, agent: AgentDefinition, runner: Runner) async throws {
+        let (format, normalized) = try CLIOptions.extractFormat(from: Array(rawArgs.dropFirst()))
+        var branch: String?
+        var target: String?
+        var message: String?
+        var harnessName: String?
+        var useHarness = true
+        var deleteBranch = false
+        var index = 0
+        while index < normalized.count {
+            let token = normalized[index]
+            index += 1
+            switch token {
+            case "--no-ai": useHarness = false
+            case "--delete-branch": deleteBranch = true
+            case "--branch", "--into", "--base", "--message", "-m", "--harness":
+                guard index < normalized.count else {
+                    throw AgentError.message("Missing value for \(token). See \(agent.executableName) squash --help.")
+                }
+                let value = normalized[index]
+                index += 1
+                switch token {
+                case "--branch": branch = value
+                case "--into", "--base": target = value
+                case "--message", "-m": message = value
+                case "--harness": harnessName = value
+                default: break
+                }
+            default: throw AgentError.message("Unknown squash option: \(token). See \(agent.executableName) squash --help.")
+            }
+        }
+        guard let branch, !branch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw AgentError.message("Specify --branch NAME to squash. See \(agent.executableName) squash --help.")
+        }
+        let workspace = try await Workspace.open(at: directory)
+        var configuration = try Configuration.load(workspace: workspace, agent: agent)
+        if let harnessName { configuration.executor = [harnessName] }
+        let result = try await runner.squash(
+            at: directory, branch: branch, into: target, message: message, configuration: configuration, useHarness: useHarness,
+            deleteBranch: deleteBranch,
+            onProgress: { line in if format == .text { FileHandle.standardError.write(Data((line + "\n").utf8)) } })
+        if format == .json {
+            print(try CLIOptions.encodeJSON(result))
+        } else {
+            print("Squashed \(result.sourceBranch) into \(result.targetBranch) (\(result.commit.prefix(12))).")
+            if let subject = result.message.split(separator: "\n").first { print("Commit: \(subject)") }
+            if result.deletedSourceBranch { print("Deleted branch \(result.sourceBranch).") }
         }
     }
 }

@@ -98,7 +98,7 @@ extension AgentCLI {
                 configuration.workspace.sandbox = sandbox
             case "--action":
                 guard let action = GitAction(rawValue: value) else {
-                    throw AgentError.message("--action must be commit, push, or pr")
+                    throw AgentError.message("--action must be commit, push, pr, or squash")
                 }
                 configuration.git.action = action
             case "--forge":
@@ -186,6 +186,7 @@ extension AgentCLI {
                 report("Changes left in \(checkout)")
             }
             if let url = record.pullRequest { report("Pull request: \(url)") }
+            for archive in record.archivedFiles { report("Archived: \(archive)") }
             if let finished = record.finished {
                 let phases = [
                     "Setup", "Baseline", "Harness", "Review", "Verification", "Independent review", "Publication", "Cleanup",
@@ -233,6 +234,10 @@ extension AgentCLI {
         reportTotal()
         if record.outcome == .completed, !record.terminal {
             report(configuration.workspace.mode == .tasks ? "Task completed." : "Mission completed.")
+        }
+        if let squashCommit = result.squashCommit {
+            let target = configuration.git.base ?? "base"
+            report("Squashed into \(target) (\(squashCommit.prefix(12))).")
         }
         if records.count < configuration.limits.maxIterations {
             switch result.stopReason {

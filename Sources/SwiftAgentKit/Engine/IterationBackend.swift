@@ -276,6 +276,9 @@ final class GitIterationBackend: IterationBackend {
                 ])
                 try await repo.gitAsync(["apply", "--check", patch.path], at: destination)
                 try await repo.gitAsync(["apply", patch.path], at: destination)
+                record.archivedFiles = await AuditArchive.archiveGitChanges(
+                    repo: repo, paths: record.paths, initialTree: initialTree, candidateTree: candidateTree, branch: branch,
+                    store: store)
                 record.outcome = .changed
             } else {
                 let commit = try await repo.gitAsync(
@@ -304,6 +307,9 @@ final class GitIterationBackend: IterationBackend {
                         originalTarget ?? String(repeating: "0", count: baseline.count),
                     ])
                 }
+                record.archivedFiles = await AuditArchive.archiveGitChanges(
+                    repo: repo, paths: record.paths, initialTree: initialTree, candidateTree: candidateTree, branch: branch,
+                    store: store)
                 record.outcome = .committed
                 try store.own(branch: branch, commit: commit)
             }

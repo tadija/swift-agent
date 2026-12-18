@@ -42,6 +42,10 @@ struct CLICommandSpec: Sendable {
                 name: "run", summary: "Run a mission in the current workspace",
                 options: Array(AgentCLI.runFlags.union(AgentCLI.runValueOptions)).sorted(), optionValues: runValues),
             CLICommandSpec(
+                name: "squash", summary: "Squash a topic branch onto its base branch",
+                options: ["--branch", "--into", "--base", "--message", "--harness", "--no-ai", "--delete-branch", "--format"],
+                optionValues: ["--harness": sharedRunOptionValues["--harness"] ?? [], "--format": ["text", "json"]]),
+            CLICommandSpec(
                 name: "status", summary: "Show the latest session and active phase", options: ["--format"],
                 optionValues: ["--format": ["text", "json"]]),
             CLICommandSpec(
