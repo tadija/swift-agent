@@ -6,7 +6,7 @@ extension AgentCLI {
         "--format", "--reviewer", "--duration", "--until", "--mode", "--sandbox", "--action", "--forge", "--delivery",
         "--branch", "--base", "--prompt", "--instructions", "--identity", "--ollama-model", "--ollama-host", "--openai-model",
         "--openai-host", "--openai-key-env", "--anthropic-model", "--anthropic-host", "--anthropic-key-env", "--gemini-model",
-        "--gemini-host", "--gemini-key-env", "--completion-criteria", "--mission", "--harness", "--count",
+        "--gemini-host", "--gemini-key-env", "--completion-criteria", "--mission", "--flow", "--harness", "--count",
     ]
 
     static func detectStructuredFormat(in arguments: [String]) -> Bool {
@@ -48,6 +48,7 @@ extension AgentCLI {
         var verbose = false
         var stream = false
         var deadline: Date?
+        var selectedFlow: String?
         var options: Set<String> = []
         var index = 1
         while index < args.count {
@@ -135,6 +136,7 @@ extension AgentCLI {
             case "--mission":
                 configuration.mission.name = value
                 configuration.mission.prompt = nil
+            case "--flow": selectedFlow = value
             case "--harness":
                 configuration.executor = value.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             case "--count":
@@ -144,34 +146,27 @@ extension AgentCLI {
                 throw AgentError.message("Unknown or incomplete option: \(option). See \(agent.executableName) run --help.")
             }
         }
-        guard !(options.contains("--mission") && options.contains("--prompt")) else {
-            throw AgentError.message("Choose --mission or --prompt")
-        }
+        let sourceCount =
+            (options.contains("--mission") ? 1 : 0) + (options.contains("--prompt") ? 1 : 0)
+            + (options.contains("--flow") ? 1 : 0)
+        guard sourceCount <= 1 else { throw AgentError.message("Choose only one of --mission, --prompt, or --flow") }
         if !skipChecks { warnIfVerificationIsUnset(configuration, directory: workspace.root, agent: agent) }
         if yolo { report("YOLO mode enabled.") }
-        let request = RunRequest(
-            directory: directory, configuration: configuration, deadline: deadline, force: force, skipChecks: skipChecks,
-            yolo: yolo, verbose: verbose)
         let liveOutput: (@Sendable (String) -> Void)? =
             stream && !structuredOutput ? { @Sendable chunk in FileHandle.standardError.write(Data(chunk.utf8)) } : nil
         let runStarted = Date()
-        let result = try await runner.execute(
-            request, onEvent: { event in if structuredOutput { writeEvent(event) } },
-            onHarnessesSelected: { names in
-                report("Harnesses: \(names.joined(separator: ", ")). Up to \(configuration.limits.maxIterations) iterations…")
-            },
-            onProgress: { message in
-                // Separate iterations so multi-iteration runs read as distinct blocks.
-                let separator = message.hasPrefix("Iteration ") ? "\n" : ""
-                FileHandle.standardError.write(Data((separator + message + "\n").utf8))
-            }, onOutput: liveOutput
-        ) { record in
-            report(
-                "\(record.outcome) on \(record.branch)\(record.commit.map { " (\($0.prefix(12)))" } ?? "") [\(record.harness)]")
+        func reportIteration(_ record: Record) {
+            if record.outcome == .committed {
+                report("Commit: \(record.branch)\(record.commit.map { " (\($0.prefix(12)))" } ?? "") [\(record.harness)]")
+            } else {
+                report(
+                    "\(record.outcome) on \(record.branch)\(record.commit.map { " (\($0.prefix(12)))" } ?? "") [\(record.harness)]"
+                )
+            }
             if let commit = record.commit, let message = try? workspace.git(["log", "-1", "--format=%B", commit]) {
                 let lines = message.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
                 let body = lines.dropFirst().filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-                report("Commit: \(lines.first ?? "")")
+                report(lines.first ?? "")
                 if verbose { for line in body { report("  " + line) } }
             } else if verbose, let task = record.task {
                 let lines = task.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter {
@@ -209,6 +204,81 @@ extension AgentCLI {
             if end.prefix(10) == start.prefix(10) { end = String(end.dropFirst(11)) }
             report("Started \(start), finished \(end) (total \(formatDuration(finished.timeIntervalSince(runStarted)))).")
         }
+        if let selectedFlow {
+            let flow: Flow
+            let candidateURL = URL(fileURLWithPath: selectedFlow, relativeTo: directory).standardizedFileURL
+            if selectedFlow.hasSuffix(".json") || selectedFlow.contains("/")
+                || FileManager.default.fileExists(atPath: candidateURL.path)
+            {
+                flow = try Flows.load(at: candidateURL, origin: "file")
+            } else {
+                flow = try Flows.named(selectedFlow, workspace: workspace, agent: agent)
+            }
+            if !options.contains("--delivery"), let flowDelivery = flow.delivery {
+                configuration.workspace.delivery = flowDelivery
+            }
+            let finalActionOverride: FlowFinalAction?
+            if options.contains("--action") {
+                switch configuration.git.action {
+                case .commit: finalActionOverride = FlowFinalAction.none
+                case .squash: finalActionOverride = .squash
+                case .push: finalActionOverride = .push
+                case .pr: finalActionOverride = .pr
+                }
+            } else {
+                finalActionOverride = nil
+            }
+            let flowResult = try await runner.executeFlow(
+                FlowRunRequest(
+                    directory: directory, flow: flow, configuration: configuration, deadline: deadline, force: force,
+                    skipChecks: skipChecks, yolo: yolo, verbose: verbose, finalActionOverride: finalActionOverride),
+                onEvent: { event in if structuredOutput { writeEvent(event) } },
+                onStageStart: { stage, idx, total in
+                    report("\n=== Flow \(flow.name) — Stage \(idx)/\(total): \(stage.name) (max \(stage.maxIterations)) ===")
+                },
+                onProgress: { message in
+                    let separator = message.hasPrefix("Iteration ") ? "\n" : ""
+                    FileHandle.standardError.write(Data((separator + message + "\n").utf8))
+                }, onOutput: liveOutput, onIteration: reportIteration)
+            guard CLISignals.requested == 0 else {
+                reportTotal()
+                return 130
+            }
+            let allRecords = flowResult.stages.flatMap(\.result.records)
+            report("")
+            report(
+                "Flow \(flowResult.flowName) \(flowResult.succeeded ? "completed" : "stopped"): \(flowResult.stages.count)/\(flow.stages.count) stage(s), \(allRecords.count) iteration(s)."
+            )
+            let usages = allRecords.compactMap(\.usage)
+            if !usages.isEmpty {
+                let totalCached = usages.compactMap(\.cachedInputTokens).reduce(0, +)
+                let sessionUsage = TokenUsage(
+                    inputTokens: usages.reduce(0) { $0 + $1.inputTokens },
+                    outputTokens: usages.reduce(0) { $0 + $1.outputTokens }, turns: usages.reduce(0) { $0 + $1.turns },
+                    cachedInputTokens: totalCached > 0 ? totalCached : nil)
+                report("Session usage: \(sessionUsage.formattedSummary).")
+            }
+            reportTotal()
+            if let squash = flowResult.squashResult {
+                report("Squashed \(squash.sourceBranch) into \(squash.targetBranch) (\(squash.commit.prefix(12))).")
+                if let subject = squash.message.split(separator: "\n").first { report("Commit: \(subject)") }
+            }
+            if let pr = flowResult.pullRequest { report("Pull request: \(pr)") }
+            return flowResult.succeeded ? 0 : 1
+        }
+        let request = RunRequest(
+            directory: directory, configuration: configuration, deadline: deadline, force: force, skipChecks: skipChecks,
+            yolo: yolo, verbose: verbose)
+        let result = try await runner.execute(
+            request, onEvent: { event in if structuredOutput { writeEvent(event) } },
+            onHarnessesSelected: { names in
+                report("Harnesses: \(names.joined(separator: ", ")). Up to \(configuration.limits.maxIterations) iterations…")
+            },
+            onProgress: { message in
+                // Separate iterations so multi-iteration runs read as distinct blocks.
+                let separator = message.hasPrefix("Iteration ") ? "\n" : ""
+                FileHandle.standardError.write(Data((separator + message + "\n").utf8))
+            }, onOutput: liveOutput, onIteration: reportIteration)
         guard CLISignals.requested == 0, result.stopReason != .cancelled else {
             reportTotal()
             return 130

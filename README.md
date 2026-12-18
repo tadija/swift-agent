@@ -36,41 +36,50 @@ messages, `--sandbox workspace|strict|container` to confine execution, or
 ## Missions & workflows
 
 Customize any bundled mission, save workspace settings (`swag.json`), or pick a
-workflow mode (`standard`, `io`, `tasks`) and delivery target (`local` or `git`):
+workflow mode (`standard`, `io`, `tasks`), multi-stage flow, and delivery target
+(`local` or `git`):
 
 ```sh
-# Customize a mission, preview the prompt, or scaffold workspace config.
+# Missions — inspect, customize, preview, or scaffold workspace config.
 swag mission list
-swag mission documentation > mission.md
-swag run --prompt mission.md --instructions "Focus on setup." --count 3
+swag mission audit
+swag mission code-review > mission.md
+swag run --prompt mission.md --instructions "Focus on error handling." --count 3
 swag config --prompt
 swag init --preset auto
 
-# Deliver to a Git branch, open a PR, or run a full audit & squash into main.
-swag run --mission boy-scout --delivery git --count 3 --yolo
-swag run --mission documentation --delivery git --branch improvements/docs --identity git
-swag run --mission code-review --delivery git --action pr --forge auto
-swag run --mission audit --delivery git --action squash --branch feature/next --base main --count 25
+# Delivery & Git — commit on a branch, open a PR, or squash onto base.
+swag run --mission boy-scout --delivery git --branch improvements/core --identity git --count 3 --yolo
+swag run --mission code-review --delivery git --action pr --forge auto --count 3
+swag run --mission boy-scout --delivery git --action squash --branch feature/cleanup --base main --count 5
+swag squash --branch feature/cleanup --into main
 
-# Plan an idea into Markdown tasks, add tasks, and work through the queue.
+# Tasks mode — plan an idea into Markdown tasks and work through the queue.
 swag run --mission planning --instructions "Add CSV export with tests."
+swag task list
 swag task add "Fix parser edge case" --body "Handle empty lines cleanly."
 swag run --mode tasks --count 10
 
-# Refine IO artifacts, rotate harnesses with review, isolate writes, or emit JSONL.
-swag run --mission release-notes --mode io --count 5
-swag run --mission documentation --count 6 --harness codex,claude --reviewer agy
-swag run --mission code-review --sandbox workspace --format jsonl
+# Multi-stage flows — chain stages (e.g. assess -> implement -> refine -> finalize -> squash).
+swag flow list
+swag flow audit > flows/my-audit.json
+swag run --flow audit --branch feature/next --base main
+swag run --flow plan-and-build --branch feature/csv --base main --instructions "Add CSV export with tests."
 
-# Schedule recurring runs with launchd/systemd.
-swag schedule add --at 02:00 --days weekdays --duration 2h --mission documentation --count 5
+# IO mode, rotation with review, sandboxing, JSONL events, and schedules.
+swag run --mission release-notes --mode io --count 5
+swag run --mission code-review --count 6 --harness codex,claude --reviewer agy
+swag run --mission boy-scout --sandbox workspace --format jsonl
+swag schedule add --at 02:00 --days weekdays --duration 2h --mission boy-scout --count 5
 swag schedule install <schedule-id>
 ```
 
-Save reusable missions in `missions/NAME.md` (`--mission NAME`) and customize
-per-harness/reviewer flags via `harnessArgs` in `swag.json`. See
-[missions](Docs/Missions.md), [workflows](Docs/Workflows.md),
-[configuration](Docs/Configuration.md) ([complete example](Docs/Examples/swag-complete.json),
+Save reusable missions in `missions/NAME.md` (`--mission NAME`), multi-stage flows in
+`flows/NAME.json` (`--flow NAME`), and per-harness/reviewer flags via `harnessArgs` in
+`swag.json`. See [missions](Docs/Missions.md) ([examples](Docs/Examples/missions.md)),
+[workflows & flows](Docs/Workflows.md) ([examples](Docs/Examples/flows.md),
+[schema](Docs/Schemas/flow.schema.json)), [configuration](Docs/Configuration.md)
+([complete example](Docs/Examples/swag-complete.json),
 [JSON Schema](Docs/Schemas/swag.schema.json)), and [operations](Docs/Operations.md).
 
 ## Build an agent or embed the engine

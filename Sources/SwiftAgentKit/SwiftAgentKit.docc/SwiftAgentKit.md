@@ -33,6 +33,13 @@ Use `SwiftAgentKit` to:
 - ``RunSession``
 - ``RunResult``
 - ``SquashResult``
+- ``Flow``
+- ``FlowStage``
+- ``FlowFinalAction``
+- ``Flows``
+- ``FlowRunRequest``
+- ``FlowRunResult``
+- ``FlowStageResult``
 - ``RunStopReason``
 - ``ExecutionEvent``
 - ``ExecutionContext``

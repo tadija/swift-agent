@@ -62,7 +62,7 @@ for action in commit push pr; do
   git diff --name-only main "artifacts-$action" > "$fixture/paths"
   [ "$(cat "$fixture/paths")" = output/nested/artifact.bin ]
 done
-grep -q committed "$fixture/commit"
+grep -q 'Commit: artifacts-commit (' "$fixture/commit"
 grep -q pushed "$fixture/push"
 grep -q pr_opened "$fixture/pr"
 "$agent" run --delivery local --mode io > "$fixture/git-local"

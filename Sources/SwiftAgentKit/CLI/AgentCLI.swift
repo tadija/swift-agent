@@ -54,6 +54,7 @@ public enum AgentCLI {
                 Mission & iterations:
                   --mission NAME                    Select a workspace, user, or bundled mission
                   --prompt PATH                     Use custom mission Markdown (instead of --mission)
+                  --flow NAME|PATH                  Run a multi-stage flow by name or JSON path (see '\(name) flow list')
                   --instructions TEXT               Override configured project guidance
                   --count N                         Maximum iterations (default: 1)
                   --duration DURATION               Execution window, e.g. 4h
@@ -97,6 +98,17 @@ public enum AgentCLI {
                   CLI options override workspace and user configuration.
                   Harness: auto-detect. Checks: swift test for Swift packages; configure verification or [] to skip.
                   State: $XDG_DATA_HOME/\(name) (default ~/.local/share/\(name)).
+                """
+        case "flow":
+            return """
+                Usage: \(name) flow list [--format text|json]
+                       \(name) flow NAME
+
+                List discovered multi-stage flows with origins, or print a flow's JSON definition.
+                Run a flow with '\(name) run --flow NAME [options]' (or '--flow PATH').
+
+                Options:
+                  --format FORMAT                   text (default) or json (for 'flow list')
                 """
         case "squash":
             return """
@@ -266,7 +278,7 @@ public enum AgentCLI {
             \(overview)\(examples)
 
             Inspect: \(name) config, \(name) config --prompt, \(name) status, \(name) history, \(name) logs
-            Control: \(name) squash, \(name) stop, \(name) doctor, \(name) harness, \(name) mission, \(name) task, \(name) schedule, \(name) clean
+            Control: \(name) flow, \(name) squash, \(name) stop, \(name) doctor, \(name) harness, \(name) mission, \(name) task, \(name) schedule, \(name) clean
             Setup: \(name) init\(sourceUpdateEnabled ? ", " + name + " update" : "")
 
             Command options: \(name) <command> --help (e.g. \(name) run --help)
@@ -390,6 +402,7 @@ public enum AgentCLI {
                 return try await runCommand(
                     args: args, directory: directory, agent: agent, runner: runner, writeEvent: writeEvent,
                     setStructured: { structuredOutput = $0 })
+            case "flow": try await flowCommand(args: args, directory: directory, agent: agent)
             case "squash": try await squashCommand(args: args, directory: directory, agent: agent, runner: runner)
             case "schedule": try await scheduleCommand(args: args, directory: directory, agent: agent)
             case "clean": try await cleanCommand(args: args, directory: directory, runner: runner)

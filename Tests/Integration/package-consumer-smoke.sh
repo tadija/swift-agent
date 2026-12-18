@@ -75,7 +75,7 @@ printf '%s\n' '{"executor":"documenter","tools":{"documenter":["documenter","{pr
 git add .
 git commit -qm Initial
 "$fixture/doc-agent" run > "$fixture/run"
-grep -q 'committed on doc-agent/project' "$fixture/run"
+grep -q 'Commit: doc-agent/project (' "$fixture/run"
 [ "$(git show -s --format='%an <%ae>|%s' doc-agent/project)" = 'Documentation Agent <documentation@localhost>|doc-agent: Document the usage example [documenter]' ]
 [ "$(cat README.md)" = Initial ]
 "$fixture/doc-agent" run > "$fixture/noop"

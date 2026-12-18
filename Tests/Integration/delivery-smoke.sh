@@ -45,11 +45,11 @@ grep -q 'changed on main' "$fixture/local"
 [ "$(cat value.txt)" = after ]
 git restore value.txt
 "$agent" run --delivery git --action commit > "$fixture/commit"
-grep -q 'committed on main' "$fixture/commit"
+grep -q 'Commit: main (' "$fixture/commit"
 [ -z "$(git status --porcelain)" ]
 export DELIVERY_VALUE=develop
 "$agent" run --delivery git --action commit --branch develop > "$fixture/develop"
-grep -q 'committed on develop' "$fixture/develop"
+grep -q 'Commit: develop (' "$fixture/develop"
 [ "$(git show develop:value.txt)" = develop ]
 [ "$(cat value.txt)" = after ]
 git init -q --bare "$fixture/remote.git"

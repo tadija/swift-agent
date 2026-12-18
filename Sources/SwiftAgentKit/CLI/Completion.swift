@@ -26,6 +26,7 @@ struct CLICommandSpec: Sendable {
             "--mode": ExecutionMode.allCases.map(\.rawValue), "--delivery": Delivery.allCases.map(\.rawValue),
             "--action": GitAction.allCases.map(\.rawValue), "--forge": GitForge.allCases.map(\.rawValue),
             "--sandbox": SandboxMode.allCases.map(\.rawValue), "--mission": Missions.all.map(\.name),
+            "--flow": Flows.bundled.map(\.name),
             "--harness": ["codex", "claude", "pi", "opencode", "agy", "copilot", "ollama", "openai", "anthropic", "gemini"],
             "--reviewer": ["codex", "claude", "pi", "opencode", "agy", "copilot", "ollama", "openai", "anthropic", "gemini"],
         ]
@@ -41,6 +42,9 @@ struct CLICommandSpec: Sendable {
             CLICommandSpec(
                 name: "run", summary: "Run a mission in the current workspace",
                 options: Array(AgentCLI.runFlags.union(AgentCLI.runValueOptions)).sorted(), optionValues: runValues),
+            CLICommandSpec(
+                name: "flow", summary: "List discovered flows or print JSON definition", subcommands: ["list"],
+                options: ["--format"], optionValues: ["--format": ["text", "json"]]),
             CLICommandSpec(
                 name: "squash", summary: "Squash a topic branch onto its base branch",
                 options: ["--branch", "--into", "--base", "--message", "--harness", "--no-ai", "--delete-branch", "--format"],

@@ -32,7 +32,7 @@ HARNESS
 chmod +x "$fixture/bin/extract" "$fixture/bin/claude"
 printf '%s\n' '{"mission":{"prompt":"missing-overridden.md"},"executor":["extract-tool","claude"],"tools":{"extract-tool":["extract","{prompt}"]},"baseline":[],"verification":["test -s output/records.json"]}' > swag.json
 if "$agent" run --mission data-extraction --prompt missing.md > "$fixture/conflict" 2>&1; then exit 1; fi
-grep -q 'Choose --mission or --prompt' "$fixture/conflict"
+grep -q 'Choose only one of --mission, --prompt, or --flow' "$fixture/conflict"
 "$agent" run --mission data-extraction --mode io --count 5 > "$fixture/finite"
 grep -q '2 iteration(s): 2 change(s), 0 failure(s)' "$fixture/finite"
 grep -q 'Mission completed' "$fixture/finite"

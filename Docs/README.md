@@ -26,13 +26,16 @@ an agent product, or integrate the engine.
 | `$XDG_CONFIG_HOME/my-agent/config.json` | Runtime | User defaults, normally under `~/.config` |
 | `missions/NAME.md` | Runtime | Reusable workspace mission, shared by products |
 | `$XDG_CONFIG_HOME/my-agent/missions/NAME.md` | Runtime | Personal missions in the product namespace |
+| `flows/NAME.json` | Runtime | Multi-stage workspace flow, shared by products |
+| `$XDG_CONFIG_HOME/my-agent/flows/NAME.json` | Runtime | Personal multi-stage flows in the product namespace |
 | Markdown selected by `--prompt` or runtime `prompt` | Runtime | Replacement mission; no product rebuild required |
 
 Build-time changes require rebuilding the product. Runtime CLI options override
 repository settings, user settings, and application defaults. Generic SwiftAgent
 uses `swag.json`; select a mission or use tasks mode. See the
-[example missions](Examples/prompts.md), [built-in defaults](Examples/swag-defaults.json),
-and [complete configuration example](Examples/swag-complete.json).
+[example missions](Examples/missions.md), [example flows](Examples/flows.md),
+[built-in defaults](Examples/swag-defaults.json), and
+[complete configuration example](Examples/swag-complete.json).
 
 ## Using an agent product
 
@@ -53,4 +56,4 @@ same shared rules. `PRODUCT config --prompt` previews the effective assignment;
 configuration.
 
 - [Templates](Templates.md): compiled Markdown catalogs, product overrides, and placeholders.
-- [JSON Schemas](Schemas/swag.schema.json): editor validation schemas for runtime config (`swag.schema.json`) and build-time product metadata ([`agent.schema.json`](Schemas/agent.schema.json)).
+- [JSON Schemas](Schemas/swag.schema.json): editor validation schemas for runtime config (`swag.schema.json`), build-time product metadata ([`agent.schema.json`](Schemas/agent.schema.json)), and multi-stage flows ([`flow.schema.json`](Schemas/flow.schema.json)).

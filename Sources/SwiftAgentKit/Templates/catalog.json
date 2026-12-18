@@ -1,8 +1,8 @@
 {
   "missions.audit": {
     "placeholders": [],
-    "summary": "Audit project, execute roadmap, refine, and clean up AUDIT.md (standard)",
-    "completionCriteria": "AUDIT.md has been created with strong/weak points and a roadmap, every roadmap item implemented and verified, a refinement pass completed confirming all weak points are resolved, and AUDIT.md removed from the repository."
+    "summary": "Audit the project and write a prioritized roadmap in AUDIT.md (standard)",
+    "completionCriteria": "AUDIT.md exists at the repository root with strong points, weak points, and a prioritized Markdown roadmap."
   },
   "missions.tasks": {
     "placeholders": [],

@@ -248,3 +248,24 @@ swag task add "Fix edge case in parser" --body "Handle empty lines cleanly."
 swag task retry
 swag task skip
 ```
+
+## Multi-stage flows
+
+Flows chain multiple bounded stages into one repeatable pipeline, sharing a single working branch across stages and optionally finishing with atomic squash, push, or PR delivery once every stage succeeds:
+
+```sh
+swag flow list
+swag flow audit > flows/my-audit.json
+swag run --flow audit --branch feature/next --base main
+swag run --flow plan-and-build --branch feature/csv --base main --instructions "Add CSV export with tests."
+swag run --flow flows/my-audit.json --branch feature/next --base main
+```
+
+### Bundled flows
+
+- **`audit`** (`assess` → `implement` → `refine` → `finalize`, `onComplete: "squash"`): runs the `audit` mission to write `AUDIT.md` (automatically archived as `*-initial-AUDIT.md`), implements and checks off every roadmap item in verified commits on the working branch, performs a weak-point refinement pass, deletes `AUDIT.md` (automatically archiving `*-final-AUDIT.md` outside Git), and atomically squashes the clean final diff onto `base` with a structured commit message.
+- **`plan-and-build`** (`plan` → `build`, `onComplete: "squash"`): turns `--instructions` into ordered tasks in `tasks/`, executes the queue in `tasks` mode, and squashes the completed changes onto `base`.
+
+### Custom flows
+
+Place JSON/JSONC flow files in `flows/*.json` (workspace) or `$XDG_CONFIG_HOME/swag/flows/*.json` (user), or point `--flow` directly at any flow file (`swag run --flow path/to/my-flow.json`). Discovery follows `workspace > user > bundled` precedence. See [example flows](Examples/flows.md) (or export one with `swag flow NAME > flows/my-flow.json`) and the [flow JSON Schema](Schemas/flow.schema.json). Each stage supports `name`, `mission` or inline `prompt`, `instructions`, `completionCriteria`, `mode`, `maxIterations` (1–200), per-stage `harness` (string or array) and `reviewer` overrides, `skipChecks`, and `allowIncomplete`. Unknown keys and duplicate stage names are rejected. Top-level `onComplete` accepts `"none"`, `"squash"`, `"push"`, or `"pr"` (and may be overridden on the CLI via `swag run --flow ... --action commit|squash|push|pr`).

@@ -32,7 +32,7 @@ printf '%s\n' 'DOCUMENTATION_MISSION: improve one usage example.' > "$fixture/mi
 printf '%s\n' '{"workspace":{"delivery":"git"},"git":{"action":"commit","branch":"swag/project"},"executor":"documenter","tools":{"documenter":["documenter","{prompt}"]},"verification":["test -s README.md"]}' > swag.json
 mkdir nested
 (cd nested && "$agent" run --prompt ../../mission.md --count 2 --duration 1m) > "$fixture/run"
-grep -q 'committed on swag/project' "$fixture/run"
+grep -q 'Commit: swag/project (' "$fixture/run"
 grep -q 'no_candidate on swag/project' "$fixture/run"
 [ "$(git rev-list --all --count)" = 2 ]
 [ "$(cat README.md)" = Initial ]

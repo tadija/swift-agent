@@ -288,12 +288,23 @@ public final class Runner: Sendable {
         onProgress: @escaping (String) -> Void = { _ in }, onOutput: (@Sendable (String) -> Void)? = nil,
         onIteration: (Record) -> Void = { _ in }
     ) async throws -> RunResult {
+        try await executeInternal(
+            request, harnesses: harnesses, reviewer: reviewer, missionOverride: nil, onEvent: onEvent,
+            onHarnessesSelected: onHarnessesSelected, onProgress: onProgress, onOutput: onOutput, onIteration: onIteration)
+    }
+
+    func executeInternal(
+        _ request: RunRequest, harnesses: [any HarnessAdapter]? = nil, reviewer: (any HarnessAdapter)? = nil,
+        missionOverride: Mission? = nil, onEvent: @escaping (ExecutionEvent) -> Void = { _ in },
+        onHarnessesSelected: ([String]) -> Void = { _ in }, onProgress: @escaping (String) -> Void = { _ in },
+        onOutput: (@Sendable (String) -> Void)? = nil, onIteration: (Record) -> Void = { _ in }
+    ) async throws -> RunResult {
         let repo = try await Workspace.open(at: request.directory)
         var configuration = try request.configuration ?? Configuration.load(workspace: repo, agent: agent)
         try configuration.validate(workspace: repo)
         let branchWasExplicit = configuration.git.branch != nil
         configuration.workspace.protectedPaths.append(agent.executableName + ".json")
-        let resolvedMission = try configuration.resolvedMission(workspace: repo, agent: agent)
+        let resolvedMission = try missionOverride ?? configuration.resolvedMission(workspace: repo, agent: agent)
         let mission = resolvedMission.markdown
         configuration.mission.completionCriteria = resolvedMission.completionCriteria
         if let missionMode = resolvedMission.mode, configuration.workspace.mode == .standard {

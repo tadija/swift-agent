@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tadija/swift-agent/blob/main/Docs/Schemas/flow.schema.json",
+  "title": "SwiftAgent Multi-Stage Flow",
+  "description": "Schema for workspace (flows/*.json), user (~/.config/<product>/flows/*.json), and explicit --flow PATH multi-stage flow definitions.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["stages"],
+  "properties": {
+    "name": {
+      "description": "Flow name (defaults to the filename stem when omitted).",
+      "type": "string",
+      "minLength": 1
+    },
+    "summary": {
+      "description": "One-line human-readable description shown in `swag flow list`.",
+      "type": "string"
+    },
+    "delivery": {
+      "description": "Optional default delivery mode for this flow (overridden by CLI `--delivery`).",
+      "type": ["string", "null"],
+      "enum": ["local", "git", null]
+    },
+    "onComplete": {
+      "description": "Final Git action run after every stage completes successfully.",
+      "type": "string",
+      "enum": ["none", "squash", "push", "pr"],
+      "default": "none"
+    },
+    "deleteBranchOnSquash": {
+      "description": "When onComplete is 'squash', delete the source topic branch afterward if not checked out.",
+      "type": "boolean",
+      "default": false
+    },
+    "stages": {
+      "description": "Ordered list of bounded execution stages (must contain at least one stage with unique names).",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "description": "Unique stage identifier.",
+            "type": "string",
+            "minLength": 1
+          },
+          "mission": {
+            "description": "Named mission (workspace, user, or bundled). Mutually exclusive with `prompt`.",
+            "type": ["string", "null"],
+            "minLength": 1
+          },
+          "prompt": {
+            "description": "Inline Markdown prompt for this stage. Mutually exclusive with `mission`.",
+            "type": ["string", "null"],
+            "minLength": 1
+          },
+          "instructions": {
+            "description": "Additional stage-specific guidance appended to project/CLI instructions.",
+            "type": ["string", "null"]
+          },
+          "completionCriteria": {
+            "description": "Explicit completion criteria enabling `SWIFT_AGENT_MISSION_COMPLETE` for this stage.",
+            "type": ["string", "null"],
+            "minLength": 1
+          },
+          "mode": {
+            "description": "Workspace execution mode for this stage.",
+            "type": ["string", "null"],
+            "enum": ["standard", "io", "tasks", null]
+          },
+          "maxIterations": {
+            "description": "Maximum iterations allowed in this stage (1-200, default 1).",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 1
+          },
+          "harness": {
+            "description": "Optional per-stage executor harness name or ordered rotation list.",
+            "oneOf": [
+              { "type": "null" },
+              { "type": "string", "minLength": 1 },
+              { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+            ]
+          },
+          "reviewer": {
+            "description": "Optional per-stage independent reviewer name.",
+            "type": ["string", "null"],
+            "minLength": 1
+          },
+          "skipChecks": {
+            "description": "Skip baseline and verification checks during this stage.",
+            "type": ["boolean", "null"]
+          },
+          "allowIncomplete": {
+            "description": "Proceed to the next stage even if this stage hits maxIterations or saturation without claiming completion.",
+            "type": "boolean",
+            "default": false
+          }
+        }
+      }
+    }
+  }
+}

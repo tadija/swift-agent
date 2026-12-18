@@ -65,7 +65,7 @@ if "$agent" init ../bad > "$fixture/init-out" 2> "$fixture/init-error"; then exi
 [ ! -s "$fixture/init-out" ]
 grep -q 'swag init:' "$fixture/init-error"
 if "$agent" init ../invalid > "$fixture/invalid-init" 2>&1; then exit 1; fi
-for command in init update run squash config status history logs stop doctor harness task schedule; do
+for command in init update run flow squash config status history logs stop doctor harness task schedule; do
   "$agent" "$command" --help > "$fixture/command-help"
   if [ "$command" = init ]; then
     grep -q 'init IDENTIFIER' "$fixture/command-help"
@@ -130,8 +130,8 @@ grep -q 'Baseline' "$fixture/progress"
 grep -q 'Harness' "$fixture/progress"
 grep -q 'Verification' "$fixture/progress"
 grep -q 'Time: .*Harness: .*Verification:' "$fixture/run"
-grep -q 'committed on swag/project' "$fixture/run"
-grep -q '^Commit: swag: ' "$fixture/run"
+grep -q 'Commit: swag/project (' "$fixture/run"
+grep -q '^swag: ' "$fixture/run"
 grep -q '^Started .*, finished .* (total .*)\.$' "$fixture/run"
 grep -q 'Outcome: committed' "$fixture/status"
 [ "$(git rev-list --all --count)" = 2 ]
@@ -270,7 +270,7 @@ printf '%s\n' '{"baseline":[],"verification":[]}' > swag.json
 "$agent" run --branch swag/skipped > "$fixture/skipped" 2> "$fixture/skipped-progress"
 grep -q 'Baseline skipped' "$fixture/skipped-progress"
 grep -q 'Verification skipped' "$fixture/skipped-progress"
-grep -q 'committed on swag/skipped' "$fixture/skipped"
+grep -q 'Commit: swag/skipped (' "$fixture/skipped"
 "$agent" doctor > "$fixture/skipped-doctor" 2> "$fixture/skipped-doctor-stderr"
 if grep -q 'No verification configured' "$fixture/skipped-progress" "$fixture/skipped-doctor-stderr"; then exit 1; fi
 grep -q 'Baseline: skipped. Verification: skipped' "$fixture/skipped-doctor"
@@ -281,16 +281,16 @@ grep -q 'Completed 1 iteration(s): 1 change(s), 0 failure(s).' "$fixture/skipped
 printf '%s\n' '{"baseline":["false"],"verification":["false"]}' > swag.json
 cp swag.json "$fixture/skip-config"
 "$agent" run --skip-checks --branch swag/skip-both > "$fixture/skip-both" 2> "$fixture/skip-both-progress"
-grep -q 'committed on swag/skip-both' "$fixture/skip-both"
+grep -q 'Commit: swag/skip-both (' "$fixture/skip-both"
 grep -q 'Baseline skipped' "$fixture/skip-both-progress"
 grep -q 'Verification skipped' "$fixture/skip-both-progress"
 cmp swag.json "$fixture/skip-config"
 printf '%s\n' '{}' > swag.json
 "$agent" run --skip-checks --branch swag/no-verification > "$fixture/no-verification" 2> "$fixture/no-verification-progress"
-grep -q 'committed on swag/no-verification' "$fixture/no-verification"
+grep -q 'Commit: swag/no-verification (' "$fixture/no-verification"
 if grep -q 'No verification configured' "$fixture/no-verification-progress"; then exit 1; fi
 "$agent" run --branch swag/default-checks > "$fixture/default-checks" 2> "$fixture/default-checks-progress"
-grep -q 'committed on swag/default-checks' "$fixture/default-checks"
+grep -q 'Commit: swag/default-checks (' "$fixture/default-checks"
 grep -q 'Baseline skipped' "$fixture/default-checks-progress"
 grep -q 'Verification skipped' "$fixture/default-checks-progress"
 [ "$(grep -c 'Warning: No verification configured' "$fixture/default-checks-progress")" = 1 ]
@@ -347,8 +347,8 @@ if grep -Eq 'GLOBAL_GUIDANCE|missing-global-ref|Global Fixture|swag/global|"fals
 export SWIFT_AGENT_TEST_PROMPT="$fixture/layered-prompt"
 cp swag.json "$fixture/precedence-config"
 "$agent" run --delivery git --action commit --count 1 --branch swag/cli --base main --identity git --harness codex > "$fixture/precedence-run"
-grep -q 'committed on swag/cli' "$fixture/precedence-run"
-[ "$(grep -c ' on swag/cli' "$fixture/precedence-run")" = 1 ]
+grep -q 'Commit: swag/cli (' "$fixture/precedence-run"
+[ "$(grep -c 'Commit: swag/cli (' "$fixture/precedence-run")" = 1 ]
 [ "$(git show -s --format='%an <%ae>|%cn <%ce>' swag/cli)" = 'Fixture User <fixture@example.invalid>|Fixture User <fixture@example.invalid>' ]
 [ -z "$(git branch --list swag/configured)" ]
 grep -q REPO_GUIDANCE "$SWIFT_AGENT_TEST_PROMPT"
@@ -378,4 +378,13 @@ git checkout -- value.txt
 "$agent" squash --branch swag/cli --into main --no-ai --format json > "$fixture/squash-json"
 grep -q '"sourceBranch" : "swag/cli"' "$fixture/squash-json"
 grep -q '"targetBranch" : "main"' "$fixture/squash-json"
+# `swag flow` lists bundled flows, exports JSON definitions, and `swag run --flow` executes them.
+"$agent" flow list --format json > "$fixture/flow-list"
+grep -q '"name" : "audit"' "$fixture/flow-list"
+grep -q '"name" : "plan-and-build"' "$fixture/flow-list"
+"$agent" flow audit > "$fixture/flow-audit.json" 2> "$fixture/flow-audit-meta"
+grep -q '"onComplete" : "squash"' "$fixture/flow-audit.json"
+grep -q 'Flow: audit \[bundled\]' "$fixture/flow-audit-meta"
+if "$agent" run --mission audit --flow audit > "$fixture/conflict" 2>&1; then exit 1; fi
+grep -q 'Choose only one of --mission, --prompt, or --flow' "$fixture/conflict"
 printf 'CLI command smoke test passed\n'

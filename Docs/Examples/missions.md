@@ -1,6 +1,6 @@
-# Example mission prompts
+# Example missions
 
-These are the eight built-in missions. Select one with `swag run --mission NAME`
+These are the nine built-in missions. Select one with `swag run --mission NAME`
 and the indicated `--mode`. To customize a prompt, copy its Markdown block into
 a separate file and select it with `--prompt PATH`. This page is a collection;
 select an individual prompt rather than passing the whole page to `--prompt`.
@@ -8,6 +8,23 @@ select an individual prompt rather than passing the whole page to `--prompt`.
 Custom prompt files do not inherit built-in completion criteria. For a finite
 assignment, pass the listed criteria with `--completion-criteria` or set
 `mission.completionCriteria` in `swag.json`.
+
+## audit
+
+Audit the project and write a prioritized roadmap in `AUDIT.md` (standard).
+
+```sh
+swag run --mission audit --mode standard
+```
+
+```markdown
+# Audit project and write roadmap
+Inspect the codebase architecture, tests, documentation, security posture, and developer ergonomics.
+Write `AUDIT.md` at the repository root covering Strong Points, Weak Points, and a concise, prioritized Markdown roadmap grouped into phases using `- [ ]` checkboxes.
+Audit only; do not implement roadmap changes. Run in standard mode, then execute the full multi-stage lifecycle with `swag run --flow audit`.
+```
+
+Completion criteria: `AUDIT.md` exists at the repository root with strong points, weak points, and a prioritized Markdown roadmap.
 
 ## tasks
 

@@ -12,7 +12,7 @@ need no checkout or download.
 
 | Mission | Mode | Task |
 | --- | --- | --- |
-| `audit` | `standard` | Audit the codebase (`AUDIT.md`), implement the roadmap, refine, and clean up for squash delivery |
+| `audit` | `standard` | Audit the codebase and write a prioritized roadmap in `AUDIT.md` |
 | `boy-scout` | `standard` | Leave the codebase a little better than you found it |
 | `documentation` | `standard` | Improve one useful piece of project documentation per iteration |
 | `code-review` | `standard` | Find, fix, and verify one concrete defect per iteration |
@@ -59,7 +59,7 @@ project's documentation style. Leave the workspace unchanged if no useful fix ex
 ```
 
 To reuse it, set `"mission": { "prompt": "mission.md" }` in `swag.json`. See the
-[example prompts](Examples/prompts.md) and [complete configuration example](Examples/swag-complete.json).
+[example missions](Examples/missions.md) and [complete configuration example](Examples/swag-complete.json).
 To distribute it as a standalone executable, use
 `swag init my-agent` and edit `Sources/my-agent/prompt.md`; see
 [agent scaffolding](BuildTooling.md#agent-project-scaffolding).
