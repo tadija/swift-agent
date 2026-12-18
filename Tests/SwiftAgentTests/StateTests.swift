@@ -248,4 +248,38 @@ final class StateTests: XCTestCase {
         let remaining = try runner.history(at: workspaceDir, dataDirectory: dataDir)
         XCTAssertEqual(remaining.count, 2)
     }
+
+    func testRecordLookupByPrefixLogLoadingAndCachedTokenUsageFormatting() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspaceDir = root.appendingPathComponent("workspace")
+        let dataDir = root.appendingPathComponent("data")
+        try FileManager.default.createDirectory(at: workspaceDir, withIntermediateDirectories: true)
+
+        let store = try StateStore(repository: Workspace(at: workspaceDir), dataDirectory: dataDir)
+        var first = Record(
+            id: "aa111111-0000-0000-0000-000000000001", sessionID: "sess-1", harness: "anthropic",
+            repository: workspaceDir.path, branch: "main", started: Date(timeIntervalSince1970: 100), outcome: .committed,
+            usage: TokenUsage(inputTokens: 1200, outputTokens: 300, turns: 3, cachedInputTokens: 900))
+        first.logPath = store.saveLog("line1\nline2\nline3", for: first.id)?.path
+        try store.save(first)
+        let second = Record(
+            id: "aa222222-0000-0000-0000-000000000002", sessionID: "sess-1", harness: "openai", repository: workspaceDir.path,
+            branch: "main", started: Date(timeIntervalSince1970: 200), outcome: .changed)
+        try store.save(second)
+
+        let runner = Runner(agent: .generic)
+        XCTAssertEqual(try runner.record(id: nil, at: workspaceDir, dataDirectory: dataDir)?.id, second.id)
+        let matched = try XCTUnwrap(try runner.record(id: "aa11", at: workspaceDir, dataDirectory: dataDir))
+        XCTAssertEqual(matched.id, first.id)
+        XCTAssertEqual(matched.usage?.cachedInputTokens, 900)
+        XCTAssertEqual(matched.usage?.formattedSummary, "3 turn(s), 1200 input (900 cached) / 300 output tokens")
+        XCTAssertEqual(try runner.log(for: matched, at: workspaceDir, dataDirectory: dataDir), "line1\nline2\nline3")
+        XCTAssertEqual(AgentCLI.applyTail("line1\nline2\nline3", lines: 2), "line2\nline3")
+
+        XCTAssertThrowsError(try runner.record(id: "aa", at: workspaceDir, dataDirectory: dataDir))
+        XCTAssertThrowsError(try runner.record(id: "zz99", at: workspaceDir, dataDirectory: dataDir))
+        XCTAssertThrowsError(try runner.record(id: "../bad", at: workspaceDir, dataDirectory: dataDir))
+    }
 }

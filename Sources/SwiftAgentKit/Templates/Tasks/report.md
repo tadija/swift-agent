@@ -1,6 +1,6 @@
 # {{task_id}} report
 
-Outcome: {{outcome}}. Attempts this session: {{attempts}}.
+Outcome: {{outcome}}. Attempts: {{attempts}}.
 
 {{summary}}
 

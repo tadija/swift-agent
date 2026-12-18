@@ -263,9 +263,10 @@ extension Runner {
                 executable: "/bin/sh", arguments: ["-c", command], mode: ExecutionContext.sandboxMode,
                 workspace: checkDirectory,
                 denyNetwork: ExecutionContext.sandboxMode == .strict || ExecutionContext.sandboxMode == .container)
+            let scrubEnv = ExecutionContext.sandboxMode == .workspace || ExecutionContext.sandboxMode == .strict
             let response = try await CommandRunner().runAsync(
-                wrapped.executable, wrapped.arguments, cwd: checkDirectory, timeout: ExecutionContext.remaining(until: deadline)
-            )
+                wrapped.executable, wrapped.arguments, cwd: checkDirectory,
+                timeout: ExecutionContext.remaining(until: deadline), scrubSensitiveEnvironment: scrubEnv)
             let check = Check(command: command, status: response.status, output: response.output)
             if baseline { record.baselineChecks.append(check) } else { record.checks.append(check) }
             try store.save(record)
@@ -387,8 +388,8 @@ final class DirectIterationBackend: IterationBackend {
 
     private func captureTextSnapshots(for paths: [String]) -> [String: String] {
         let fm = FileManager.default
-        let perFileLimit = 262_144
-        let totalLimit = 4_194_304
+        let perFileLimit = 524_288
+        let totalLimit = 16_777_216
         var total = 0
         var snapshots: [String: String] = [:]
         for path in paths.sorted() where !path.hasSuffix("/") {
@@ -403,16 +404,108 @@ final class DirectIterationBackend: IterationBackend {
         return snapshots
     }
 
+    static func unifiedDiff(path: String, oldText: String?, newText: String?, context: Int = 3) -> String {
+        enum Op {
+            case equal(oldIndex: Int, newIndex: Int, line: String)
+            case remove(oldIndex: Int, line: String)
+            case insert(newIndex: Int, line: String)
+
+            var isEqual: Bool {
+                if case .equal = self { return true }
+                return false
+            }
+        }
+        let oldLines = oldText?.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) ?? []
+        let newLines = newText?.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) ?? []
+        let diff = newLines.difference(from: oldLines)
+        var removedIndices: Set<Int> = []
+        var insertedIndices: Set<Int> = []
+        for change in diff {
+            switch change {
+            case .remove(let offset, _, _): removedIndices.insert(offset)
+            case .insert(let offset, _, _): insertedIndices.insert(offset)
+            }
+        }
+        var ops: [Op] = []
+        ops.reserveCapacity(oldLines.count + insertedIndices.count)
+        var oldIdx = 0
+        var newIdx = 0
+        while oldIdx < oldLines.count || newIdx < newLines.count {
+            if oldIdx < oldLines.count, removedIndices.contains(oldIdx) {
+                ops.append(.remove(oldIndex: oldIdx, line: oldLines[oldIdx]))
+                oldIdx += 1
+            } else if newIdx < newLines.count, insertedIndices.contains(newIdx) {
+                ops.append(.insert(newIndex: newIdx, line: newLines[newIdx]))
+                newIdx += 1
+            } else if oldIdx < oldLines.count && newIdx < newLines.count {
+                ops.append(.equal(oldIndex: oldIdx, newIndex: newIdx, line: oldLines[oldIdx]))
+                oldIdx += 1
+                newIdx += 1
+            } else {
+                break
+            }
+        }
+        let changeIndices = ops.indices.filter { !ops[$0].isEqual }
+        guard !changeIndices.isEmpty else { return "" }
+
+        var hunks: [ClosedRange<Int>] = []
+        for idx in changeIndices {
+            let low = max(0, idx - context)
+            let high = min(ops.count - 1, idx + context)
+            if let last = hunks.last, low <= last.upperBound + 1 {
+                hunks[hunks.count - 1] = last.lowerBound...max(last.upperBound, high)
+            } else {
+                hunks.append(low...high)
+            }
+        }
+
+        var lines = [
+            "diff --git a/\(path) b/\(path)", "--- " + (oldText == nil ? "/dev/null" : "a/\(path)"),
+            "+++ " + (newText == nil ? "/dev/null" : "b/\(path)"),
+        ]
+        for range in hunks {
+            var oldCount = 0
+            var newCount = 0
+            var firstOld: Int?
+            var firstNew: Int?
+            var hunkLines: [String] = []
+            for op in ops[range] {
+                switch op {
+                case .equal(let oi, let ni, let line):
+                    if firstOld == nil { firstOld = oi + 1 }
+                    if firstNew == nil { firstNew = ni + 1 }
+                    oldCount += 1
+                    newCount += 1
+                    hunkLines.append(" " + line)
+                case .remove(let oi, let line):
+                    if firstOld == nil { firstOld = oi + 1 }
+                    oldCount += 1
+                    hunkLines.append("-" + line)
+                case .insert(let ni, let line):
+                    if firstNew == nil { firstNew = ni + 1 }
+                    newCount += 1
+                    hunkLines.append("+" + line)
+                }
+            }
+            let oldStart = oldCount == 0 ? 0 : (firstOld ?? 1)
+            let newStart = newCount == 0 ? 0 : (firstNew ?? 1)
+            lines.append("@@ -\(oldStart),\(oldCount) +\(newStart),\(newCount) @@")
+            lines.append(contentsOf: hunkLines)
+        }
+        return lines.joined(separator: "\n")
+    }
+
     private func buildDiff(for paths: [String]) -> String {
         let fm = FileManager.default
         var sections: [String] = []
         for path in paths where !path.hasSuffix("/") {
+            let existedBefore = before[path] != nil
             let oldText = beforeText[path]
             let url = workspace.appendingPathComponent(path)
             let newText: String?
             if fm.fileExists(atPath: url.path), let attrs = try? fm.attributesOfItem(atPath: url.path),
                 attrs[.type] as? FileAttributeType == .typeRegular, let size = (attrs[.size] as? NSNumber)?.intValue,
-                size <= max(262_144, config.limits.maxPatchBytes), let data = try? Data(contentsOf: url), !data.contains(0),
+                size <= max(524_288, config.limits.maxPatchBytes), let data = try? Data(contentsOf: url), !data.contains(0),
                 let text = String(data: data, encoding: .utf8)
             {
                 newText = text
@@ -420,19 +513,14 @@ final class DirectIterationBackend: IterationBackend {
                 newText = nil
             }
             if oldText == nil && newText == nil { continue }
-            var lines = [
-                "diff --git a/\(path) b/\(path)", "--- " + (oldText == nil ? "/dev/null" : "a/\(path)"),
-                "+++ " + (newText == nil ? "/dev/null" : "b/\(path)"),
-            ]
-            let oldLines = oldText?.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) ?? []
-            let newLines = newText?.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) ?? []
-            for change in newLines.difference(from: oldLines) {
-                switch change {
-                case .remove(_, let element, _): lines.append("-" + element)
-                case .insert(_, let element, _): lines.append("+" + element)
-                }
+            if existedBefore && oldText == nil {
+                // Pre-run file exceeded snapshot budget; avoid misreporting the whole file as newly added.
+                sections.append(
+                    "diff --git a/\(path) b/\(path)\n--- a/\(path)\n+++ b/\(path)\n# [pre-run snapshot omitted for large file]")
+                continue
             }
-            sections.append(lines.joined(separator: "\n"))
+            let rendered = Self.unifiedDiff(path: path, oldText: oldText, newText: newText)
+            if !rendered.isEmpty { sections.append(rendered) }
         }
         return sections.joined(separator: "\n")
     }

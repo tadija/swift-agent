@@ -39,8 +39,17 @@ final class SandboxTests: RepositoryTestCase {
         XCTAssertTrue(strictLinux.contains("--unshare-net"))
 
         let containerArgs = Sandbox.containerArguments(
-            executable: "/bin/sh", arguments: ["-c", "swift test"], workspace: checkout, image: "swift:6.1", denyNetwork: true)
+            executable: "/bin/sh", arguments: ["-c", "swift test"], workspace: checkout, image: "swift:6.1", denyNetwork: true,
+            memory: "4g", cpus: "2")
         XCTAssertEqual(containerArgs.prefix(3), ["run", "--rm", "-i"])
+        XCTAssertTrue(containerArgs.contains("--cap-drop=ALL"))
+        XCTAssertTrue(containerArgs.contains("--security-opt=no-new-privileges"))
+        XCTAssertTrue(containerArgs.contains("--pids-limit"))
+        XCTAssertTrue(containerArgs.contains("256"))
+        XCTAssertTrue(containerArgs.contains("--memory"))
+        XCTAssertTrue(containerArgs.contains("4g"))
+        XCTAssertTrue(containerArgs.contains("--cpus"))
+        XCTAssertTrue(containerArgs.contains("2"))
         XCTAssertTrue(containerArgs.contains("--network"))
         XCTAssertTrue(containerArgs.contains("none"))
         XCTAssertTrue(containerArgs.contains("swift:6.1"))
@@ -54,6 +63,24 @@ final class SandboxTests: RepositoryTestCase {
         XCTAssertNoThrow(try containerConfig.validate())
         containerConfig.workspace.sandboxEnv = ["BAD=VAR"]
         XCTAssertThrowsError(try containerConfig.validate())
+        containerConfig.workspace.sandboxEnv = []
+        containerConfig.workspace.sandboxWritablePaths = ["~/.cache", "/tmp/swag-extra"]
+        XCTAssertNoThrow(try containerConfig.validate())
+        containerConfig.workspace.sandboxWritablePaths = ["relative/path"]
+        XCTAssertThrowsError(try containerConfig.validate())
+        containerConfig.workspace.sandboxWritablePaths = []
+        containerConfig.workspace.sandboxMemory = "4g"
+        containerConfig.workspace.sandboxCPUs = "1.5"
+        XCTAssertNoThrow(try containerConfig.validate())
+        containerConfig.workspace.sandboxMemory = "bad-mem"
+        XCTAssertThrowsError(try containerConfig.validate())
+        containerConfig.workspace.sandboxMemory = "4g"
+        containerConfig.workspace.sandboxCPUs = "0"
+        XCTAssertThrowsError(try containerConfig.validate())
+
+        let home = URL(fileURLWithPath: "/Users/example")
+        let resolved = Sandbox.resolveWritablePaths(["~/.cache/swiftpm", "/var/tmp/tool"], home: home)
+        XCTAssertEqual(resolved.map(\.path), ["/Users/example/.cache/swiftpm", "/var/tmp/tool"])
     }
 
     func testContainerMountsLinkedWorktreeGitDirExtraMountsAndForwardedEnv() throws {
@@ -70,7 +97,8 @@ final class SandboxTests: RepositoryTestCase {
             executable: "/bin/sh", arguments: ["-c", "git status"], workspace: linked, image: "swift:6.1",
             extraMounts: [(extraStage, "/swag-io")], forwardedEnv: ["SWAG_TEST_SANDBOX_KEY", "SWAG_UNSET_KEY"])
         let commonGit = checkout.appendingPathComponent(".git").standardizedFileURL.resolvingSymlinksInPath().path
-        XCTAssertTrue(args.contains("\(commonGit):\(commonGit)"), "Expected linked worktree common .git mount in \(args)")
+        XCTAssertTrue(args.contains("\(commonGit):\(commonGit):ro"), "Expected read-only linked worktree .git mount in \(args)")
+        XCTAssertFalse(args.contains("\(commonGit):\(commonGit)"))
         let stageResolved = extraStage.standardizedFileURL.resolvingSymlinksInPath().path
         XCTAssertTrue(args.contains("\(stageResolved):/swag-io"))
         XCTAssertTrue(args.contains("SWAG_TEST_SANDBOX_KEY"))
@@ -84,6 +112,35 @@ final class SandboxTests: RepositoryTestCase {
         let wrapped = try Sandbox.wrap(executable: "/bin/sh", arguments: ["-c", "echo hi"], mode: .off, workspace: checkout)
         XCTAssertEqual(wrapped.executable, "/bin/sh")
         XCTAssertEqual(wrapped.arguments, ["-c", "echo hi"])
+    }
+
+    func testSensitiveEnvironmentScrubbingRespectsAllowlist() async throws {
+        let sample = [
+            "PATH": "/usr/bin", "HOME": "/Users/test", "OPENAI_API_KEY": "sk-secret", "ANTHROPIC_API_KEY": "sk-ant-secret",
+            "AWS_SECRET_ACCESS_KEY": "aws-secret", "GH_TOKEN": "ghp-secret", "CUSTOM_API_TOKEN": "tok", "SAFE_FLAG": "1",
+        ]
+        let scrubbed = Sandbox.scrubbedEnvironment(from: sample, allowlist: ["OPENAI_API_KEY"])
+        XCTAssertEqual(scrubbed["PATH"], "/usr/bin")
+        XCTAssertEqual(scrubbed["SAFE_FLAG"], "1")
+        XCTAssertEqual(scrubbed["OPENAI_API_KEY"], "sk-secret")
+        XCTAssertNil(scrubbed["ANTHROPIC_API_KEY"])
+        XCTAssertNil(scrubbed["AWS_SECRET_ACCESS_KEY"])
+        XCTAssertNil(scrubbed["GH_TOKEN"])
+        XCTAssertNil(scrubbed["CUSTOM_API_TOKEN"])
+
+        setenv("SWAG_TEST_API_KEY", "secret-1", 1)
+        setenv("SWAG_ALLOWED_TOKEN", "allowed-2", 1)
+        defer {
+            unsetenv("SWAG_TEST_API_KEY")
+            unsetenv("SWAG_ALLOWED_TOKEN")
+        }
+        let result = try await ExecutionContext.$sandboxEnv.withValue(["SWAG_ALLOWED_TOKEN"]) {
+            try await CommandRunner().runAsync(
+                "/bin/sh", ["-c", "printf '%s|%s' \"$SWAG_TEST_API_KEY\" \"$SWAG_ALLOWED_TOKEN\""], cwd: checkout,
+                scrubSensitiveEnvironment: true)
+        }
+        XCTAssertEqual(result.status, 0)
+        XCTAssertEqual(result.stdout, "|allowed-2")
     }
 
     func testWorkspaceToolsRunCommandDescriptionReflectsSandboxMode() {

@@ -65,7 +65,7 @@ if "$agent" init ../bad > "$fixture/init-out" 2> "$fixture/init-error"; then exi
 [ ! -s "$fixture/init-out" ]
 grep -q 'swag init:' "$fixture/init-error"
 if "$agent" init ../invalid > "$fixture/invalid-init" 2>&1; then exit 1; fi
-for command in init update run config status history stop doctor harness task schedule; do
+for command in init update run config status history logs stop doctor harness task schedule; do
   "$agent" "$command" --help > "$fixture/command-help"
   if [ "$command" = init ]; then
     grep -q 'init IDENTIFIER' "$fixture/command-help"
@@ -360,4 +360,17 @@ if "$agent" run --ollama-model ' ' > "$fixture/model" 2>&1; then exit 1; fi
 grep -q 'Invalid Ollama settings' "$fixture/model"
 if "$agent" run --ollama-host file:///tmp/model > "$fixture/host" 2>&1; then exit 1; fi
 grep -q 'Invalid Ollama settings' "$fixture/host"
+# `--` stops option parsing and rejects trailing positional arguments cleanly.
+if "$agent" run -- --stray > "$fixture/double-dash" 2>&1; then exit 1; fi
+grep -q "Unexpected positional argument after '--': --stray" "$fixture/double-dash"
+# `swag logs` prints the latest transcript, supports unique ID prefixes, --tail, and --checks.
+"$agent" logs > "$fixture/logs-latest"
+grep -q 'Correct the value fixture' "$fixture/logs-latest"
+latest_id=$("$agent" status --format json | sed -n 's/.*"id" : "\([^"]*\)".*/\1/p' | head -n 1)
+[ -n "$latest_id" ]
+prefix_id=$(printf '%s' "$latest_id" | cut -c1-8)
+"$agent" logs "$prefix_id" --tail 1 > "$fixture/logs-tail"
+[ "$(wc -l < "$fixture/logs-tail" | tr -d ' ')" = 1 ]
+"$agent" logs "$prefix_id" --checks > "$fixture/logs-checks"
+grep -q 'No checks recorded for iteration' "$fixture/logs-checks"
 printf 'CLI command smoke test passed\n'

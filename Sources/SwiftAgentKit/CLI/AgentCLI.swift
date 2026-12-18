@@ -17,21 +17,12 @@ public enum AgentCLI {
                 "\(name) run --mission documentation --count 3", "\(name) run --prompt mission.md --harness codex",
                 "\(name) run --mission documentation --delivery git --action pr",
             ]
-        var commandLines = [
-            "  run              Run a mission in the current workspace",
-            "  status           Show the latest session and active phase",
-            "  history          List or prune recorded workspace iterations",
-            "  stop             Request cancellation of the active session",
-            "  config           Print effective configuration or next prompt",
-            "  doctor           Check workspace, mission, harness, and checks",
-            "  mission          List discovered missions or print Markdown",
-            "  task             Manage the workspace task queue", "  harness          List built-in harness availability",
-            "  schedule         Manage schedules and launchd/systemd timers",
-            "  clean            Remove abandoned worktrees and staging artifacts",
-            "  completion       Print zsh, bash, or fish completion script",
-            "  init             \(scaffoldingEnabled ? "Create runtime config (--preset), or scaffold an agent package (init NAME)" : "Create runtime configuration (--preset)")",
-        ]
-        if sourceUpdateEnabled { commandLines.append("  update           Update this executable from configured source") }
+        let commandLines = CLICommandSpec.specs(
+            sourceUpdateEnabled: sourceUpdateEnabled, scaffoldingEnabled: scaffoldingEnabled
+        ).map { spec in
+            let padded = spec.name.padding(toLength: 17, withPad: " ", startingAt: 0)
+            return "  \(padded)\(spec.summary)"
+        }
         return """
             \(agent.name) — \(help.summary)
 
@@ -81,6 +72,9 @@ public enum AgentCLI {
                   --anthropic-model NAME            Anthropic Messages API model
                   --anthropic-host URL              Anthropic API base URL (default: https://api.anthropic.com/v1)
                   --anthropic-key-env NAME          Environment variable holding API key (default: ANTHROPIC_API_KEY)
+                  --gemini-model NAME               Google Gemini API model
+                  --gemini-host URL                 Gemini API base URL (default: https://generativelanguage.googleapis.com/v1beta)
+                  --gemini-key-env NAME             Environment variable holding API key (default: GEMINI_API_KEY)
                   --yolo                            Enable permissive harness permissions
 
                 Delivery & Git:
@@ -132,6 +126,17 @@ public enum AgentCLI {
                   --limit N                         Show only the newest N recorded iterations
                   --prune N                         Delete older records beyond the newest N
                   --format FORMAT                   text (default) or json
+                """
+        case "logs":
+            return """
+                Usage: \(name) logs [ITERATION_ID] [--tail N] [--checks]
+
+                Print the saved harness transcript or recorded check output for an iteration.
+                Defaults to the latest iteration; accepts a full or prefix iteration ID.
+
+                Options:
+                  --tail N                          Show only the last N lines
+                  --checks                          Show baseline and verification check outputs instead of the transcript
                 """
         case "stop":
             return """
@@ -187,7 +192,7 @@ public enum AgentCLI {
                 Manage generated schedule files and native launchd/systemd timers.
 
                 Schedule subcommands:
-                  add --at HH:MM --duration DURATION [--days DAYS] [--mission NAME] [--count N] [--mode MODE] [--delivery DELIVERY] [--harness NAME] [--env-file PATH]
+                  add --at HH:MM --duration DURATION [--days DAYS] [--mission NAME] [--count N] [--mode MODE] [--delivery DELIVERY] [--action ACTION] [--forge FORGE] [--branch NAME] [--base REV] [--harness NAME] [--reviewer NAME] [--sandbox MODE] [--instructions TEXT] [--yolo] [--skip-checks] [--env-file PATH]
                                                     Generate a schedule (host local time; days: daily, weekdays, weekends, mon-fri, mon,wed,fri)
                   list [--format text|json]        List generated schedules
                   status [ID] [--format text|json] Show installation status and log info
@@ -245,7 +250,7 @@ public enum AgentCLI {
 
             \(overview)\(examples)
 
-            Inspect: \(name) config, \(name) config --prompt, \(name) status, \(name) history
+            Inspect: \(name) config, \(name) config --prompt, \(name) status, \(name) history, \(name) logs
             Control: \(name) stop, \(name) doctor, \(name) harness, \(name) mission, \(name) task, \(name) schedule, \(name) clean
             Setup: \(name) init\(sourceUpdateEnabled ? ", " + name + " update" : "")
 
@@ -364,8 +369,8 @@ public enum AgentCLI {
             switch args[0] {
             case "update": try await updateCommand(args: args, agent: agent, sourceUpdate: sourceUpdate)
             case "init": try initCommand(args: args, directory: directory, agent: agent)
-            case "mission": try missionCommand(args: args, directory: directory, agent: agent)
-            case "task": try taskCommand(args: args, directory: directory, agent: agent)
+            case "mission": try await missionCommand(args: args, directory: directory, agent: agent)
+            case "task": try await taskCommand(args: args, directory: directory, agent: agent)
             case "run":
                 return try await runCommand(
                     args: args, directory: directory, agent: agent, runner: runner, writeEvent: writeEvent,
@@ -373,12 +378,13 @@ public enum AgentCLI {
             case "schedule": try await scheduleCommand(args: args, directory: directory, agent: agent)
             case "clean": try await cleanCommand(args: args, directory: directory, runner: runner)
             case "completion": try completionCommand(args: args, agent: agent, sourceUpdateEnabled: sourceUpdate != nil)
-            case "stop": try stopCommand(args: args, directory: directory, runner: runner)
-            case "config": try configCommand(args: args, directory: directory, agent: agent, runner: runner)
+            case "stop": try await stopCommand(args: args, directory: directory, runner: runner)
+            case "config": try await configCommand(args: args, directory: directory, agent: agent, runner: runner)
             case "harness": try await harnessCommand(args: args, directory: directory, agent: agent)
             case "doctor": return try await doctorCommand(args: args, directory: directory, agent: agent, runner: runner)
-            case "history": try historyCommand(args: args, directory: directory, runner: runner)
-            case "status": try statusCommand(args: args, directory: directory, agent: agent, runner: runner)
+            case "history": try await historyCommand(args: args, directory: directory, runner: runner)
+            case "logs": try await logsCommand(args: args, directory: directory, agent: agent, runner: runner)
+            case "status": try await statusCommand(args: args, directory: directory, agent: agent, runner: runner)
             default: throw AgentError.message("Unknown command: \(args[0]). See \(agent.executableName) --help.")
             }
         } catch {

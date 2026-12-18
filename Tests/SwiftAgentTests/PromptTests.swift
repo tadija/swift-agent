@@ -214,6 +214,60 @@ final class PromptTests: RepositoryTestCase {
         let summary = Planner.summary(from: longLine, prefix: "swag")
         XCTAssertEqual(summary.count, 100)
     }
+
+    func testNextIterationReceivesBoundedVerificationAndReviewFailureFeedback() async throws {
+        var config = Configuration(agent: .testAgent)
+        config.limits.maxIterations = 2
+        config.baseline = []
+        config.verification = ["sh -c 'echo ASSERTION_FAILED_LINE_42 >&2; test \"$(cat value.txt)\" = fixed'"]
+        var prompts: [String] = []
+        let result = try await Runner(agent: .testAgent).execute(
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
+            harnesses: [
+                FakeHarnessPromptAdapter { prompt, directory in
+                    prompts.append(prompt)
+                    if prompts.count == 1 {
+                        try self.write("value.txt", "broken\n", at: directory)
+                        return CommandResult(status: 0, output: "First attempt", timedOut: false)
+                    }
+                    try self.write("value.txt", "fixed\n", at: directory)
+                    return CommandResult(status: 0, output: "Fix verification failure", timedOut: false)
+                }
+            ])
+        XCTAssertEqual(result.records.map(\.outcome), [.verificationFailed, .committed])
+        XCTAssertEqual(prompts.count, 2)
+        XCTAssertFalse(prompts[0].contains("Latest failure diagnostics"))
+        XCTAssertTrue(prompts[1].contains("Latest failure diagnostics"))
+        XCTAssertTrue(prompts[1].contains("ASSERTION_FAILED_LINE_42"))
+
+        // Long reviewer rejection reason should be preserved well beyond the 200-char summary detail limit.
+        let longReason = "Missing edge case handling: " + String(repeating: "detail ", count: 60) + "FINAL_MARKER"
+        var reviewRecord = Record(
+            id: "r1", sessionID: "s1", harness: "fake", repository: checkout.path, branch: "main", started: Date(),
+            outcome: .reviewRejected, detail: "Independent review rejected the candidate: " + longReason,
+            review: ReviewResult(harness: "reviewer", outcome: "rejected", reason: longReason))
+        let reviewPrompt = Planner.prompt(mission: "Mission", instructions: "", recent: [reviewRecord])
+        XCTAssertTrue(reviewPrompt.contains("Reviewer [reviewer] (rejected):"))
+        XCTAssertTrue(reviewPrompt.contains("FINAL_MARKER"))
+
+        // Very large failure output is bounded cleanly while preserving check output tails.
+        reviewRecord.outcome = .verificationFailed
+        reviewRecord.review = nil
+        reviewRecord.checks = [
+            Check(command: "swift test", status: 1, output: String(repeating: "x", count: 5000) + "TAIL_END"),
+            Check(command: "swift test --filter Extra", status: 1, output: String(repeating: "y", count: 5000)),
+        ]
+        let boundedFeedback = try XCTUnwrap(Planner.failureFeedback(for: reviewRecord, maxChars: 600))
+        XCTAssertTrue(boundedFeedback.contains("TAIL_END"))
+        XCTAssertLessThanOrEqual(boundedFeedback.count, 650)
+
+        // Combined feedback exceeding maxChars is explicitly truncated.
+        reviewRecord.checks = []
+        reviewRecord.review = ReviewResult(
+            harness: "reviewer", outcome: "rejected", reason: String(repeating: "r", count: 1000))
+        let truncatedReview = try XCTUnwrap(Planner.failureFeedback(for: reviewRecord, maxChars: 200))
+        XCTAssertTrue(truncatedReview.contains("[failure feedback truncated]"))
+    }
 }
 
 private struct FakeHarnessPromptAdapter: HarnessAdapter, @unchecked Sendable {

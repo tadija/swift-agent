@@ -72,6 +72,30 @@ public enum ExecutionContext {
     @TaskLocal static var sandboxMode: SandboxMode = .off
     @TaskLocal static var sandboxImage: String?
     @TaskLocal static var sandboxEnv: [String] = []
+    @TaskLocal static var sandboxWritablePaths: [String] = []
+    @TaskLocal static var sandboxMemory: String?
+    @TaskLocal static var sandboxCPUs: String?
+
+    static func withRuntimeContext<T>(
+        stopFile: URL, workspace: WorkspaceConfiguration, onOutput: (@Sendable (String) -> Void)?,
+        operation: () async throws -> T
+    ) async throws -> T {
+        try await $stopFile.withValue(stopFile) {
+            try await $sandboxMode.withValue(workspace.sandbox) {
+                try await $sandboxImage.withValue(workspace.sandboxImage) {
+                    try await $sandboxEnv.withValue(workspace.sandboxEnv) {
+                        try await $sandboxWritablePaths.withValue(workspace.sandboxWritablePaths) {
+                            try await $sandboxMemory.withValue(workspace.sandboxMemory) {
+                                try await $sandboxCPUs.withValue(workspace.sandboxCPUs) {
+                                    try await $onOutput.withValue(onOutput) { try await operation() }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     public static var isCancellationRequested: Bool {
         Task.isCancelled || (cancellationNotifier?.isCancelled == true) || isRequested()
             || stopFile.map { FileManager.default.fileExists(atPath: $0.path) } == true
@@ -89,10 +113,17 @@ public struct TokenUsage: Codable, Sendable, Equatable {
     public var inputTokens: Int
     public var outputTokens: Int
     public var turns: Int
-    public init(inputTokens: Int = 0, outputTokens: Int = 0, turns: Int = 0) {
+    public var cachedInputTokens: Int?
+    public init(inputTokens: Int = 0, outputTokens: Int = 0, turns: Int = 0, cachedInputTokens: Int? = nil) {
         self.inputTokens = inputTokens
         self.outputTokens = outputTokens
         self.turns = turns
+        self.cachedInputTokens = cachedInputTokens
+    }
+
+    public var formattedSummary: String {
+        let cached = cachedInputTokens.flatMap { $0 > 0 ? " (\($0) cached)" : nil } ?? ""
+        return "\(turns) turn(s), \(inputTokens) input\(cached) / \(outputTokens) output tokens"
     }
 }
 
@@ -267,7 +298,8 @@ public final class CommandRunner: Sendable {
     }
 
     private func spawnProcess(
-        _ executable: String, _ arguments: [String], cwd: URL, environment: [String: String], stdinData: Data?
+        _ executable: String, _ arguments: [String], cwd: URL, environment: [String: String], stdinData: Data?,
+        scrubSensitiveEnvironment: Bool = false
     ) throws -> SpawnedProcess {
         let stdoutFile = try createOutputFile()
         let stderrFile: (url: URL, handle: FileHandle)
@@ -284,7 +316,11 @@ public final class CommandRunner: Sendable {
             try? FileManager.default.removeItem(at: stderrFile.url)
             throw error
         }
-        let inherited = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("GIT_") }
+        let baseEnvironment =
+            scrubSensitiveEnvironment
+            ? Sandbox.scrubbedEnvironment(from: ProcessInfo.processInfo.environment, allowlist: ExecutionContext.sandboxEnv)
+            : ProcessInfo.processInfo.environment
+        let inherited = baseEnvironment.filter { !$0.key.hasPrefix("GIT_") }
         let environmentValues = inherited.merging(environment) { _, new in new }.map { "\($0.key)=\($0.value)" }
         let argumentPointers = ([executable] + arguments).map { strdup($0) } + [nil]
         let environmentPointers = environmentValues.map { strdup($0) } + [nil]
@@ -330,9 +366,12 @@ public final class CommandRunner: Sendable {
 
     public func run(
         _ executable: String, _ arguments: [String], cwd: URL, timeout: TimeInterval = 1800,
-        environment: [String: String] = [:], cancellable: Bool = true, streamOutput: Bool = false, stdinData: Data? = nil
+        environment: [String: String] = [:], cancellable: Bool = true, streamOutput: Bool = false, stdinData: Data? = nil,
+        scrubSensitiveEnvironment: Bool = false
     ) throws -> CommandResult {
-        let spawned = try spawnProcess(executable, arguments, cwd: cwd, environment: environment, stdinData: stdinData)
+        let spawned = try spawnProcess(
+            executable, arguments, cwd: cwd, environment: environment, stdinData: stdinData,
+            scrubSensitiveEnvironment: scrubSensitiveEnvironment)
         defer {
             try? FileManager.default.removeItem(at: spawned.stdoutURL)
             try? FileManager.default.removeItem(at: spawned.stderrURL)
@@ -402,9 +441,12 @@ public final class CommandRunner: Sendable {
     /// Non-blocking Swift Concurrency subprocess execution using event-driven exit/timer sources.
     public func runAsync(
         _ executable: String, _ arguments: [String], cwd: URL, timeout: TimeInterval = 1800,
-        environment: [String: String] = [:], cancellable: Bool = true, streamOutput: Bool = false, stdinData: Data? = nil
+        environment: [String: String] = [:], cancellable: Bool = true, streamOutput: Bool = false, stdinData: Data? = nil,
+        scrubSensitiveEnvironment: Bool = false
     ) async throws -> CommandResult {
-        let spawned = try spawnProcess(executable, arguments, cwd: cwd, environment: environment, stdinData: stdinData)
+        let spawned = try spawnProcess(
+            executable, arguments, cwd: cwd, environment: environment, stdinData: stdinData,
+            scrubSensitiveEnvironment: scrubSensitiveEnvironment)
         let pid = spawned.pid
         let outputCallback = streamOutput ? ExecutionContext.onOutput : nil
         let stopFile = ExecutionContext.stopFile

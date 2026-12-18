@@ -11,7 +11,7 @@ struct OpenAIAdapter: HarnessAdapter {
         self.configuration = configuration
         let includeStreamOptions = Mutex(true)
         self.request = { endpoint, body, timeout in
-            var headers: [String: String] = [:]
+            var headers = configuration.providers.openai.headers
             if let key = ProcessInfo.processInfo.environment[configuration.providers.openai.apiKeyEnv],
                 !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             {
@@ -26,14 +26,22 @@ struct OpenAIAdapter: HarnessAdapter {
                     provider: "OpenAI", host: configuration.providers.openai.baseURL, endpoint: endpoint, body: streamingBody,
                     timeout: timeout, headers: headers)
             } catch {
-                // Some OpenAI-compatible servers reject `stream_options` with HTTP 400; fall back gracefully.
-                guard sentStreamOptions, String(describing: error).contains("HTTP 400") else { throw error }
+                // Some OpenAI-compatible servers reject `stream_options` with HTTP 400; fall back only for parameter errors.
+                guard sentStreamOptions, Self.shouldRetryWithoutStreamOptions(for: error) else { throw error }
                 includeStreamOptions.withLock { $0 = false }
                 streamingBody.removeValue(forKey: "stream_options")
                 return try await HTTPTransport.postOpenAISSEStream(
                     provider: "OpenAI", host: configuration.providers.openai.baseURL, endpoint: endpoint, body: streamingBody,
                     timeout: timeout, headers: headers)
             }
+        }
+    }
+
+    static func shouldRetryWithoutStreamOptions(for error: Error) -> Bool {
+        let text = String(describing: error).lowercased()
+        guard text.contains("http 400") else { return false }
+        return ["stream_options", "unknown", "unrecognized", "unsupported", "extra_forbidden", "not allowed"].contains {
+            text.contains($0)
         }
     }
 
@@ -56,12 +64,12 @@ struct OpenAIAdapter: HarnessAdapter {
             provider: "OpenAI", prompt: prompt, cwd: cwd, timeout: timeout, maxTurns: configuration.providers.openai.maxTurns,
             contextLength: configuration.providers.openai.contextLength, configuration: configuration,
             sendTurn: { payloadMessages, toolSchemas, remaining in
-                let response = try await request(
-                    "chat/completions",
-                    [
-                        "model": .string(model), "messages": .array(payloadMessages.map { .object($0) }),
-                        "tools": .array(toolSchemas.map(\.openAISchema)),
-                    ], remaining)
+                var body: [String: JSONValue] = [
+                    "model": .string(model), "messages": .array(payloadMessages.map { .object($0) }),
+                    "tools": .array(toolSchemas.map(\.openAISchema)),
+                ]
+                if let temperature = configuration.providers.openai.temperature { body["temperature"] = .double(temperature) }
+                let response = try await request("chat/completions", body, remaining)
                 guard let choices = response["choices"]?.arrayValue, let first = choices.first?.objectValue,
                     let message = first["message"]?.objectValue, message["role"]?.stringValue == "assistant"
                 else { throw AgentError.message("OpenAI endpoint returned an incomplete or invalid chat response") }
@@ -96,7 +104,8 @@ struct OpenAIAdapter: HarnessAdapter {
                 let usage = response["usage"]?.objectValue
                 return NativeToolLoop.TurnResponse(
                     assistantMessage: message, content: message["content"]?.stringValue, toolCalls: calls,
-                    inputTokens: usage?["prompt_tokens"]?.intValue, outputTokens: usage?["completion_tokens"]?.intValue)
+                    inputTokens: usage?["prompt_tokens"]?.intValue, outputTokens: usage?["completion_tokens"]?.intValue,
+                    cachedInputTokens: usage?["prompt_tokens_details"]?["cached_tokens"]?.intValue)
             },
             formatToolResults: { results in
                 results.map { call, output in

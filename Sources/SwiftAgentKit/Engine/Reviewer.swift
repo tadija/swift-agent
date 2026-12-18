@@ -68,6 +68,8 @@ extension Harnesses {
                 if let model = try parseNativeReviewerModel(from: reviewerExtra) { single.providers.openai.model = model }
             case "anthropic":
                 if let model = try parseNativeReviewerModel(from: reviewerExtra) { single.providers.anthropic.model = model }
+            case "gemini":
+                if let model = try parseNativeReviewerModel(from: reviewerExtra) { single.providers.gemini.model = model }
             default:
                 if var customCommand = single.tools[name] {
                     let insertIndex =
@@ -214,12 +216,10 @@ extension Runner {
             if record.review == nil {
                 let reason = String(describing: error)
                 record.review = ReviewResult(harness: reviewer.name, outcome: "failed", reason: String(reason.prefix(8192)))
-                if reason == Record.Outcome.cancelled.rawValue {
-                    record.outcome = .cancelled
-                } else if reason == Record.Outcome.timedOut.rawValue {
-                    record.outcome = .timedOut
-                } else {
-                    record.outcome = .reviewFailed
+                switch error {
+                case AgentError.cancelled: record.outcome = .cancelled
+                case AgentError.timedOut: record.outcome = .timedOut
+                default: record.outcome = .reviewFailed
                 }
                 observer.emit(.reviewFinished, record: record, outcome: "failed")
             }

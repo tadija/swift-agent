@@ -297,6 +297,7 @@ extension HTTPTransport {
         var blocks: [Int: PartialBlock] = [:]
         var inputTokens: Int?
         var outputTokens: Int?
+        var cacheReadInputTokens: Int?
         var sawEvent = false
         var streamError: String?
 
@@ -318,6 +319,7 @@ extension HTTPTransport {
                 if let usage = object["message"]?["usage"]?.objectValue {
                     if let input = usage["input_tokens"]?.intValue { inputTokens = input }
                     if let output = usage["output_tokens"]?.intValue { outputTokens = output }
+                    if let cached = usage["cache_read_input_tokens"]?.intValue { cacheReadInputTokens = cached }
                 }
             case "content_block_start":
                 let index = object["index"]?.intValue ?? blocks.count
@@ -376,6 +378,7 @@ extension HTTPTransport {
                 if let usage = object["usage"]?.objectValue {
                     if let output = usage["output_tokens"]?.intValue { outputTokens = output }
                     if let input = usage["input_tokens"]?.intValue { inputTokens = input }
+                    if let cached = usage["cache_read_input_tokens"]?.intValue { cacheReadInputTokens = cached }
                 }
             case "error": streamError = HTTPTransport.errorDetail(in: object) ?? "Anthropic stream error"
             default: break
@@ -470,7 +473,155 @@ extension HTTPTransport {
         var usage: [String: JSONValue] = [:]
         if let inputTokens = accumulator.inputTokens { usage["input_tokens"] = .int(inputTokens) }
         if let outputTokens = accumulator.outputTokens { usage["output_tokens"] = .int(outputTokens) }
+        if let cached = accumulator.cacheReadInputTokens { usage["cache_read_input_tokens"] = .int(cached) }
         if !usage.isEmpty { result["usage"] = .object(usage) }
+        return result
+    }
+
+    static func postGeminiSSEStream(
+        provider: String, host: String, endpoint: String, body: [String: JSONValue], timeout: TimeInterval,
+        configuration: URLSessionConfiguration? = nil, headers: [String: String] = [:], maxRetries: Int = 3,
+        baseDelay: TimeInterval = 0.5
+    ) async throws -> [String: JSONValue] {
+        let base = try validateBaseURL(host, provider: provider)
+        let encodedBody = try JSONValue.encodeObject(body)
+        let url = try resolveEndpointURL(base: base, endpoint: endpoint)
+        return try await withRetry(provider: provider, timeout: timeout, maxRetries: maxRetries, baseDelay: baseDelay) {
+            remaining in
+            var request = URLRequest(url: url, timeoutInterval: remaining)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+            for (header, value) in headers { request.setValue(value, forHTTPHeaderField: header) }
+            request.httpBody = encodedBody
+            let resolved = makeSession(for: configuration)
+            defer { if resolved.shouldInvalidate { resolved.session.invalidateAndCancel() } }
+            return try await streamGeminiSSE(
+                session: resolved.session, configuration: resolved.configuration, request: request, provider: provider,
+                host: host, endpoint: endpoint)
+        }
+    }
+
+    private struct GeminiSSEAccumulator: Sendable {
+        let provider: String
+        var parts: [JSONValue] = []
+        var promptTokenCount: Int?
+        var candidatesTokenCount: Int?
+        var cachedContentTokenCount: Int?
+        var sawChunk = false
+        var streamError: String?
+
+        mutating func consumeLine(_ raw: String) -> String? {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !trimmed.hasPrefix(":"), trimmed.hasPrefix("data:") else { return nil }
+            let payload = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+            guard let object = try? JSONValue.decodeObject(from: Data(payload.utf8)) else {
+                if streamError == nil { streamError = "\(provider) returned invalid SSE JSON chunk" }
+                return nil
+            }
+            if let error = HTTPTransport.errorDetail(in: object) {
+                streamError = error
+                return nil
+            }
+            sawChunk = true
+            if let usage = object["usageMetadata"]?.objectValue {
+                if let input = usage["promptTokenCount"]?.intValue { promptTokenCount = input }
+                if let output = usage["candidatesTokenCount"]?.intValue { candidatesTokenCount = output }
+                if let cached = usage["cachedContentTokenCount"]?.intValue { cachedContentTokenCount = cached }
+            }
+            guard let candidates = object["candidates"]?.arrayValue, let first = candidates.first?.objectValue,
+                let content = first["content"]?.objectValue, let chunkParts = content["parts"]?.arrayValue
+            else { return nil }
+            var emitted = ""
+            for part in chunkParts {
+                guard let obj = part.objectValue else { continue }
+                if let text = obj["text"]?.stringValue, obj["functionCall"] == nil, obj["thought"]?.boolValue != true {
+                    if !text.isEmpty { emitted += text }
+                    if var last = parts.last?.objectValue, let existing = last["text"]?.stringValue,
+                        last["functionCall"] == nil, last["thought"]?.boolValue != true, last["thoughtSignature"] == nil,
+                        obj["thoughtSignature"] == nil
+                    {
+                        last["text"] = .string(existing + text)
+                        parts[parts.count - 1] = .object(last)
+                    } else {
+                        parts.append(part)
+                    }
+                } else {
+                    parts.append(part)
+                }
+            }
+            return emitted.isEmpty ? nil : emitted
+        }
+    }
+
+    private static func streamGeminiSSE(
+        session: URLSession, configuration: URLSessionConfiguration, request: URLRequest, provider: String, host: String,
+        endpoint: String
+    ) async throws -> [String: JSONValue] {
+        struct StreamState: Sendable {
+            var acc: GeminiSSEAccumulator
+            var rawLines: [String] = []
+            var isSSE = false
+        }
+        let onOutput = ExecutionContext.onOutput
+        let state = Mutex(StreamState(acc: GeminiSSEAccumulator(provider: provider)))
+        let stream = try await executeLineStream(
+            session: session, configuration: configuration, request: request, provider: provider, host: host,
+            onResponse: { http in
+                let sse = (http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? "").contains("text/event-stream")
+                state.withLock { $0.isSSE = sse }
+            },
+            onLine: { line in
+                let delta: String? = state.withLock { s in
+                    if !s.isSSE && s.rawLines.isEmpty && !s.acc.sawChunk {
+                        if line.hasPrefix("data:") || line.hasPrefix(": ") { s.isSSE = true }
+                    }
+                    if s.isSSE { return s.acc.consumeLine(line) }
+                    s.rawLines.append(line)
+                    return nil
+                }
+                if let delta { onOutput?(delta) }
+            })
+        let snapshot = state.withLock { $0 }
+        var accumulator = snapshot.acc
+        let rawLines = snapshot.rawLines
+        let isSSE = snapshot.isSSE
+        if stream.oversized { accumulator.streamError = "\(provider) returned an oversized stream buffer" }
+
+        let rawNonSSE = Data(rawLines.joined(separator: "\n").utf8)
+        if retryableStatusCodes.contains(stream.statusCode) {
+            let detail =
+                accumulator.streamError ?? (try? JSONValue.decodeObject(from: rawNonSSE)).flatMap(errorDetail(in:))
+                ?? "transient HTTP error"
+            throw RetryableError(message: "\(provider) HTTP \(stream.statusCode): \(detail)", retryAfter: stream.retryAfter)
+        }
+        if !isSSE {
+            guard let object = try? JSONValue.decodeObject(from: rawNonSSE) else {
+                throw AgentError.message("\(provider) returned invalid JSON at \(endpoint); verify the server base URL")
+            }
+            let apiError = errorDetail(in: object)
+            guard (200..<300).contains(stream.statusCode), apiError == nil else {
+                throw AgentError.message("\(provider) HTTP \(stream.statusCode): \(apiError ?? "request failed")")
+            }
+            return object
+        }
+        if let streamError = accumulator.streamError {
+            throw AgentError.message("\(provider) HTTP \(stream.statusCode): \(streamError)")
+        }
+        guard (200..<300).contains(stream.statusCode) else {
+            throw AgentError.message("\(provider) HTTP \(stream.statusCode): request failed")
+        }
+        guard accumulator.sawChunk else {
+            throw AgentError.message("\(provider) returned an incomplete or invalid SSE stream at \(endpoint)")
+        }
+        var result: [String: JSONValue] = [
+            "candidates": .array([.object(["content": .object(["role": "model", "parts": .array(accumulator.parts)])])])
+        ]
+        var usage: [String: JSONValue] = [:]
+        if let input = accumulator.promptTokenCount { usage["promptTokenCount"] = .int(input) }
+        if let output = accumulator.candidatesTokenCount { usage["candidatesTokenCount"] = .int(output) }
+        if let cached = accumulator.cachedContentTokenCount { usage["cachedContentTokenCount"] = .int(cached) }
+        if !usage.isEmpty { result["usageMetadata"] = .object(usage) }
         return result
     }
 }

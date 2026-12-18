@@ -10,7 +10,8 @@ directories.
 Works with Codex, Claude Code, Pi, OpenCode, Antigravity, Copilot, native
 [Ollama](Docs/Configuration.md#ollama),
 [OpenAI](Docs/Configuration.md#openai-compatible-endpoints),
-[Anthropic](Docs/Configuration.md#anthropic-messages-api), or custom CLI tools.
+[Anthropic](Docs/Configuration.md#anthropic-messages-api),
+[Gemini](Docs/Configuration.md#gemini-api), or custom CLI tools.
 [Install SwiftAgent](Docs/Installation.md) via Homebrew, release binaries, or source.
 
 ## Quick start
@@ -22,6 +23,7 @@ swag run --mission documentation --count 3
 
 swag status
 swag history --limit 20 --format json
+swag logs --tail 50
 swag doctor --check
 swag clean --dry-run
 ```

@@ -11,7 +11,7 @@ struct OllamaAdapter: HarnessAdapter {
         self.request = { endpoint, body, timeout in
             if endpoint == "api/chat" {
                 var streamingBody = body
-                streamingBody["stream"] = .bool(true)
+                if streamingBody["stream"] == nil { streamingBody["stream"] = .bool(true) }
                 return try await HTTPTransport.postNDJSONStream(
                     provider: "Ollama", host: configuration.providers.ollama.host, endpoint: endpoint, body: streamingBody,
                     timeout: timeout)
@@ -44,12 +44,15 @@ struct OllamaAdapter: HarnessAdapter {
             provider: "Ollama", prompt: prompt, cwd: cwd, timeout: timeout, maxTurns: configuration.providers.ollama.maxTurns,
             contextLength: configuration.providers.ollama.contextLength, configuration: configuration,
             sendTurn: { payloadMessages, toolSchemas, remaining in
+                var options: [String: JSONValue] = ["num_ctx": .int(configuration.providers.ollama.contextLength)]
+                if let temperature = configuration.providers.ollama.temperature {
+                    options["temperature"] = .double(temperature)
+                }
                 let response = try await request(
                     "api/chat",
                     [
                         "model": .string(model), "messages": .array(payloadMessages.map { .object($0) }),
-                        "tools": .array(toolSchemas.map(\.openAISchema)), "stream": .bool(false),
-                        "options": .object(["num_ctx": .int(configuration.providers.ollama.contextLength)]),
+                        "tools": .array(toolSchemas.map(\.openAISchema)), "stream": .bool(true), "options": .object(options),
                     ], remaining)
                 guard response["done"]?.boolValue == true, let message = response["message"]?.objectValue,
                     message["role"]?.stringValue == "assistant"

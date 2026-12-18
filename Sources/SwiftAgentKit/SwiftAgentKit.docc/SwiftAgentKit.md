@@ -53,6 +53,7 @@ Use `SwiftAgentKit` to:
 - ``OllamaConfiguration``
 - ``OpenAIConfiguration``
 - ``AnthropicConfiguration``
+- ``GeminiConfiguration``
 - ``LimitsConfiguration``
 - ``Delivery``
 - ``GitAction``

@@ -1,43 +1,98 @@
 import Foundation
 
-/// Single declarative command, subcommand, and option catalog shared by help routing and shell completion generation.
+/// Single declarative command, subcommand, option, and value-hint catalog shared by help routing, help rendering, and completions.
 struct CLICommandSpec: Sendable {
     let name: String
+    let summary: String
     let subcommands: [String]
     let options: [String]
+    let optionValues: [String: [String]]
     let requiresSourceUpdate: Bool
 
-    init(name: String, subcommands: [String] = [], options: [String] = [], requiresSourceUpdate: Bool = false) {
+    init(
+        name: String, summary: String, subcommands: [String] = [], options: [String] = [],
+        optionValues: [String: [String]] = [:], requiresSourceUpdate: Bool = false
+    ) {
         self.name = name
+        self.summary = summary
         self.subcommands = subcommands
         self.options = options
+        self.optionValues = optionValues
         self.requiresSourceUpdate = requiresSourceUpdate
     }
 
-    static var catalog: [CLICommandSpec] {
+    static var sharedRunOptionValues: [String: [String]] {
         [
-            CLICommandSpec(name: "run", options: Array(AgentCLI.runFlags.union(AgentCLI.runValueOptions)).sorted()),
-            CLICommandSpec(name: "status", options: ["--format"]),
-            CLICommandSpec(name: "history", options: ["--limit", "--prune", "--format"]), CLICommandSpec(name: "stop"),
-            CLICommandSpec(name: "config", options: ["--prompt"]),
-            CLICommandSpec(name: "doctor", options: ["--check", "--format"]),
-            CLICommandSpec(name: "mission", subcommands: ["list"], options: ["--format"]),
-            CLICommandSpec(name: "task", subcommands: ["list", "add", "retry", "skip"], options: ["--body", "--format"]),
-            CLICommandSpec(name: "harness", options: ["--format"]),
-            CLICommandSpec(
-                name: "schedule", subcommands: ["add", "list", "status", "logs", "install", "uninstall", "remove"],
-                options: [
-                    "--at", "--duration", "--days", "--mission", "--count", "--mode", "--delivery", "--harness", "--env-file",
-                    "--tail", "--format",
-                ]), CLICommandSpec(name: "clean", options: ["--dry-run", "--format"]),
-            CLICommandSpec(name: "init", options: ["--preset"]),
-            CLICommandSpec(name: "completion", subcommands: ShellCompletion.Shell.allCases.map(\.rawValue)),
-            CLICommandSpec(name: "update", requiresSourceUpdate: true),
+            "--mode": ExecutionMode.allCases.map(\.rawValue), "--delivery": Delivery.allCases.map(\.rawValue),
+            "--action": GitAction.allCases.map(\.rawValue), "--forge": GitForge.allCases.map(\.rawValue),
+            "--sandbox": SandboxMode.allCases.map(\.rawValue), "--mission": Missions.all.map(\.name),
+            "--harness": ["codex", "claude", "pi", "opencode", "agy", "copilot", "ollama", "openai", "anthropic", "gemini"],
+            "--reviewer": ["codex", "claude", "pi", "opencode", "agy", "copilot", "ollama", "openai", "anthropic", "gemini"],
         ]
     }
 
-    static func specs(sourceUpdateEnabled: Bool) -> [CLICommandSpec] {
-        catalog.filter { !$0.requiresSourceUpdate || sourceUpdateEnabled }
+    static func catalog(scaffoldingEnabled: Bool = true) -> [CLICommandSpec] {
+        var runValues = sharedRunOptionValues
+        runValues["--format"] = ["text", "jsonl"]
+        var scheduleValues = sharedRunOptionValues
+        scheduleValues["--format"] = ["text", "json"]
+        scheduleValues["--days"] = ["daily", "weekdays", "weekends", "mon-fri"]
+        return [
+            CLICommandSpec(
+                name: "run", summary: "Run a mission in the current workspace",
+                options: Array(AgentCLI.runFlags.union(AgentCLI.runValueOptions)).sorted(), optionValues: runValues),
+            CLICommandSpec(
+                name: "status", summary: "Show the latest session and active phase", options: ["--format"],
+                optionValues: ["--format": ["text", "json"]]),
+            CLICommandSpec(
+                name: "history", summary: "List or prune recorded workspace iterations",
+                options: ["--limit", "--prune", "--format"], optionValues: ["--format": ["text", "json"]]),
+            CLICommandSpec(
+                name: "logs", summary: "Print saved transcript or check output for an iteration",
+                options: ["--tail", "--checks"]),
+            CLICommandSpec(name: "stop", summary: "Request cancellation of the active session"),
+            CLICommandSpec(name: "config", summary: "Print effective configuration or next prompt", options: ["--prompt"]),
+            CLICommandSpec(
+                name: "doctor", summary: "Check workspace, mission, harness, and checks", options: ["--check", "--format"],
+                optionValues: ["--format": ["text", "json"]]),
+            CLICommandSpec(
+                name: "mission", summary: "List discovered missions or print Markdown", subcommands: ["list"],
+                options: ["--format"], optionValues: ["--format": ["text", "json"]]),
+            CLICommandSpec(
+                name: "task", summary: "Manage the workspace task queue", subcommands: ["list", "add", "retry", "skip"],
+                options: ["--body", "--format"], optionValues: ["--format": ["text", "json"]]),
+            CLICommandSpec(
+                name: "harness", summary: "List built-in harness availability", options: ["--format"],
+                optionValues: ["--format": ["text", "json"]]),
+            CLICommandSpec(
+                name: "schedule", summary: "Manage schedules and launchd/systemd timers",
+                subcommands: ["add", "list", "status", "logs", "install", "uninstall", "remove"],
+                options: [
+                    "--at", "--duration", "--days", "--mission", "--count", "--mode", "--delivery", "--action", "--forge",
+                    "--branch", "--base", "--harness", "--reviewer", "--sandbox", "--instructions", "--yolo", "--skip-checks",
+                    "--env-file", "--tail", "--format",
+                ], optionValues: scheduleValues),
+            CLICommandSpec(
+                name: "clean", summary: "Remove abandoned worktrees and staging artifacts", options: ["--dry-run", "--format"],
+                optionValues: ["--format": ["text", "json"]]),
+            CLICommandSpec(
+                name: "completion", summary: "Print zsh, bash, or fish completion script",
+                subcommands: ShellCompletion.Shell.allCases.map(\.rawValue)),
+            CLICommandSpec(
+                name: "init",
+                summary: scaffoldingEnabled
+                    ? "Create runtime config (--preset), or scaffold an agent package (init NAME)"
+                    : "Create runtime configuration (--preset)", options: ["--preset"],
+                optionValues: ["--preset": ["auto", "swift", "rust", "go", "python", "node"]]),
+            CLICommandSpec(
+                name: "update", summary: "Update this executable from configured source", requiresSourceUpdate: true),
+        ]
+    }
+
+    static var catalog: [CLICommandSpec] { catalog(scaffoldingEnabled: true) }
+
+    static func specs(sourceUpdateEnabled: Bool, scaffoldingEnabled: Bool = true) -> [CLICommandSpec] {
+        catalog(scaffoldingEnabled: scaffoldingEnabled).filter { !$0.requiresSourceUpdate || sourceUpdateEnabled }
     }
 }
 
@@ -59,13 +114,28 @@ enum ShellCompletion {
             var cases: [String] = []
             for spec in specs {
                 let words = (spec.options + ["--help"]).joined(separator: " ")
+                let valueCase: String
+                if !spec.optionValues.isEmpty {
+                    let branches = spec.optionValues.keys.sorted().map { opt in
+                        let vals = spec.optionValues[opt]!.joined(separator: " ")
+                        return "                \(opt)) COMPREPLY=( $(compgen -W \"\(vals)\" -- \"${cur}\") ); return 0 ;;"
+                    }.joined(separator: "\n")
+                    valueCase = """
+                                    case "${prev}" in
+                        \(branches)
+                                    esac
+                        """
+                } else {
+                    valueCase = ""
+                }
+                let valuePrefix = valueCase.isEmpty ? "" : valueCase + "\n"
                 if !spec.subcommands.isEmpty {
                     let subs = (spec.subcommands + ["--help"]).joined(separator: " ")
                     let allWords = (spec.subcommands + spec.options + ["--help"]).joined(separator: " ")
                     cases.append(
                         """
                                 \(spec.name))
-                                    if [[ ${COMP_CWORD} -eq 2 ]]; then
+                        \(valuePrefix)            if [[ ${COMP_CWORD} -eq 2 ]]; then
                                         COMPREPLY=( $(compgen -W "\(subs)" -- "${cur}") )
                                     else
                                         COMPREPLY=( $(compgen -W "\(allWords)" -- "${cur}") )
@@ -76,7 +146,7 @@ enum ShellCompletion {
                     cases.append(
                         """
                                 \(spec.name))
-                                    COMPREPLY=( $(compgen -W "\(words)" -- "${cur}") )
+                        \(valuePrefix)            COMPREPLY=( $(compgen -W "\(words)" -- "${cur}") )
                                     ;;
                         """)
                 }
@@ -99,16 +169,32 @@ enum ShellCompletion {
                 complete -F \(fnName)_completions \(executable)
                 """
         case .zsh:
-            let commandSpecs = commands.map { "'\($0)'" }.joined(separator: " ")
+            let commandSpecs = specs.map { "'\($0.name):\($0.summary.replacingOccurrences(of: "'", with: ""))'" }.joined(
+                separator: " ")
             var cases: [String] = []
             for spec in specs {
                 let optList = (spec.options + ["--help"]).map { "'\($0)'" }.joined(separator: " ")
+                let valueCase: String
+                if !spec.optionValues.isEmpty {
+                    let branches = spec.optionValues.keys.sorted().map { opt in
+                        let vals = spec.optionValues[opt]!.map { "'\($0)'" }.joined(separator: " ")
+                        return "                \(opt)) _values '\(opt.dropFirst(2))' \(vals); return ;;"
+                    }.joined(separator: "\n")
+                    valueCase = """
+                                    case "${words[CURRENT-1]}" in
+                        \(branches)
+                                    esac
+                        """
+                } else {
+                    valueCase = ""
+                }
+                let valuePrefix = valueCase.isEmpty ? "" : valueCase + "\n"
                 if !spec.subcommands.isEmpty {
                     let subList = spec.subcommands.map { "'\($0)'" }.joined(separator: " ")
                     cases.append(
                         """
                                 \(spec.name))
-                                    if (( CURRENT == 3 )); then
+                        \(valuePrefix)            if (( CURRENT == 3 )); then
                                         _values 'subcommand' \(subList) '--help'
                                     else
                                         _values 'option' \(optList)
@@ -116,7 +202,12 @@ enum ShellCompletion {
                                     ;;
                         """)
                 } else {
-                    cases.append("        \(spec.name)) _values 'option' \(optList) ;;")
+                    cases.append(
+                        """
+                                \(spec.name))
+                        \(valuePrefix)            _values 'option' \(optList)
+                                    ;;
+                        """)
                 }
             }
             return """
@@ -137,13 +228,21 @@ enum ShellCompletion {
         case .fish:
             var lines: [String] = []
             for spec in specs {
-                lines.append("complete -c \(executable) -n '__fish_use_subcommand' -a '\(spec.name)'")
+                let desc = spec.summary.replacingOccurrences(of: "'", with: "")
+                lines.append("complete -c \(executable) -n '__fish_use_subcommand' -a '\(spec.name)' -d '\(desc)'")
                 for sub in spec.subcommands {
                     lines.append("complete -c \(executable) -n '__fish_seen_subcommand_from \(spec.name)' -a '\(sub)'")
                 }
                 for opt in spec.options {
                     let flag = String(opt.dropFirst(2))
-                    lines.append("complete -c \(executable) -n '__fish_seen_subcommand_from \(spec.name)' -l '\(flag)'")
+                    if let vals = spec.optionValues[opt], !vals.isEmpty {
+                        let argList = vals.joined(separator: " ")
+                        lines.append(
+                            "complete -c \(executable) -n '__fish_seen_subcommand_from \(spec.name)' -l '\(flag)' -x -a '\(argList)'"
+                        )
+                    } else {
+                        lines.append("complete -c \(executable) -n '__fish_seen_subcommand_from \(spec.name)' -l '\(flag)'")
+                    }
                 }
             }
             return lines.joined(separator: "\n")

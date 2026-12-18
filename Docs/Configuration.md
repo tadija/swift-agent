@@ -18,7 +18,7 @@ target branch. It does not invoke a harness. History changes after each iteratio
 Overrides passed to a previous `swag run --instructions` are not saved; this preview
 uses the current global and repository configuration.
 
-Automatic settings (such as `executor`, `reviewer`, `mission.name`, `mission.prompt`, `baseline`, `verification`, `workspace.sandboxImage`, `workspace.inventorySkips`, `git.branch`, `git.base`, `providers.ollama.model`, `providers.openai.model`, `providers.anthropic.model`, and `limits.maxTokens`) are written as `null`. For baseline and verification, `null` has the same automatic behavior as omitting the property; `[]` explicitly skips commands. The generated file uses built-in defaults (see [swag-defaults.json](Examples/swag-defaults.json)), independent of global settings, and its explicit values override global settings.
+Automatic settings (such as `executor`, `reviewer`, `mission.name`, `mission.prompt`, `baseline`, `verification`, `workspace.sandboxImage`, `workspace.sandboxMemory`, `workspace.sandboxCPUs`, `workspace.inventorySkips`, `git.branch`, `git.base`, `providers.ollama.model`, `providers.ollama.temperature`, `providers.openai.model`, `providers.openai.temperature`, `providers.anthropic.model`, `providers.anthropic.temperature`, `providers.gemini.model`, `providers.gemini.temperature`, and `limits.maxTokens`) are written as `null`. For baseline and verification, `null` has the same automatic behavior as omitting the property; `[]` explicitly skips commands. The generated file uses built-in defaults (see [swag-defaults.json](Examples/swag-defaults.json)), independent of global settings, and its explicit values override global settings.
 
 A minimal hand-written configuration also works (`//` and `/* ... */` comments are supported in `swag.json` and user `config.json`; see the [complete example](Examples/swag-complete.json) with every supported setting and custom `tools`):
 
@@ -31,7 +31,7 @@ A minimal hand-written configuration also works (`//` and `/* ... */` comments a
 
 | Setting | Default or behavior |
 | --- | --- |
-| `executor` | `null` (automatic discovery: rotates all available harnesses from `codex`, `claude`, `agy`, or falls back to the first available among `pi`, `opencode`, `copilot`, `ollama`), a single harness name (`"codex"`), or an ordered array to rotate (`["codex", "claude"]`). Accepts built-ins (`codex`, `claude`, `pi`, `opencode`, `agy`, `copilot`, `ollama`, `openai`, `anthropic`) or any tool defined in `tools`. Override with `--harness NAME[,NAME...]`. |
+| `executor` | `null` (automatic discovery: rotates all available harnesses from `codex`, `claude`, `agy`, or falls back to the first available among `pi`, `opencode`, `copilot`, `ollama`), a single harness name (`"codex"`), or an ordered array to rotate (`["codex", "claude"]`). Accepts built-ins (`codex`, `claude`, `pi`, `opencode`, `agy`, `copilot`, `ollama`, `openai`, `anthropic`, `gemini`) or any tool defined in `tools`. Override with `--harness NAME[,NAME...]`. |
 | `reviewer` | `null` (disabled), or a single reviewer name selected independently of `executor` (built-in, provider, or `tools` entry); override with `--reviewer NAME`. |
 | `instructions` | Additional project preferences for the agent. Override for one run with `--instructions "..."`. |
 | `baseline` | Ordered shell commands before the harness. Defaults to the resolved `verification` commands. Set `[]` to skip baseline commands. |
@@ -41,9 +41,12 @@ A minimal hand-written configuration also works (`//` and `/* ... */` comments a
 | `mission.completionCriteria` | Optional completion criteria for finite missions (`--completion-criteria TEXT`). |
 | `workspace.mode` | `standard` (default), `io`, or `tasks`; override with `--mode`, independently of delivery. |
 | `workspace.delivery` | `local` by default, or an application default. `local` or `git`; override with `--delivery`. |
-| `workspace.sandbox` | `off` (default), `workspace` (OS write confinement via `sandbox-exec` on macOS or `bwrap` on Linux), `strict` (adds credential read denylist and network denial on checks and native `run_command`), or `container` (Docker/Podman container isolation using `workspace.sandboxImage`); override with `--sandbox`. |
+| `workspace.sandbox` | `off` (default), `workspace` (OS write confinement via `sandbox-exec` on macOS or `bwrap` on Linux), `strict` (adds credential read denylist, sensitive environment variable scrubbing, and network denial on checks and native `run_command`), or `container` (hardened Docker/Podman/Apple `container` isolation using `workspace.sandboxImage` with `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--pids-limit 256`, and read-only linked `.git` mounts); override with `--sandbox`. |
 | `workspace.sandboxImage` | `null`; required when `workspace.sandbox` is `"container"`. Container image name (e.g. `"swift:6.1"`) used to run harnesses and checks. |
 | `workspace.sandboxEnv` | `[]`; host environment variable names forwarded into container sandboxes via `-e NAME` (only forwarded when present in the host environment). |
+| `workspace.sandboxWritablePaths` | `[]`; optional extra absolute or `~`-prefixed directories granted write access in `workspace` and `strict` OS sandboxes (for toolchain caches such as `~/.cache/swiftpm` or `~/.cargo`). Rejects `/` and credential directories (e.g. `~/.ssh`, `~/.aws`, `~/.gnupg`). |
+| `workspace.sandboxMemory` | `null`; optional memory limit for `container` sandboxes passed as `--memory <value>` (e.g. `"4g"`, `"512m"`). |
+| `workspace.sandboxCPUs` | `null`; optional CPU limit for `container` sandboxes passed as `--cpus <value>` (positive number, e.g. `"2"` or `"1.5"`). |
 | `workspace.protectedPaths` | Additional case-sensitive POSIX glob patterns against repository-relative paths. `*` can match slashes, e.g. `vendor/*`. Standard mode also applies built-in protections; IO honors explicit globs while allowing arbitrary artifacts. |
 | `workspace.inventorySkips` | `null`; optional array of additional filenames or glob patterns to skip during ordinary-directory `inventory` scans (beyond `.git`, `.build`, `.swiftpm`, `node_modules`, and `DerivedData`). |
 | `workspace.secretAllowlist` | `[]`; optional array of POSIX path globs (`fnmatch`) or line-level regex patterns exempted from built-in secret scanning. |
@@ -61,16 +64,28 @@ A minimal hand-written configuration also works (`//` and `/* ... */` comments a
 | `providers.ollama.host` | `http://127.0.0.1:11434`; server base URL. Override with `--ollama-host`. |
 | `providers.ollama.maxTurns` | 40 model responses per iteration (1–200). Exhaustion fails the iteration without committing. |
 | `providers.ollama.contextLength` | 32768 context tokens per request (4096–1048576). Set according to model support and server memory. |
+| `providers.ollama.temperature` | `null` (server default); optional sampling temperature (`0.0`–`2.0`). |
 | `providers.openai.model` | `null`; required when selecting `openai`. Override with `--openai-model`. |
 | `providers.openai.baseURL` | `https://api.openai.com/v1`; OpenAI-compatible base URL. Override with `--openai-host`. |
 | `providers.openai.apiKeyEnv` | `OPENAI_API_KEY`; environment variable holding the API key (optional for loopback servers). Override with `--openai-key-env`. |
 | `providers.openai.maxTurns` | 40 model responses per iteration (1–200). |
 | `providers.openai.contextLength` | 32768 context tokens per request (4096–1048576). |
+| `providers.openai.temperature` | `null` (provider default); optional sampling temperature (`0.0`–`2.0`). |
+| `providers.openai.headers` | `{}`; optional map of custom HTTP headers sent with OpenAI requests (e.g. OpenRouter or gateway routing headers). |
 | `providers.anthropic.model` | `null`; required when selecting `anthropic`. Override with `--anthropic-model`. |
 | `providers.anthropic.baseURL` | `https://api.anthropic.com/v1`; Anthropic Messages API base URL. Override with `--anthropic-host`. |
 | `providers.anthropic.apiKeyEnv` | `ANTHROPIC_API_KEY`; environment variable holding the API key (optional for loopback servers). Override with `--anthropic-key-env`. |
 | `providers.anthropic.maxTurns` | 40 model responses per iteration (1–200). |
 | `providers.anthropic.contextLength` | 32768 context tokens per request (4096–1048576). |
+| `providers.anthropic.temperature` | `null` (provider default); optional sampling temperature (`0.0`–`1.0`). |
+| `providers.anthropic.headers` | `{}`; optional map of custom HTTP headers sent with Anthropic requests. |
+| `providers.gemini.model` | `null`; required when selecting `gemini`. Override with `--gemini-model`. |
+| `providers.gemini.baseURL` | `https://generativelanguage.googleapis.com/v1beta`; Gemini API base URL. Override with `--gemini-host`. |
+| `providers.gemini.apiKeyEnv` | `GEMINI_API_KEY`; environment variable holding the API key (optional for loopback servers). Override with `--gemini-key-env`. |
+| `providers.gemini.maxTurns` | 40 model responses per iteration (1–200). |
+| `providers.gemini.contextLength` | 32768 context tokens per request (4096–1048576). |
+| `providers.gemini.temperature` | `null` (provider default); optional sampling temperature (`0.0`–`2.0`). |
+| `providers.gemini.headers` | `{}`; optional map of custom HTTP headers sent with Gemini requests. |
 | `harnessArgs` | `{}`; map of extra CLI arguments appended to built-in CLI harnesses before the prompt argument (e.g. `{"claude": ["--model", "claude-sonnet-4-5"]}`), plus the special `"reviewer"` key applied to the independent reviewer (supports `--model`/`-m` for native HTTP reviewers as well as arbitrary flags for CLI/custom reviewers). |
 | `tools` | `{}`; map of named custom CLI commands (e.g. `{"my-agent": ["my-agent", "{prompt}"]}`) usable in `executor` or `reviewer`. Must include `{prompt}`, `{prompt_file}`, or `{stdin}`; use `{cwd}` for the worktree path. Arguments are passed directly without a shell; entries override built-in CLI names if matched. |
 | `limits.maxIterations` | 1 attempt per invocation. Override with `--count`. |
@@ -283,7 +298,36 @@ To persist the settings in `swag.json` or `~/.config/swag/config.json`:
 }
 ```
 
-The API key is read from the environment variable named by `providers.anthropic.apiKeyEnv` (never stored in `swag.json`) and sent via `x-api-key` with `anthropic-version: 2023-06-01`. Loopback endpoints do not require an API key. `anthropic` shares the same workspace tools, SSE streaming (`stream: true`, live deltas with `--stream`), transient `408`/`429`/`5xx` retry/backoff, token usage accounting, message compaction, and turn/context bounds as Ollama and OpenAI, and rejects `--yolo`. `swag harness` reports `anthropic` availability while keeping auto-discovery opt-in.
+The API key is read from the environment variable named by `providers.anthropic.apiKeyEnv` (never stored in `swag.json`) and sent via `x-api-key` with `anthropic-version: 2023-06-01`. Loopback endpoints do not require an API key. `anthropic` shares the same workspace tools, SSE streaming (`stream: true`, live deltas with `--stream`), transient `408`/`429`/`5xx` retry/backoff, token usage accounting (including prompt-cache reads/writes), message compaction, custom `headers`, optional `temperature`, and turn/context bounds as Ollama and OpenAI, and rejects `--yolo`. `swag harness` reports `anthropic` availability while keeping auto-discovery opt-in.
+
+## Gemini API
+
+Select `--harness gemini` to run SwiftAgent's built-in tool-calling loop directly against the Google Gemini `streamGenerateContent` API (or a compatible local proxy):
+
+```sh
+swag run --mission documentation --harness gemini --gemini-model gemini-2.5-pro
+swag run --mission documentation --harness gemini --gemini-host http://127.0.0.1:8080/v1beta --gemini-model gemini-2.5-flash
+```
+
+To persist the settings in `swag.json` or `~/.config/swag/config.json`:
+
+```json
+{
+  "executor": "gemini",
+  "providers": {
+    "gemini": {
+      "model": "gemini-2.5-pro",
+      "baseURL": "https://generativelanguage.googleapis.com/v1beta",
+      "apiKeyEnv": "GEMINI_API_KEY",
+      "maxTurns": 40,
+      "contextLength": 65536
+    }
+  },
+  "verification": ["swift test"]
+}
+```
+
+The API key is read from the environment variable named by `providers.gemini.apiKeyEnv` (never stored in `swag.json`) and sent via `x-goog-api-key`. Loopback endpoints do not require an API key. `gemini` shares the same workspace tools, SSE streaming (`?alt=sse`, live deltas with `--stream`), transient `408`/`429`/`5xx` retry/backoff, token usage accounting (including `cachedContentTokenCount`), message compaction, custom `headers`, optional `temperature`, and turn/context bounds as the other native providers, and rejects `--yolo`. `swag harness` reports `gemini` availability while keeping auto-discovery opt-in.
 
 ## Instructions from the CLI
 
@@ -488,4 +532,4 @@ product metadata remains concerned with identity and delivery defaults.
 
 ## Workspace, modes, and Git setting names
 
-Runtime JSON groups workspace rules under `workspace` (`mode`, `delivery`, `sandbox`, `sandboxImage`, `protectedPaths`, `inventorySkips`, `secretAllowlist`), mode-specific settings under `modes` (`standard`, `io.{inputDir,outputDir}`, `tasks.{tasksDir,generateReports}`), and Git settings under `git` (`identity`, `branch`, `base`, `action`, `forge`). CLI equivalents are `--mode`, `--delivery`, `--sandbox`, `--identity`, `--branch`, `--base`, `--action`, and `--forge`. Configuration Swift properties mirror this structure (`config.workspace.*`, `config.modes.*`, `config.git.*`). Build-time product metadata (`agent.json`) remains flat (`gitIdentity`, `gitBranch`, `gitAction`), and history/event `branch` fields are unchanged.
+Runtime JSON groups workspace rules under `workspace` (`mode`, `delivery`, `sandbox`, `sandboxImage`, `sandboxEnv`, `sandboxWritablePaths`, `sandboxMemory`, `sandboxCPUs`, `protectedPaths`, `inventorySkips`, `secretAllowlist`), mode-specific settings under `modes` (`standard`, `io.{inputDir,outputDir}`, `tasks.{tasksDir,generateReports}`), and Git settings under `git` (`identity`, `branch`, `base`, `action`, `forge`, `includeHarness`). CLI equivalents are `--mode`, `--delivery`, `--sandbox`, `--identity`, `--branch`, `--base`, `--action`, and `--forge`. Configuration Swift properties mirror this structure (`config.workspace.*`, `config.modes.*`, `config.git.*`). Build-time product metadata (`agent.json`) remains flat (`gitIdentity`, `gitBranch`, `gitAction`), and history/event `branch` fields are unchanged.

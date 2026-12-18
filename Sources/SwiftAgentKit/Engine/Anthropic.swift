@@ -9,7 +9,8 @@ struct AnthropicAdapter: HarnessAdapter {
     init(configuration: Configuration) {
         self.configuration = configuration
         self.request = { endpoint, body, timeout in
-            var headers: [String: String] = ["anthropic-version": "2023-06-01"]
+            var headers = configuration.providers.anthropic.headers
+            if headers["anthropic-version"] == nil { headers["anthropic-version"] = "2023-06-01" }
             if let key = ProcessInfo.processInfo.environment[configuration.providers.anthropic.apiKeyEnv],
                 !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             {
@@ -57,12 +58,14 @@ struct AnthropicAdapter: HarnessAdapter {
                     lastTool["cache_control"] = cacheControl
                     encodedTools[encodedTools.count - 1] = .object(lastTool)
                 }
-                let response = try await request(
-                    "messages",
-                    [
-                        "model": .string(model), "max_tokens": .int(maxOutputTokens), "system": cachedSystem,
-                        "messages": .array(payloadMessages.map { .object($0) }), "tools": .array(encodedTools),
-                    ], remaining)
+                var body: [String: JSONValue] = [
+                    "model": .string(model), "max_tokens": .int(maxOutputTokens), "system": cachedSystem,
+                    "messages": .array(payloadMessages.map { .object($0) }), "tools": .array(encodedTools),
+                ]
+                if let temperature = configuration.providers.anthropic.temperature {
+                    body["temperature"] = .double(temperature)
+                }
+                let response = try await request("messages", body, remaining)
                 guard let contentBlocks = response["content"]?.arrayValue else {
                     throw AgentError.message("Anthropic returned an incomplete or invalid message response")
                 }
@@ -92,7 +95,8 @@ struct AnthropicAdapter: HarnessAdapter {
                 let combinedText = textParts.joined()
                 return NativeToolLoop.TurnResponse(
                     assistantMessage: assistantMessage, content: combinedText.isEmpty ? nil : combinedText, toolCalls: calls,
-                    inputTokens: usage?["input_tokens"]?.intValue, outputTokens: usage?["output_tokens"]?.intValue)
+                    inputTokens: usage?["input_tokens"]?.intValue, outputTokens: usage?["output_tokens"]?.intValue,
+                    cachedInputTokens: usage?["cache_read_input_tokens"]?.intValue)
             },
             formatToolResults: { results in
                 let blocks: [JSONValue] = results.map { call, output in

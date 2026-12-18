@@ -21,6 +21,24 @@ struct WorkspaceToolSchema: Sendable, Equatable {
     var anthropicSchema: JSONValue {
         .object(["name": .string(name), "description": .string(description), "input_schema": parameters])
     }
+
+    var geminiSchema: JSONValue {
+        .object([
+            "name": .string(name), "description": .string(description),
+            "parameters": Self.stripAdditionalProperties(parameters),
+        ])
+    }
+
+    private static func stripAdditionalProperties(_ value: JSONValue) -> JSONValue {
+        switch value {
+        case .object(let dict):
+            var filtered: [String: JSONValue] = [:]
+            for (key, entry) in dict where key != "additionalProperties" { filtered[key] = stripAdditionalProperties(entry) }
+            return .object(filtered)
+        case .array(let items): return .array(items.map(stripAdditionalProperties))
+        default: return value
+        }
+    }
 }
 
 /// Workspace file and command tools exposed to native HTTP model harnesses (Ollama, OpenAI, and Anthropic).
@@ -101,8 +119,8 @@ struct WorkspaceTools: Sendable {
     }
 
     func checkBudget() throws {
-        guard !ExecutionContext.isCancellationRequested else { throw AgentError.message("Agent iteration cancelled") }
-        guard ProcessInfo.processInfo.systemUptime < deadline else { throw AgentError.message("Agent iteration timed out") }
+        guard !ExecutionContext.isCancellationRequested else { throw AgentError.cancelled }
+        guard ProcessInfo.processInfo.systemUptime < deadline else { throw AgentError.timedOut }
     }
 
     static func bounded(_ text: String) -> String {
@@ -239,9 +257,10 @@ struct WorkspaceTools: Sendable {
                 executable: "/bin/sh", arguments: ["-c", try string("command")], mode: ExecutionContext.sandboxMode,
                 workspace: root,
                 denyNetwork: ExecutionContext.sandboxMode == .strict || ExecutionContext.sandboxMode == .container)
+            let scrubEnv = ExecutionContext.sandboxMode == .workspace || ExecutionContext.sandboxMode == .strict
             let result = try await commands.runAsync(
                 wrapped.executable, wrapped.arguments, cwd: root,
-                timeout: max(0.001, deadline - ProcessInfo.processInfo.systemUptime))
+                timeout: max(0.001, deadline - ProcessInfo.processInfo.systemUptime), scrubSensitiveEnvironment: scrubEnv)
             try checkBudget()
             return "Exit status: \(result.status)\n" + Self.bounded(result.output)
         default: throw AgentError.message("Unknown tool: \(name)")
@@ -279,7 +298,7 @@ struct WorkspaceTools: Sendable {
         return url
     }
 
-    private static let skippedDirectories: Set<String> = [".git", ".build", "node_modules", "dist", "build"]
+    private static let skippedDirectories: Set<String> = WorkspaceFiles.defaultInventoryExclusions.union(["dist", "build"])
 
     private func gitListedFiles(below directory: URL, base: URL) async throws -> [String]? {
         guard mode != .io, FileManager.default.fileExists(atPath: base.appendingPathComponent(".git").path) else { return nil }

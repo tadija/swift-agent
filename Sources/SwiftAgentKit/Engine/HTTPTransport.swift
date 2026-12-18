@@ -87,16 +87,14 @@ enum HTTPTransport {
     private static func sleepWithCancellation(delay: TimeInterval, deadline: TimeInterval, provider: String) async throws {
         let target = min(ProcessInfo.processInfo.systemUptime + delay, deadline)
         while ProcessInfo.processInfo.systemUptime < target {
-            if ExecutionContext.isCancellationRequested { throw AgentError.message("\(provider) request cancelled") }
+            if ExecutionContext.isCancellationRequested { throw AgentError.cancelled }
             let remaining = target - ProcessInfo.processInfo.systemUptime
             if remaining <= 0 { break }
             let slice = min(0.05, remaining)
-            do { try await Task.sleep(nanoseconds: UInt64(slice * 1_000_000_000)) } catch {
-                throw AgentError.message("\(provider) request cancelled")
-            }
+            do { try await Task.sleep(nanoseconds: UInt64(slice * 1_000_000_000)) } catch { throw AgentError.cancelled }
         }
-        if ExecutionContext.isCancellationRequested { throw AgentError.message("\(provider) request cancelled") }
-        if ProcessInfo.processInfo.systemUptime >= deadline { throw AgentError.message("\(provider) request timed out") }
+        if ExecutionContext.isCancellationRequested { throw AgentError.cancelled }
+        if ProcessInfo.processInfo.systemUptime >= deadline { throw AgentError.timedOut }
     }
 
     static func withRetry<T: Sendable>(
@@ -107,8 +105,8 @@ enum HTTPTransport {
         var attempt = 0
         while true {
             let remaining = deadline - ProcessInfo.processInfo.systemUptime
-            guard remaining > 0 else { throw AgentError.message("\(provider) request timed out") }
-            if ExecutionContext.isCancellationRequested { throw AgentError.message("\(provider) request cancelled") }
+            guard remaining > 0 else { throw AgentError.timedOut }
+            if ExecutionContext.isCancellationRequested { throw AgentError.cancelled }
             do {
                 return try await withDeadlineAndCancellation(
                     provider: provider, remaining: remaining, operation: { try await operation(remaining) })
@@ -152,12 +150,8 @@ enum HTTPTransport {
         defer { watchdog.cancel() }
         return try await withTaskCancellationHandler {
             do { return try await work.value } catch {
-                if ExecutionContext.isCancellationRequested || Task.isCancelled {
-                    throw AgentError.message("\(provider) request cancelled")
-                }
-                if ProcessInfo.processInfo.systemUptime >= deadline {
-                    throw AgentError.message("\(provider) request timed out")
-                }
+                if ExecutionContext.isCancellationRequested || Task.isCancelled { throw AgentError.cancelled }
+                if ProcessInfo.processInfo.systemUptime >= deadline { throw AgentError.timedOut }
                 throw error
             }
         } onCancel: {
@@ -193,6 +187,17 @@ enum HTTPTransport {
         return object
     }
 
+    static func resolveEndpointURL(base: URL, endpoint: String) throws -> URL {
+        let parts = endpoint.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        let pathPart = String(parts[0])
+        let withPath = base.appendingPathComponent(pathPart)
+        guard parts.count == 2, var components = URLComponents(url: withPath, resolvingAgainstBaseURL: false) else {
+            return withPath
+        }
+        components.percentEncodedQuery = String(parts[1])
+        return components.url ?? withPath
+    }
+
     static func post(
         provider: String, host: String, endpoint: String, body: [String: JSONValue], timeout: TimeInterval,
         configuration: URLSessionConfiguration? = nil, headers: [String: String] = [:], maxRetries: Int = 3,
@@ -200,7 +205,7 @@ enum HTTPTransport {
     ) async throws -> [String: JSONValue] {
         let base = try validateBaseURL(host, provider: provider)
         let encodedBody = try JSONValue.encodeObject(body)
-        let url = base.appendingPathComponent(endpoint)
+        let url = try resolveEndpointURL(base: base, endpoint: endpoint)
         return try await withRetry(provider: provider, timeout: timeout, maxRetries: maxRetries, baseDelay: baseDelay) {
             remaining in
             var request = URLRequest(url: url, timeoutInterval: remaining)
@@ -215,9 +220,7 @@ enum HTTPTransport {
                 (data, response) = try await fetchData(
                     session: resolved.session, request: request, configuration: resolved.configuration)
             } catch {
-                if ExecutionContext.isCancellationRequested || Task.isCancelled {
-                    throw AgentError.message("\(provider) request cancelled")
-                }
+                if ExecutionContext.isCancellationRequested || Task.isCancelled { throw AgentError.cancelled }
                 if let agentError = error as? AgentError { throw agentError }
                 let message = "Cannot reach \(provider) at \(host): \(error.localizedDescription)"
                 if isRetryableTransportError(error) { throw RetryableError(message: message, retryAfter: nil) }
@@ -230,19 +233,87 @@ enum HTTPTransport {
     private static func fetchData(
         session: URLSession, request: URLRequest, configuration: URLSessionConfiguration, maxBytes: Int = 4_194_304
     ) async throws -> (Data, URLResponse) {
-        #if !canImport(FoundationNetworking)
-            _ = configuration
-            let (bytes, response) = try await session.bytes(for: request)
-            var buffer = Data()
-            for try await byte in bytes {
-                if buffer.count >= maxBytes { throw AgentError.message("HTTP response exceeded size limit") }
-                buffer.append(byte)
+        _ = session
+        final class Delegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+            struct State {
+                var response: URLResponse?
+                var buffer = Data()
+                var oversized = false
+                var cancelled = false
+                var continuation: CheckedContinuation<(Data, URLResponse), Error>?
+                var task: URLSessionDataTask?
             }
-            return (buffer, response)
-        #else
-            _ = session
-            return try await fetchDataLinux(request: request, configuration: configuration, maxBytes: maxBytes)
-        #endif
+
+            let maxBytes: Int
+            let state = Mutex(State())
+            init(maxBytes: Int) { self.maxBytes = maxBytes }
+
+            func resumeOnce(_ result: Result<(Data, URLResponse), Error>) {
+                let cont: CheckedContinuation<(Data, URLResponse), Error>? = state.withLock { s in
+                    let c = s.continuation
+                    s.continuation = nil
+                    return c
+                }
+                cont?.resume(with: result)
+            }
+
+            func urlSession(
+                _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+            ) {
+                state.withLock { $0.response = response }
+                completionHandler(.allow)
+            }
+
+            func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+                let exceeds: Bool = state.withLock { s in
+                    let over = s.buffer.count + data.count > maxBytes
+                    if over { s.oversized = true } else { s.buffer.append(data) }
+                    return over
+                }
+                if exceeds { dataTask.cancel() }
+            }
+
+            func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+                let (resp, data, wasOversized): (URLResponse?, Data, Bool) = state.withLock { s in
+                    let snapshot = (s.response, s.buffer, s.oversized)
+                    s.response = nil
+                    s.buffer = Data()
+                    return snapshot
+                }
+                if wasOversized {
+                    resumeOnce(.failure(AgentError.message("HTTP response exceeded size limit")))
+                } else if let error {
+                    resumeOnce(.failure(error))
+                } else if let resp {
+                    resumeOnce(.success((data, resp)))
+                } else {
+                    resumeOnce(.failure(AgentError.message("Empty HTTP response")))
+                }
+            }
+        }
+
+        let delegate = Delegate(maxBytes: maxBytes)
+        let delegateSession = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        defer { delegateSession.invalidateAndCancel() }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let started: Bool = delegate.state.withLock { s in
+                    if s.cancelled { return false }
+                    s.continuation = continuation
+                    let task = delegateSession.dataTask(with: request)
+                    s.task = task
+                    task.resume()
+                    return true
+                }
+                if !started { continuation.resume(throwing: CancellationError()) }
+            }
+        } onCancel: {
+            delegate.state.withLock { s in
+                s.cancelled = true
+                s.task?.cancel()
+            }
+        }
     }
 
     /// Executes an HTTP request and invokes `onLine` incrementally on both macOS and Linux.
@@ -256,9 +327,7 @@ enum HTTPTransport {
             let bytes: URLSession.AsyncBytes
             let response: URLResponse
             do { (bytes, response) = try await session.bytes(for: request) } catch {
-                if ExecutionContext.isCancellationRequested || Task.isCancelled {
-                    throw AgentError.message("\(provider) request cancelled")
-                }
+                if ExecutionContext.isCancellationRequested || Task.isCancelled { throw AgentError.cancelled }
                 let message = "Cannot reach \(provider) at \(host): \(error.localizedDescription)"
                 if isRetryableTransportError(error) { throw RetryableError(message: message, retryAfter: nil) }
                 throw AgentError.message(message)
@@ -279,9 +348,7 @@ enum HTTPTransport {
                     onLine(line)
                 }
             } catch {
-                if ExecutionContext.isCancellationRequested || Task.isCancelled {
-                    throw AgentError.message("\(provider) request cancelled")
-                }
+                if ExecutionContext.isCancellationRequested || Task.isCancelled { throw AgentError.cancelled }
                 let message = "Cannot reach \(provider) at \(host): \(error.localizedDescription)"
                 if isRetryableTransportError(error) { throw RetryableError(message: message, retryAfter: nil) }
                 throw AgentError.message(message)
@@ -295,9 +362,7 @@ enum HTTPTransport {
                 (response, oversized) = try await streamLinesLinux(
                     request: request, configuration: configuration, maxBytes: maxBytes, onResponse: onResponse, onLine: onLine)
             } catch {
-                if ExecutionContext.isCancellationRequested || Task.isCancelled {
-                    throw AgentError.message("\(provider) request cancelled")
-                }
+                if ExecutionContext.isCancellationRequested || Task.isCancelled { throw AgentError.cancelled }
                 let message = "Cannot reach \(provider) at \(host): \(error.localizedDescription)"
                 if isRetryableTransportError(error) { throw RetryableError(message: message, retryAfter: nil) }
                 throw AgentError.message(message)

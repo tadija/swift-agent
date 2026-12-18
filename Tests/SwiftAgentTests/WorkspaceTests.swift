@@ -428,4 +428,37 @@ final class WorkspaceTests: RepositoryTestCase {
         try Data("mutated".utf8).write(to: reviewCopy.appendingPathComponent("aged.txt"))
         XCTAssertEqual(try String(contentsOf: aged, encoding: .utf8), "stable-content")
     }
+
+    func testDirectUnifiedDiffEmitsHunkHeadersContextLinesAndHandlesLargePreexistingFiles() async throws {
+        let oldDoc = (1...12).map { "line \($0)" }.joined(separator: "\n")
+        let newDoc = (1...12).map { $0 == 6 ? "line 6 modified" : "line \($0)" }.joined(separator: "\n")
+        let diff = DirectIterationBackend.unifiedDiff(path: "doc.txt", oldText: oldDoc, newText: newDoc)
+        XCTAssertTrue(diff.contains("--- a/doc.txt"))
+        XCTAssertTrue(diff.contains("+++ b/doc.txt"))
+        XCTAssertTrue(diff.contains("@@ -3,7 +3,7 @@"), diff)
+        XCTAssertTrue(diff.contains(" line 5"))
+        XCTAssertTrue(diff.contains("-line 6"))
+        XCTAssertTrue(diff.contains("+line 6 modified"))
+        XCTAssertTrue(diff.contains(" line 7"))
+        XCTAssertFalse(diff.contains(" line 1\n"))
+
+        let added = DirectIterationBackend.unifiedDiff(path: "new.txt", oldText: nil, newText: "hello\nworld")
+        XCTAssertTrue(added.contains("--- /dev/null"))
+        XCTAssertTrue(added.contains("@@ -0,0 +1,2 @@"), added)
+
+        // Modifying a pre-existing file larger than the per-file snapshot cap must not treat it as /dev/null.
+        try FileManager.default.removeItem(at: checkout.appendingPathComponent(".git"))
+        let big = String(repeating: "a", count: 600_000) + "\n"
+        try write("large.txt", big)
+        var config = Configuration(agent: .testAgent)
+        config.workspace.delivery = .local
+        config.verification = []
+        let record = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("large.txt", big + "tail\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(record.outcome, .changed, record.detail ?? "")
+    }
 }

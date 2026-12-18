@@ -155,7 +155,8 @@ Task execution, lifecycle moves, and execution history still work normally.
 With reports enabled, each attempted task gets `<task-filename-without-extension>-report.md`
 in the queue root, with its latest outcome, executor explanation, verification, and Git
 message (a proposal in local delivery), plus commit IDs when created. Reports refresh on
-resumption and list attempts from the current session. `tasks-report.md` summarizes
+resumption and preserve attempt counts and commit SHAs across resumed sessions back to the
+start of the active task. `tasks-report.md` summarizes
 all pending, active, and completed assignments, plus skipped ones once any exist, with
 links to available reports, including when a run ends at its iteration limit. Reports
 remain unstaged alongside queue moves.
@@ -172,7 +173,7 @@ fail before tasks execute. `tasks-report.md` retains the built-in directory summ
 
 ```markdown
 # {{task_id}} report
-Outcome: {{outcome}} ({{attempts}} attempts this session)
+Outcome: {{outcome}} (Attempts: {{attempts}}.)
 
 {{summary}}
 

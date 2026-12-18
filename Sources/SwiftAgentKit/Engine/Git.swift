@@ -79,14 +79,13 @@ public struct Workspace: Sendable {
         return (root, commonDirectory)
     }
 
-    @discardableResult public func git(
-        _ args: [String], at cwd: URL? = nil, environment: [String: String] = [:]
-    ) throws -> String {
-        let result = try commands.run(
-            "/usr/bin/env", ["git", "-c", "core.hooksPath=/dev/null"] + args, cwd: cwd ?? root,
-            environment: environment.merging(["GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"]) { _, required in
-                required
-            }, cancellable: false)
+    private static func gitArguments(_ args: [String]) -> [String] { ["git", "-c", "core.hooksPath=/dev/null"] + args }
+
+    private static func gitEnvironment(_ environment: [String: String]) -> [String: String] {
+        environment.merging(["GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"]) { _, required in required }
+    }
+
+    private static func validateGitOutput(_ result: CommandResult, args: [String]) throws -> String {
         guard result.status == 0 else { throw AgentError.message("git \(args.first ?? ""): \(result.output)") }
         guard !result.outputTruncated, result.outputIsUTF8 else {
             throw AgentError.message("Git output exceeds the 1 MiB limit or is not valid UTF-8")
@@ -94,19 +93,22 @@ public struct Workspace: Sendable {
         return result.stdout.trimmingCharacters(in: .newlines)
     }
 
+    @discardableResult public func git(
+        _ args: [String], at cwd: URL? = nil, environment: [String: String] = [:]
+    ) throws -> String {
+        let result = try commands.run(
+            "/usr/bin/env", Self.gitArguments(args), cwd: cwd ?? root, environment: Self.gitEnvironment(environment),
+            cancellable: false)
+        return try Self.validateGitOutput(result, args: args)
+    }
+
     @discardableResult public func gitAsync(
         _ args: [String], at cwd: URL? = nil, environment: [String: String] = [:]
     ) async throws -> String {
         let result = try await commands.runAsync(
-            "/usr/bin/env", ["git", "-c", "core.hooksPath=/dev/null"] + args, cwd: cwd ?? root,
-            environment: environment.merging(["GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"]) { _, required in
-                required
-            }, cancellable: false)
-        guard result.status == 0 else { throw AgentError.message("git \(args.first ?? ""): \(result.output)") }
-        guard !result.outputTruncated, result.outputIsUTF8 else {
-            throw AgentError.message("Git output exceeds the 1 MiB limit or is not valid UTF-8")
-        }
-        return result.stdout.trimmingCharacters(in: .newlines)
+            "/usr/bin/env", Self.gitArguments(args), cwd: cwd ?? root, environment: Self.gitEnvironment(environment),
+            cancellable: false)
+        return try Self.validateGitOutput(result, args: args)
     }
 
     func refAsync(_ name: String) async -> String? { try? await gitAsync(["rev-parse", "--verify", name + "^{commit}"]) }
@@ -116,34 +118,31 @@ public struct Workspace: Sendable {
             environment: ["GIT_NO_REPLACE_OBJECTS": "1"]
         ).status) == 0
     }
+
+    private static func removeUnregisteredWorktreeRemainder(at directory: URL, fields: [Substring], originalError: Error) throws
+    {
+        let target = directory.standardizedFileURL.resolvingSymlinksInPath().path
+        let registered = fields.contains { field in
+            guard field.hasPrefix("worktree ") else { return false }
+            return URL(fileURLWithPath: String(field.dropFirst(9))).standardizedFileURL.resolvingSymlinksInPath().path == target
+        }
+        guard !registered else { throw originalError }
+        // Only the caller's disposable checkout may be removed here.
+        if FileManager.default.fileExists(atPath: directory.path) { try FileManager.default.removeItem(at: directory) }
+    }
+
     /// Git can unregister a worktree even when removing its files fails (for
     /// example, when a compiler cache is written during deletion).
     func removeDisposableWorktree(at directory: URL) throws {
         do { try git(["worktree", "remove", "--force", directory.path]) } catch {
-            let originalError = error
-            let target = directory.standardizedFileURL.resolvingSymlinksInPath().path
-            let registered = try worktreeFields().contains { field in
-                guard field.hasPrefix("worktree ") else { return false }
-                return URL(fileURLWithPath: String(field.dropFirst(9))).standardizedFileURL.resolvingSymlinksInPath().path
-                    == target
-            }
-            guard !registered else { throw originalError }
-            // Only the caller's disposable checkout may be removed here.
-            if FileManager.default.fileExists(atPath: directory.path) { try FileManager.default.removeItem(at: directory) }
+            try Self.removeUnregisteredWorktreeRemainder(at: directory, fields: try worktreeFields(), originalError: error)
         }
     }
 
     func removeDisposableWorktreeAsync(at directory: URL) async throws {
         do { try await gitAsync(["worktree", "remove", "--force", directory.path]) } catch {
-            let originalError = error
-            let target = directory.standardizedFileURL.resolvingSymlinksInPath().path
-            let registered = try await worktreeFieldsAsync().contains { field in
-                guard field.hasPrefix("worktree ") else { return false }
-                return URL(fileURLWithPath: String(field.dropFirst(9))).standardizedFileURL.resolvingSymlinksInPath().path
-                    == target
-            }
-            guard !registered else { throw originalError }
-            if FileManager.default.fileExists(atPath: directory.path) { try FileManager.default.removeItem(at: directory) }
+            try Self.removeUnregisteredWorktreeRemainder(
+                at: directory, fields: try await worktreeFieldsAsync(), originalError: error)
         }
     }
 

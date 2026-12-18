@@ -23,16 +23,18 @@ enum NativeToolLoop {
         let toolCalls: [ToolCall]
         let inputTokens: Int?
         let outputTokens: Int?
+        let cachedInputTokens: Int?
 
         init(
             assistantMessage: [String: JSONValue], content: String?, toolCalls: [ToolCall], inputTokens: Int? = nil,
-            outputTokens: Int? = nil
+            outputTokens: Int? = nil, cachedInputTokens: Int? = nil
         ) {
             self.assistantMessage = assistantMessage
             self.content = content
             self.toolCalls = toolCalls
             self.inputTokens = inputTokens
             self.outputTokens = outputTokens
+            self.cachedInputTokens = cachedInputTokens
         }
     }
 
@@ -54,12 +56,84 @@ enum NativeToolLoop {
 
     private static func isToolResultMessage(_ message: [String: JSONValue]) -> Bool {
         if message["role"]?.stringValue == "tool" { return true }
-        if message["role"]?.stringValue == "user", let blocks = message["content"]?.arrayValue,
-            blocks.contains(where: { $0["type"]?.stringValue == "tool_result" })
-        {
-            return true
+        if message["role"]?.stringValue == "user" {
+            if let blocks = message["content"]?.arrayValue, blocks.contains(where: { $0["type"]?.stringValue == "tool_result" })
+            {
+                return true
+            }
+            if let parts = message["parts"]?.arrayValue, parts.contains(where: { $0["functionResponse"] != nil }) {
+                return true
+            }
         }
         return false
+    }
+
+    private static let mutatingTools: Set<String> = ["write_file", "replace_text", "edit_lines", "delete_file", "move_file"]
+
+    private static func extractTouchedFiles(from messages: ArraySlice<[String: JSONValue]>) -> [String] {
+        var paths: [String] = []
+        var seen: Set<String> = []
+        func record(_ path: String?) {
+            guard let path, !path.isEmpty, seen.insert(path).inserted else { return }
+            paths.append(path)
+        }
+        func inspectCall(name: String, arguments: [String: JSONValue]?) {
+            guard mutatingTools.contains(name), let arguments else { return }
+            record(arguments["path"]?.stringValue)
+            record(arguments["from"]?.stringValue)
+            record(arguments["to"]?.stringValue)
+        }
+        for message in messages {
+            if let calls = message["tool_calls"]?.arrayValue {
+                for call in calls {
+                    guard let fn = call["function"]?.objectValue, let name = fn["name"]?.stringValue else { continue }
+                    let args: [String: JSONValue]?
+                    if let obj = fn["arguments"]?.objectValue {
+                        args = obj
+                    } else if let str = fn["arguments"]?.stringValue {
+                        args = try? JSONValue.decodeObject(from: Data(str.utf8))
+                    } else {
+                        args = nil
+                    }
+                    inspectCall(name: name, arguments: args)
+                }
+            }
+            if let blocks = message["content"]?.arrayValue {
+                for block in blocks where block["type"]?.stringValue == "tool_use" {
+                    if let name = block["name"]?.stringValue { inspectCall(name: name, arguments: block["input"]?.objectValue) }
+                }
+            }
+            if let parts = message["parts"]?.arrayValue {
+                for part in parts {
+                    if let call = part["functionCall"]?.objectValue, let name = call["name"]?.stringValue {
+                        inspectCall(name: name, arguments: call["args"]?.objectValue)
+                    }
+                }
+            }
+        }
+        return paths
+    }
+
+    private static func extractToolErrorCount(from messages: ArraySlice<[String: JSONValue]>) -> Int {
+        var count = 0
+        for message in messages {
+            if message["role"]?.stringValue == "tool", let content = message["content"]?.stringValue,
+                content.hasPrefix("Tool error:")
+            {
+                count += 1
+            } else if message["role"]?.stringValue == "user", let blocks = message["content"]?.arrayValue {
+                for block in blocks where block["type"]?.stringValue == "tool_result" {
+                    if block["content"]?.stringValue?.hasPrefix("Tool error:") == true { count += 1 }
+                }
+            } else if message["role"]?.stringValue == "user", let parts = message["parts"]?.arrayValue {
+                for part in parts {
+                    if part["functionResponse"]?["response"]?["result"]?.stringValue?.hasPrefix("Tool error:") == true {
+                        count += 1
+                    }
+                }
+            }
+        }
+        return count
     }
 
     static func compactMessages(_ messages: [[String: JSONValue]], contextLength: Int) -> [[String: JSONValue]] {
@@ -92,6 +166,22 @@ enum NativeToolLoop {
                     changed = true
                 }
                 if changed { result[index]["content"] = .array(blocks) }
+            } else if result[index]["role"]?.stringValue == "user", var parts = result[index]["parts"]?.arrayValue {
+                var changed = false
+                for partIndex in parts.indices where total > characterBudget {
+                    guard var obj = parts[partIndex].objectValue, var fnResp = obj["functionResponse"]?.objectValue,
+                        var responseObj = fnResp["response"]?.objectValue, let content = responseObj["result"]?.stringValue,
+                        content.count > 256
+                    else { continue }
+                    let compacted = String(content.prefix(200)) + "\n[earlier tool output compacted]"
+                    total -= content.count - compacted.count
+                    responseObj["result"] = .string(compacted)
+                    fnResp["response"] = .object(responseObj)
+                    obj["functionResponse"] = .object(fnResp)
+                    parts[partIndex] = .object(obj)
+                    changed = true
+                }
+                if changed { result[index]["parts"] = .array(parts) }
             }
         }
 
@@ -102,23 +192,39 @@ enum NativeToolLoop {
         // Avoid splitting an assistant+tool_result pair at the tail boundary.
         while middleEnd > middleStart && isToolResultMessage(result[middleEnd]) { middleEnd -= 1 }
         var droppedGroups = 0
+        var droppedMessages: [[String: JSONValue]] = []
         while total > characterBudget && middleStart < middleEnd {
             var groupEnd = middleStart + 1
             while groupEnd < middleEnd && isToolResultMessage(result[groupEnd]) { groupEnd += 1 }
-            let removedChars = result[middleStart..<groupEnd].reduce(0) { $0 + messageCharacterCount($1) }
+            let slice = result[middleStart..<groupEnd]
+            let removedChars = slice.reduce(0) { $0 + messageCharacterCount($1) }
+            droppedMessages.append(contentsOf: slice)
             result.removeSubrange(middleStart..<groupEnd)
             middleEnd -= (groupEnd - middleStart)
             total -= removedChars
             droppedGroups += 1
         }
         if droppedGroups > 0 {
-            // Only insert a summary note for OpenAI/Ollama histories (system role present) to avoid alternating-role violations in Anthropic.
+            let touched = extractTouchedFiles(from: droppedMessages[...])
+            let errorCount = extractToolErrorCount(from: droppedMessages[...])
+            var details: [String] = []
+            if !touched.isEmpty { details.append("files touched: \(touched.prefix(12).joined(separator: ", "))") }
+            if errorCount > 0 { details.append("tool errors encountered: \(errorCount)") }
+            let detailSuffix = details.isEmpty ? "" : "; " + details.joined(separator: "; ")
+            let summaryNote = "[\(droppedGroups) earlier turn(s) omitted to stay within context budget\(detailSuffix)]"
             if result.first?["role"]?.stringValue == "system" {
-                let marker: [String: JSONValue] = [
-                    "role": "system",
-                    "content": .string("[\(droppedGroups) earlier turn(s) omitted to stay within context budget]"),
-                ]
+                let marker: [String: JSONValue] = ["role": "system", "content": .string(summaryNote)]
                 result.insert(marker, at: protectedHead)
+            } else if var headUser = result.first, headUser["role"]?.stringValue == "user" {
+                // Keep alternating user/assistant roles valid for Anthropic/Gemini by annotating the head user message.
+                if let text = headUser["content"]?.stringValue {
+                    headUser["content"] = .string(text + "\n\n" + summaryNote)
+                    result[0] = headUser
+                } else if var parts = headUser["parts"]?.arrayValue {
+                    parts.append(.object(["text": .string("\n\n" + summaryNote)]))
+                    headUser["parts"] = .array(parts)
+                    result[0] = headUser
+                }
             }
         }
         return result
@@ -191,6 +297,7 @@ enum NativeToolLoop {
     static func run(
         provider: String, prompt: String, cwd: URL, timeout: TimeInterval, maxTurns: Int, contextLength: Int,
         configuration: Configuration, includeSystemMessageInHistory: Bool = true,
+        initialUserMessage: [String: JSONValue]? = nil,
         sendTurn: (_ messages: [[String: JSONValue]], _ tools: [WorkspaceToolSchema], _ remaining: TimeInterval) async throws ->
             TurnResponse, formatToolResults: (_ results: [(call: ToolCall, output: String)]) -> [[String: JSONValue]]
     ) async throws -> CommandResult {
@@ -198,14 +305,19 @@ enum NativeToolLoop {
         let tools = WorkspaceTools(
             root: cwd, protectedPaths: configuration.workspace.protectedPaths, deadline: deadline,
             mode: configuration.workspace.mode)
+        let firstUser = initialUserMessage ?? ["role": "user", "content": .string(prompt)]
         var messages: [[String: JSONValue]] =
-            includeSystemMessageInHistory
-            ? [["role": "system", "content": .string(systemPrompt)], ["role": "user", "content": .string(prompt)]]
-            : [["role": "user", "content": .string(prompt)]]
+            includeSystemMessageInHistory ? [["role": "system", "content": .string(systemPrompt)], firstUser] : [firstUser]
         var totalInputTokens = 0
         var totalOutputTokens = 0
+        var totalCachedInputTokens = 0
         var turns = 0
         var transcriptLines: [String] = ["Provider: \(provider)"]
+        func currentUsage() -> TokenUsage {
+            TokenUsage(
+                inputTokens: totalInputTokens, outputTokens: totalOutputTokens, turns: turns,
+                cachedInputTokens: totalCachedInputTokens > 0 ? totalCachedInputTokens : nil)
+        }
         do {
             for _ in 0..<maxTurns {
                 try tools.checkBudget()
@@ -216,6 +328,7 @@ enum NativeToolLoop {
                 turns += 1
                 totalInputTokens += turn.inputTokens ?? 0
                 totalOutputTokens += turn.outputTokens ?? 0
+                totalCachedInputTokens += turn.cachedInputTokens ?? 0
                 messages.append(turn.assistantMessage)
                 transcriptLines.append("=== Turn \(turns) (in: \(turn.inputTokens ?? 0), out: \(turn.outputTokens ?? 0)) ===")
                 if let text = turn.content, !text.isEmpty {
@@ -227,9 +340,8 @@ enum NativeToolLoop {
                         throw AgentError.message("\(provider) returned neither tool calls nor a final response")
                     }
                     ExecutionContext.onOutput?("[\(provider) turn \(turns)] completed\n")
-                    let usage = TokenUsage(inputTokens: totalInputTokens, outputTokens: totalOutputTokens, turns: turns)
                     return CommandResult(
-                        status: 0, output: content, timedOut: false, usage: usage,
+                        status: 0, output: content, timedOut: false, usage: currentUsage(),
                         transcript: transcriptLines.joined(separator: "\n"))
                 }
                 guard turn.toolCalls.count <= 16 else {
@@ -242,17 +354,15 @@ enum NativeToolLoop {
                 }
                 messages.append(contentsOf: formatToolResults(results))
             }
-            let usage = TokenUsage(inputTokens: totalInputTokens, outputTokens: totalOutputTokens, turns: turns)
             transcriptLines.append("Status: exceeded max turns (\(maxTurns))")
             return CommandResult(
                 status: 1, output: "\(provider) exceeded max turns (\(maxTurns)) without finishing", timedOut: false,
-                usage: usage, transcript: transcriptLines.joined(separator: "\n"))
+                usage: currentUsage(), transcript: transcriptLines.joined(separator: "\n"))
         } catch {
             if ProcessInfo.processInfo.systemUptime >= deadline {
-                let usage = TokenUsage(inputTokens: totalInputTokens, outputTokens: totalOutputTokens, turns: turns)
                 transcriptLines.append("Status: timed out")
                 return CommandResult(
-                    status: 1, output: "\(provider) iteration timed out", timedOut: true, usage: usage,
+                    status: 1, output: "\(provider) iteration timed out", timedOut: true, usage: currentUsage(),
                     transcript: transcriptLines.joined(separator: "\n"))
             }
             throw error

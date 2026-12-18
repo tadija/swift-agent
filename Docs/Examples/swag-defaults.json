@@ -15,6 +15,9 @@
     "sandbox": "off",
     "sandboxImage": null,
     "sandboxEnv": [],
+    "sandboxWritablePaths": [],
+    "sandboxMemory": null,
+    "sandboxCPUs": null,
     "protectedPaths": [],
     "inventorySkips": null,
     "secretAllowlist": []
@@ -43,21 +46,35 @@
       "model": null,
       "host": "http://127.0.0.1:11434",
       "maxTurns": 40,
-      "contextLength": 32768
+      "contextLength": 32768,
+      "temperature": null
     },
     "openai": {
       "model": null,
       "baseURL": "https://api.openai.com/v1",
       "apiKeyEnv": "OPENAI_API_KEY",
       "maxTurns": 40,
-      "contextLength": 32768
+      "contextLength": 32768,
+      "temperature": null,
+      "headers": {}
     },
     "anthropic": {
       "model": null,
       "baseURL": "https://api.anthropic.com/v1",
       "apiKeyEnv": "ANTHROPIC_API_KEY",
       "maxTurns": 40,
-      "contextLength": 65536
+      "contextLength": 65536,
+      "temperature": null,
+      "headers": {}
+    },
+    "gemini": {
+      "model": null,
+      "baseURL": "https://generativelanguage.googleapis.com/v1beta",
+      "apiKeyEnv": "GEMINI_API_KEY",
+      "maxTurns": 40,
+      "contextLength": 65536,
+      "temperature": null,
+      "headers": {}
     }
   },
   "harnessArgs": {},

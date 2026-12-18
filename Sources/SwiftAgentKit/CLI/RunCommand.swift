@@ -5,8 +5,8 @@ extension AgentCLI {
     static let runValueOptions: Set<String> = [
         "--format", "--reviewer", "--duration", "--until", "--mode", "--sandbox", "--action", "--forge", "--delivery",
         "--branch", "--base", "--prompt", "--instructions", "--identity", "--ollama-model", "--ollama-host", "--openai-model",
-        "--openai-host", "--openai-key-env", "--anthropic-model", "--anthropic-host", "--anthropic-key-env",
-        "--completion-criteria", "--mission", "--harness", "--count",
+        "--openai-host", "--openai-key-env", "--anthropic-model", "--anthropic-host", "--anthropic-key-env", "--gemini-model",
+        "--gemini-host", "--gemini-key-env", "--completion-criteria", "--mission", "--harness", "--count",
     ]
 
     static func detectStructuredFormat(in arguments: [String]) -> Bool {
@@ -15,6 +15,7 @@ extension AgentCLI {
         var structured = false
         while index < normalized.count {
             let option = normalized[index]
+            if option == "--" { break }
             if option == "--format", index + 1 < normalized.count {
                 structured = normalized[index + 1] == "jsonl"
                 index += 2
@@ -51,6 +52,11 @@ extension AgentCLI {
         var index = 1
         while index < args.count {
             let option = args[index]
+            if option == "--" {
+                index += 1
+                if index < args.count { throw AgentError.message("Unexpected positional argument after '--': \(args[index])") }
+                break
+            }
             options.insert(option)
             index += 1
             if runFlags.contains(option) {
@@ -122,6 +128,9 @@ extension AgentCLI {
             case "--anthropic-model": configuration.providers.anthropic.model = value
             case "--anthropic-host": configuration.providers.anthropic.baseURL = value
             case "--anthropic-key-env": configuration.providers.anthropic.apiKeyEnv = value
+            case "--gemini-model": configuration.providers.gemini.model = value
+            case "--gemini-host": configuration.providers.gemini.baseURL = value
+            case "--gemini-key-env": configuration.providers.gemini.apiKeyEnv = value
             case "--completion-criteria": configuration.mission.completionCriteria = value
             case "--mission":
                 configuration.mission.name = value
@@ -186,9 +195,7 @@ extension AgentCLI {
                 report(
                     "Time: \(formatDuration(finished.timeIntervalSince(record.started))) (\(timings.joined(separator: ", ")))")
             }
-            if let usage = record.usage {
-                report("Usage: \(usage.turns) turn(s), \(usage.inputTokens) input / \(usage.outputTokens) output tokens")
-            }
+            if let usage = record.usage { report("Usage: \(usage.formattedSummary)") }
             if let review = record.review { report("Review [\(review.harness)]: \(review.outcome) — \(review.reason)") }
             if let detail = record.detail { report(detail) }
         }
@@ -215,6 +222,14 @@ extension AgentCLI {
         let failures = records.filter { !$0.succeeded || $0.terminal }.count
         report("")
         report("Completed \(records.count) iteration(s): \(changes) change(s), \(failures) failure(s).")
+        let usages = records.compactMap(\.usage)
+        if !usages.isEmpty {
+            let totalCached = usages.compactMap(\.cachedInputTokens).reduce(0, +)
+            let sessionUsage = TokenUsage(
+                inputTokens: usages.reduce(0) { $0 + $1.inputTokens }, outputTokens: usages.reduce(0) { $0 + $1.outputTokens },
+                turns: usages.reduce(0) { $0 + $1.turns }, cachedInputTokens: totalCached > 0 ? totalCached : nil)
+            report("Session usage: \(sessionUsage.formattedSummary).")
+        }
         reportTotal()
         if record.outcome == .completed, !record.terminal {
             report(configuration.workspace.mode == .tasks ? "Task completed." : "Mission completed.")

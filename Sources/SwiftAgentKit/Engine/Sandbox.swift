@@ -19,6 +19,31 @@ enum Sandbox {
         ".pypirc", ".docker/config.json",
     ]
 
+    private static let sensitiveKeySuffixes = [
+        "_API_KEY", "_TOKEN", "_SECRET", "_SECRET_KEY", "_PASSWORD", "_PASSWD", "_CREDENTIALS", "_PRIVATE_KEY", "_ACCESS_KEY",
+    ]
+    private static let sensitiveKeyPrefixes = [
+        "AWS_", "OPENAI_", "ANTHROPIC_", "GEMINI_", "GOOGLE_API_", "GH_TOKEN", "GITHUB_TOKEN", "GITLAB_TOKEN", "GLAB_TOKEN",
+        "NPM_TOKEN", "PYPI_TOKEN", "SLACK_TOKEN", "STRIPE_",
+    ]
+    private static let sensitiveExactKeys: Set<String> = ["API_KEY", "AUTH_TOKEN", "SECRET_KEY", "DATABASE_URL"]
+
+    static func isSensitiveEnvironmentKey(_ key: String) -> Bool {
+        let upper = key.uppercased()
+        if sensitiveExactKeys.contains(upper) { return true }
+        if sensitiveKeySuffixes.contains(where: { upper.hasSuffix($0) }) { return true }
+        if sensitiveKeyPrefixes.contains(where: { upper.hasPrefix($0) }) { return true }
+        return false
+    }
+
+    /// Remove sensitive environment variables unless explicitly allowlisted via `workspace.sandboxEnv`.
+    static func scrubbedEnvironment(
+        from base: [String: String] = ProcessInfo.processInfo.environment, allowlist: [String] = []
+    ) -> [String: String] {
+        let allowed = Set(allowlist)
+        return base.filter { key, _ in allowed.contains(key) || !isSensitiveEnvironmentKey(key) }
+    }
+
     private static func escapeSBPL(_ path: String) -> String {
         path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
     }
@@ -34,6 +59,15 @@ enum Sandbox {
 
     static func defaultDeniedReadPaths(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [URL] {
         defaultDeniedHomeEntries.map { home.appendingPathComponent($0) }
+    }
+
+    static func resolveWritablePaths(_ paths: [String], home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [URL] {
+        paths.compactMap { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("~/") { return home.appendingPathComponent(String(trimmed.dropFirst(2))).standardizedFileURL }
+            if trimmed.hasPrefix("/") { return URL(fileURLWithPath: trimmed).standardizedFileURL }
+            return nil
+        }
     }
 
     static func macOSProfile(
@@ -129,14 +163,22 @@ enum Sandbox {
 
     static func containerArguments(
         executable: String, arguments: [String], workspace: URL, image: String, denyNetwork: Bool = false,
-        extraMounts: [(host: URL, container: String)] = [], forwardedEnv: [String] = []
+        extraMounts: [(host: URL, container: String)] = [], forwardedEnv: [String] = [], pidsLimit: Int? = 256,
+        memory: String? = nil, cpus: String? = nil
     ) -> [String] {
         let resolvedWorkspace = workspace.standardizedFileURL.resolvingSymlinksInPath().path
-        var args = ["run", "--rm", "-i", "-v", "\(resolvedWorkspace):/workspace", "-w", "/workspace"]
+        var args = [
+            "run", "--rm", "-i", "--cap-drop=ALL", "--security-opt=no-new-privileges", "-v", "\(resolvedWorkspace):/workspace",
+            "-w", "/workspace",
+        ]
+        if let pidsLimit, pidsLimit > 0 { args += ["--pids-limit", String(pidsLimit)] }
+        if let memory, !memory.isEmpty { args += ["--memory", memory] }
+        if let cpus, !cpus.isEmpty { args += ["--cpus", cpus] }
         var mountedPaths: Set<String> = [resolvedWorkspace]
         for gitMount in linkedGitDirectories(for: workspace) {
             let path = gitMount.path
-            if mountedPaths.insert(path).inserted { args += ["-v", "\(path):\(path)"] }
+            // Mount host Git metadata read-only so containerized code can inspect history/diffs without mutating hooks or refs.
+            if mountedPaths.insert(path).inserted { args += ["-v", "\(path):\(path):ro"] }
         }
         for mount in extraMounts {
             let hostPath = mount.host.standardizedFileURL.resolvingSymlinksInPath().path
@@ -178,18 +220,21 @@ enum Sandbox {
                 runtime,
                 containerArguments(
                     executable: executable, arguments: arguments, workspace: workspace, image: image, denyNetwork: denyNetwork,
-                    extraMounts: containerMounts, forwardedEnv: forwardedEnv ?? ExecutionContext.sandboxEnv)
+                    extraMounts: containerMounts, forwardedEnv: forwardedEnv ?? ExecutionContext.sandboxEnv,
+                    memory: ExecutionContext.sandboxMemory, cpus: ExecutionContext.sandboxCPUs)
             )
         case .workspace, .strict:
             let readDenylist = deniedReadPaths ?? (mode == .strict ? defaultDeniedReadPaths() : [])
             let blockNetwork = denyNetwork && mode == .strict
+            let configuredWritable = resolveWritablePaths(ExecutionContext.sandboxWritablePaths)
+            let writable = extraWritablePaths + configuredWritable
             #if os(macOS)
                 let sandboxExec = "/usr/bin/sandbox-exec"
                 guard FileManager.default.isExecutableFile(atPath: sandboxExec) else {
                     throw AgentError.message("Workspace sandbox requires /usr/bin/sandbox-exec on macOS")
                 }
                 let profile = macOSProfile(
-                    workspace: workspace, extraWritablePaths: extraWritablePaths, allowTempDirectory: allowTempDirectory,
+                    workspace: workspace, extraWritablePaths: writable, allowTempDirectory: allowTempDirectory,
                     deniedReadPaths: readDenylist, denyNetwork: blockNetwork)
                 return (sandboxExec, ["-p", profile, executable] + arguments)
             #elseif os(Linux)
@@ -199,9 +244,8 @@ enum Sandbox {
                 return (
                     bwrap,
                     linuxArguments(
-                        executable: executable, arguments: arguments, workspace: workspace,
-                        extraWritablePaths: extraWritablePaths, allowTempDirectory: allowTempDirectory,
-                        deniedReadPaths: readDenylist, denyNetwork: blockNetwork)
+                        executable: executable, arguments: arguments, workspace: workspace, extraWritablePaths: writable,
+                        allowTempDirectory: allowTempDirectory, deniedReadPaths: readDenylist, denyNetwork: blockNetwork)
                 )
             #else
                 throw AgentError.message("Workspace sandbox is not supported on this platform")

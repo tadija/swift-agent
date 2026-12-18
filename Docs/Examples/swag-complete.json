@@ -1,6 +1,6 @@
 {
   // Executor harness: null (auto-detect), a single name, or an array to rotate.
-  // Built-ins: codex, claude, pi, opencode, agy, copilot, ollama, openai, anthropic, or any key in "tools".
+  // Built-ins: codex, claude, pi, opencode, agy, copilot, ollama, openai, anthropic, gemini, or any key in "tools".
   "executor": ["codex", "claude"],
   // Optional independent reviewer: null (disabled), a built-in/provider name, or a key in "tools".
   "reviewer": "agy",
@@ -30,10 +30,17 @@
     "sandbox": "workspace",
     // Container image used when workspace.sandbox is "container" (null otherwise).
     "sandboxImage": "swift:6.1",
-    // Host environment variable names forwarded into container sandboxes via `-e NAME`.
+    // Host environment variable names forwarded into container sandboxes via `-e NAME` (and kept when scrubbing OS sandboxes).
     "sandboxEnv": [
       "OPENAI_API_KEY"
     ],
+    // Extra absolute or `~/` paths writable inside `workspace` and `strict` OS sandboxes (e.g. build caches).
+    "sandboxWritablePaths": [
+      "~/.cache"
+    ],
+    // Optional container memory and CPU limits (e.g. "4g", "2") used when workspace.sandbox is "container".
+    "sandboxMemory": "4g",
+    "sandboxCPUs": "2",
     // Extra glob patterns that cannot be modified by the agent.
     "protectedPaths": [
       "vendor/*"
@@ -80,21 +87,37 @@
       "model": "qwen2.5-coder",
       "host": "http://127.0.0.1:11434",
       "maxTurns": 40,
-      "contextLength": 32768
+      "contextLength": 32768,
+      "temperature": 0.2
     },
     "openai": {
       "model": "gpt-4.1",
       "baseURL": "https://api.openai.com/v1",
       "apiKeyEnv": "OPENAI_API_KEY",
       "maxTurns": 40,
-      "contextLength": 32768
+      "contextLength": 32768,
+      "temperature": 0.2,
+      "headers": {
+        "X-Title": "SwiftAgent"
+      }
     },
     "anthropic": {
       "model": "claude-sonnet-4-5",
       "baseURL": "https://api.anthropic.com/v1",
       "apiKeyEnv": "ANTHROPIC_API_KEY",
       "maxTurns": 40,
-      "contextLength": 65536
+      "contextLength": 65536,
+      "temperature": 0.2,
+      "headers": {}
+    },
+    "gemini": {
+      "model": "gemini-2.5-pro",
+      "baseURL": "https://generativelanguage.googleapis.com/v1beta",
+      "apiKeyEnv": "GEMINI_API_KEY",
+      "maxTurns": 40,
+      "contextLength": 65536,
+      "temperature": 0.2,
+      "headers": {}
     }
   },
   // Optional extra arguments appended to built-in CLI harnesses or the "reviewer" (supports --model for native providers too).

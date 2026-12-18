@@ -104,6 +104,12 @@ final class CLIHelpTests: XCTestCase {
             for: "history", agent: .generic, sourceUpdateEnabled: true, scaffoldingEnabled: true, help: CLIHelp())
         XCTAssertTrue(historyHelp.contains("--prune N"))
 
+        let logsHelp = AgentCLI.commandHelpText(
+            for: "logs", agent: .generic, sourceUpdateEnabled: true, scaffoldingEnabled: true, help: CLIHelp())
+        XCTAssertTrue(logsHelp.contains("--tail N"))
+        XCTAssertTrue(logsHelp.contains("--checks"))
+        XCTAssertEqual(AgentCLI.helpTarget(for: ["logs", "--help"]), "logs")
+
         let doctorHelp = AgentCLI.commandHelpText(
             for: "doctor", agent: .generic, sourceUpdateEnabled: true, scaffoldingEnabled: true, help: CLIHelp())
         XCTAssertTrue(doctorHelp.contains("--check"))
@@ -124,6 +130,7 @@ final class CLIHelpTests: XCTestCase {
         XCTAssertEqual(
             CLIOptions.normalize(["run", "--count=3", "--format=jsonl", "--verbose"]),
             ["run", "--count", "3", "--format", "jsonl", "--verbose"])
+        XCTAssertEqual(CLIOptions.normalize(["run", "--", "--count=3"]), ["run", "--", "--count=3"])
         let extracted = try CLIOptions.extractFormat(from: ["--limit=5", "--format=json"])
         XCTAssertEqual(extracted.format, .json)
         XCTAssertEqual(extracted.remaining, ["--limit", "5"])
@@ -176,5 +183,43 @@ final class CLIHelpTests: XCTestCase {
             ).contains("--dry-run"))
         XCTAssertEqual(AgentCLI.helpTarget(for: ["schedule", "status", "--help"]), "schedule")
         XCTAssertEqual(AgentCLI.helpTarget(for: ["schedule", "logs", "--help"]), "schedule")
+
+        // Verify option-value completions are emitted across all supported shells.
+        for shell in ShellCompletion.Shell.allCases {
+            let script = ShellCompletion.generate(for: shell, executable: "swag", sourceUpdateEnabled: true)
+            for value in ["container", "strict", "boy-scout", "gitlab", "jsonl"] {
+                XCTAssertTrue(script.contains(value), "\(shell) missing option value \(value)")
+            }
+        }
+    }
+
+    func testScheduleAddSupportsExpandedRunFlags() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let workspace = root.appendingPathComponent("workspace")
+        let data = root.appendingPathComponent("data")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let scheduler = try Scheduler(dataDirectory: data, agent: .generic)
+        let schedule = try scheduler.add(
+            repository: workspace, executable: "/usr/local/bin/swag", at: "03:00", duration: "2h", days: "weekdays",
+            mission: "boy-scout", count: 4, mode: .standard, delivery: .git, harness: "codex,claude", reviewer: "agy",
+            sandbox: .strict, action: .pr, forge: .gitlab, branch: "auto/night", base: "main",
+            instructions: "Keep edits minimal.", yolo: true, skipChecks: true)
+        XCTAssertEqual(schedule.reviewer, "agy")
+        XCTAssertEqual(schedule.sandbox, .strict)
+        XCTAssertEqual(schedule.action, .pr)
+        XCTAssertEqual(schedule.forge, .gitlab)
+        XCTAssertEqual(schedule.branch, "auto/night")
+        XCTAssertEqual(schedule.base, "main")
+        XCTAssertEqual(schedule.instructions, "Keep edits minimal.")
+        XCTAssertEqual(schedule.yolo, true)
+        XCTAssertEqual(schedule.skipChecks, true)
+
+        let script = try String(contentsOf: scheduler.directory.appendingPathComponent(schedule.id + ".sh"), encoding: .utf8)
+        for expected in [
+            "--reviewer 'agy'", "--sandbox 'strict'", "--action 'pr'", "--forge 'gitlab'", "--branch 'auto/night'",
+            "--base 'main'", "--instructions 'Keep edits minimal.'", "--yolo", "--skip-checks",
+        ] { XCTAssertTrue(script.contains(expected), "Missing \(expected) in:\n\(script)") }
     }
 }

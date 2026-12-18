@@ -33,9 +33,9 @@ extension AgentCLI {
         print("Created \(destination.path)")
     }
 
-    static func stopCommand(args: [String], directory: URL, runner: Runner) throws {
+    static func stopCommand(args: [String], directory: URL, runner: Runner) async throws {
         guard args.count == 1 else { throw AgentError.message("stop takes no options") }
-        try runner.stop(at: directory)
+        try await runner.stopAsync(at: directory)
         print("Cancellation requested.")
     }
 
@@ -59,12 +59,12 @@ extension AgentCLI {
         print("\(verb) \(report.removedWorktrees.count) worktree(s) and \(report.removedArtifacts.count) staging artifact(s).")
     }
 
-    static func taskCommand(args rawArgs: [String], directory: URL, agent: AgentDefinition) throws {
+    static func taskCommand(args rawArgs: [String], directory: URL, agent: AgentDefinition) async throws {
         let args = CLIOptions.normalize(rawArgs)
         guard args.count >= 2, ["list", "add", "retry", "skip"].contains(args[1]) else {
             throw AgentError.message("Use task list [--format json], task add TITLE [--body TEXT], task retry, or task skip")
         }
-        let workspace = try Workspace(at: directory)
+        let workspace = try await Workspace.open(at: directory)
         let configuration = try Configuration.load(workspace: workspace, agent: agent)
         switch args[1] {
         case "list":
@@ -210,13 +210,30 @@ extension AgentCLI {
             var delivery: Delivery?
             var harness: String?
             var envFile: String?
+            var reviewer: String?
+            var sandbox: SandboxMode?
+            var action: GitAction?
+            var forge: GitForge?
+            var branch: String?
+            var base: String?
+            var instructions: String?
+            var yolo = false
+            var skipChecks = false
             var index = 2
             while index < args.count {
                 let option = args[index]
                 index += 1
+                if option == "--yolo" {
+                    yolo = true
+                    continue
+                }
+                if option == "--skip-checks" {
+                    skipChecks = true
+                    continue
+                }
                 guard index < args.count else {
                     throw AgentError.message(
-                        "Use schedule add --at HH:MM --duration 4h [--days DAYS] [--mission NAME] [--count N] [--mode MODE] [--delivery DELIVERY] [--harness NAME] [--env-file PATH]"
+                        "Use schedule add --at HH:MM --duration 4h [--days DAYS] [--mission NAME] [--count N] [--mode MODE] [--delivery DELIVERY] [--action ACTION] [--forge FORGE] [--branch NAME] [--base REV] [--harness NAME] [--reviewer NAME] [--sandbox MODE] [--instructions TEXT] [--yolo] [--skip-checks] [--env-file PATH]"
                     )
                 }
                 let value = args[index]
@@ -241,7 +258,26 @@ extension AgentCLI {
                         throw AgentError.message("--delivery must be local or git")
                     }
                     delivery = parsed
+                case "--action":
+                    guard let parsed = GitAction(rawValue: value) else {
+                        throw AgentError.message("--action must be commit, push, or pr")
+                    }
+                    action = parsed
+                case "--forge":
+                    guard let parsed = GitForge(rawValue: value) else {
+                        throw AgentError.message("--forge must be auto, github, or gitlab")
+                    }
+                    forge = parsed
+                case "--sandbox":
+                    guard let parsed = SandboxMode(rawValue: value) else {
+                        throw AgentError.message("--sandbox must be off, workspace, strict, or container")
+                    }
+                    sandbox = parsed
+                case "--branch": branch = value
+                case "--base": base = value
+                case "--instructions": instructions = value
                 case "--harness": harness = value
+                case "--reviewer": reviewer = value
                 case "--env-file": envFile = value
                 default: throw AgentError.message("Unknown schedule option: \(option)")
                 }
@@ -251,9 +287,11 @@ extension AgentCLI {
                     "Use schedule add --at HH:MM --duration 4h, schedule list, schedule status [ID], schedule logs ID, schedule install ID, schedule uninstall ID, or schedule remove ID"
                 )
             }
-            let schedule = try scheduler.add(
+            let schedule = try await scheduler.addAsync(
                 repository: directory, executable: executable, at: at, duration: duration, days: days, mission: mission,
-                count: count, mode: mode, delivery: delivery, harness: harness, envFile: envFile)
+                count: count, mode: mode, delivery: delivery, harness: harness, envFile: envFile, reviewer: reviewer,
+                sandbox: sandbox, action: action, forge: forge, branch: branch, base: base, instructions: instructions,
+                yolo: yolo, skipChecks: skipChecks)
             print(
                 "Created \(schedule.id) in \(scheduler.directory.path). Run '\(agent.executableName) schedule install \(schedule.id)' to activate it, or invoke its .sh manually."
             )

@@ -7,7 +7,7 @@ your-agent / swag ─── SwiftAgentKit ─── ProcessSupport (C)
 `SwiftAgentKit` provides the engine and CLI APIs through one library product and
 one `import SwiftAgentKit`. The module contains the execution engine, product tooling and reusable CLI.
 
-The engine handles the workspace lifecycle, harnesses, native Ollama, OpenAI, and Anthropic tool loops,
+The engine handles the workspace lifecycle, harnesses, native Ollama, OpenAI, Anthropic, and Gemini tool loops,
 processes, checks, commits, limits, history, recovery, and schedules. The CLI
 handles parsing, terminal output, signal installation and return codes. Executables own process exit. `AgentProductPlugin` provides embedded
 missions and typed product metadata. The library depends only on Foundation,

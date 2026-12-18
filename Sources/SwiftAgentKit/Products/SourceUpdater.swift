@@ -153,6 +153,27 @@ public struct SourceUpdater {
         onProgress("Installed \(version) (source \(revision)) at \(target.path)")
     }
 
+    private func createStagingDirectory() throws -> (temporary: URL, source: URL) {
+        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("swag-update-" + UUID().uuidString)
+        try FileManager.default.createDirectory(
+            at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        return (temporary, temporary.appendingPathComponent("source"))
+    }
+
+    private func cloneArguments(to source: URL) -> [String] {
+        ["git", "clone", "--no-checkout", "--", configuration.repository, source.path]
+    }
+    private var fetchArguments: [String] { ["git", "fetch", "--", "origin", configuration.reference] }
+    private static let resolveRevisionArguments = ["git", "rev-parse", "--verify", "--end-of-options", "FETCH_HEAD^{commit}"]
+    private var buildArguments: [String] { ["swift", "build", "-c", "release", "--product", agent.executableName] }
+    private static let binPathArguments = ["swift", "build", "-c", "release", "--show-bin-path"]
+
+    private static func validateRevision(_ revision: String) throws {
+        guard revision.range(of: "^[0-9a-f]{40}([0-9a-f]{24})?$", options: .regularExpression) != nil else {
+            throw AgentError.message("Git returned an invalid source revision")
+        }
+    }
+
     // Process seam keeps failure and filesystem tests deterministic without network access.
     func update(
         executable: URL, onProgress: (String) -> Void = { _ in }, replace: (String, String) -> Int32 = { rename($0, $1) },
@@ -164,30 +185,25 @@ public struct SourceUpdater {
             _ = flock(lock, LOCK_UN)
             close(lock)
         }
-        let files = FileManager.default
-        let temporary = files.temporaryDirectory.appendingPathComponent("swag-update-" + UUID().uuidString)
-        try files.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? files.removeItem(at: temporary) }
-        let source = temporary.appendingPathComponent("source")
+        let (temporary, source) = try createStagingDirectory()
+        defer { try? FileManager.default.removeItem(at: temporary) }
         func checked(_ arguments: [String], at directory: URL) throws -> String {
             try Self.checkCancellation()
             return try Self.verifyOutput(try run(arguments, directory), arguments: arguments)
         }
         onProgress("Fetching \(agent.name) source (\(configuration.reference))…")
-        _ = try checked(["git", "clone", "--no-checkout", "--", configuration.repository, source.path], at: temporary)
+        _ = try checked(cloneArguments(to: source), at: temporary)
         // Fetch the configured ref explicitly; non-default branches must not depend on local tracking refs.
-        _ = try checked(["git", "fetch", "--", "origin", configuration.reference], at: source)
+        _ = try checked(fetchArguments, at: source)
         // Resolve exactly what was fetched; the clone's local branches and tags are never consulted.
-        let revision = try checked(["git", "rev-parse", "--verify", "--end-of-options", "FETCH_HEAD^{commit}"], at: source)
-        guard revision.range(of: "^[0-9a-f]{40}([0-9a-f]{24})?$", options: .regularExpression) != nil else {
-            throw AgentError.message("Git returned an invalid source revision")
-        }
+        let revision = try checked(Self.resolveRevisionArguments, at: source)
+        try Self.validateRevision(revision)
         _ = try checked(["git", "checkout", "--detach", revision], at: source)
         onProgress("Building release product \(agent.executableName)…")
-        _ = try checked(["swift", "build", "-c", "release", "--product", agent.executableName], at: source)
-        let buildPath = try checked(["swift", "build", "-c", "release", "--show-bin-path"], at: source)
+        _ = try checked(buildArguments, at: source)
+        let buildPath = try checked(Self.binPathArguments, at: source)
         let staged = try stageBuiltArtifact(buildPath: buildPath, target: target)
-        defer { try? files.removeItem(at: staged) }
+        defer { try? FileManager.default.removeItem(at: staged) }
         let version = try checked([staged.path, "--version"], at: temporary)
         try verifyAndReplace(
             version: version, revision: revision, staged: staged, target: target, replace: replace, onProgress: onProgress)
@@ -203,29 +219,23 @@ public struct SourceUpdater {
             _ = flock(lock, LOCK_UN)
             close(lock)
         }
-        let files = FileManager.default
-        let temporary = files.temporaryDirectory.appendingPathComponent("swag-update-" + UUID().uuidString)
-        try files.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? files.removeItem(at: temporary) }
-        let source = temporary.appendingPathComponent("source")
+        let (temporary, source) = try createStagingDirectory()
+        defer { try? FileManager.default.removeItem(at: temporary) }
         func checked(_ arguments: [String], at directory: URL) async throws -> String {
             try Self.checkCancellation()
             return try Self.verifyOutput(try await run(arguments, directory), arguments: arguments)
         }
         onProgress("Fetching \(agent.name) source (\(configuration.reference))…")
-        _ = try await checked(["git", "clone", "--no-checkout", "--", configuration.repository, source.path], at: temporary)
-        _ = try await checked(["git", "fetch", "--", "origin", configuration.reference], at: source)
-        let revision = try await checked(
-            ["git", "rev-parse", "--verify", "--end-of-options", "FETCH_HEAD^{commit}"], at: source)
-        guard revision.range(of: "^[0-9a-f]{40}([0-9a-f]{24})?$", options: .regularExpression) != nil else {
-            throw AgentError.message("Git returned an invalid source revision")
-        }
+        _ = try await checked(cloneArguments(to: source), at: temporary)
+        _ = try await checked(fetchArguments, at: source)
+        let revision = try await checked(Self.resolveRevisionArguments, at: source)
+        try Self.validateRevision(revision)
         _ = try await checked(["git", "checkout", "--detach", revision], at: source)
         onProgress("Building release product \(agent.executableName)…")
-        _ = try await checked(["swift", "build", "-c", "release", "--product", agent.executableName], at: source)
-        let buildPath = try await checked(["swift", "build", "-c", "release", "--show-bin-path"], at: source)
+        _ = try await checked(buildArguments, at: source)
+        let buildPath = try await checked(Self.binPathArguments, at: source)
         let staged = try stageBuiltArtifact(buildPath: buildPath, target: target)
-        defer { try? files.removeItem(at: staged) }
+        defer { try? FileManager.default.removeItem(at: staged) }
         let version = try await checked([staged.path, "--version"], at: temporary)
         try verifyAndReplace(
             version: version, revision: revision, staged: staged, target: target, replace: replace, onProgress: onProgress)

@@ -331,6 +331,29 @@ struct StateStore {
         } catch { return nil }
     }
 
+    func record(matchingID prefix: String) throws -> Record {
+        let trimmed = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("/"), !trimmed.contains("..") else {
+            throw AgentError.message("Invalid iteration ID: \(prefix)")
+        }
+        let entries = try loadAndReconcileIndex(persist: false).values
+        let exact = entries.filter { $0.id == trimmed }
+        let matched = exact.isEmpty ? entries.filter { $0.id.hasPrefix(trimmed) } : exact
+        guard !matched.isEmpty else { throw AgentError.message("No iteration matching ID '\(trimmed)'") }
+        guard matched.count == 1 else {
+            let ids = matched.map(\.id).sorted().prefix(5).joined(separator: ", ")
+            throw AgentError.message("Ambiguous iteration ID '\(trimmed)'; matches: \(ids)")
+        }
+        let url = directory.appendingPathComponent(matched[0].filename)
+        return try JSONDecoder().decode(Record.self, from: Data(contentsOf: url))
+    }
+
+    func loadLog(for record: Record) throws -> String? {
+        let url = record.logPath.map { URL(fileURLWithPath: $0) } ?? directory.appendingPathComponent(record.id + ".log")
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return try String(contentsOf: url, encoding: .utf8)
+    }
+
     func save(_ record: Record, updateIndex: Bool = false) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

@@ -182,8 +182,12 @@ struct CommandAdapter: HarnessAdapter {
             let input = source["input_tokens"]?.intValue ?? source["prompt_tokens"]?.intValue
             let output = source["output_tokens"]?.intValue ?? source["completion_tokens"]?.intValue
             guard input != nil || output != nil else { return nil }
+            let cached =
+                source["cache_read_input_tokens"]?.intValue ?? source["cached_input_tokens"]?.intValue
+                ?? source["prompt_tokens_details"]?["cached_tokens"]?.intValue
             let turns = container["num_turns"]?.intValue ?? container["turns"]?.intValue ?? 1
-            return TokenUsage(inputTokens: input ?? 0, outputTokens: output ?? 0, turns: max(1, turns))
+            return TokenUsage(
+                inputTokens: input ?? 0, outputTokens: output ?? 0, turns: max(1, turns), cachedInputTokens: cached)
         }
         for candidate in [stdout, stderr] where !candidate.isEmpty {
             let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -202,9 +206,7 @@ struct CommandAdapter: HarnessAdapter {
             }
         }
         let combined = stderr + "\n" + stdout
-        let pattern = try! NSRegularExpression(
-            pattern: #"(?i)(?:input|prompt)[ _]tokens[:=\s]+([0-9,]+).*?(?:output|completion)[ _]tokens[:=\s]+([0-9,]+)"#)
-        if let match = pattern.firstMatch(in: combined, range: NSRange(combined.startIndex..., in: combined)),
+        if let match = Self.usageSummaryPattern.firstMatch(in: combined, range: NSRange(combined.startIndex..., in: combined)),
             let inRange = Range(match.range(at: 1), in: combined), let outRange = Range(match.range(at: 2), in: combined),
             let input = Int(combined[inRange].replacingOccurrences(of: ",", with: "")),
             let output = Int(combined[outRange].replacingOccurrences(of: ",", with: ""))
@@ -213,6 +215,9 @@ struct CommandAdapter: HarnessAdapter {
         }
         return nil
     }
+
+    private static let usageSummaryPattern = try! NSRegularExpression(
+        pattern: #"(?i)(?:input|prompt)[ _]tokens[:=\s]+([0-9,]+).*?(?:output|completion)[ _]tokens[:=\s]+([0-9,]+)"#)
 }
 
 public enum Harnesses {
@@ -223,6 +228,7 @@ public enum Harnesses {
         var list =
             builtins(yolo: false, configuration: configuration) + [
                 OpenAIAdapter(configuration: configuration), AnthropicAdapter(configuration: configuration),
+                GeminiAdapter(configuration: configuration),
             ]
         for name in configuration.tools.keys.sorted() {
             guard let command = configuration.tools[name], (try? Configuration.validateToolCommand(command, name: name)) != nil
@@ -299,7 +305,7 @@ public enum Harnesses {
             let selected = await selectDefaultAvailable(from: adapters, directory: directory)
             guard !selected.isEmpty else {
                 throw AgentError.message(
-                    "Install Codex, Claude Code, Pi, OpenCode, Antigravity or Copilot, or configure Ollama, OpenAI, Anthropic or a custom harness"
+                    "Install Codex, Claude Code, Pi, OpenCode, Antigravity or Copilot, or configure Ollama, OpenAI, Anthropic, Gemini or a custom harness"
                 )
             }
             return selected
@@ -338,6 +344,12 @@ public enum Harnesses {
                     throw AgentError.message("--yolo only supports built-in CLI harnesses; omit --yolo for anthropic")
                 }
                 return AnthropicAdapter(configuration: configuration)
+            }
+            if name == "gemini" {
+                guard !yolo else {
+                    throw AgentError.message("--yolo only supports built-in CLI harnesses; omit --yolo for gemini")
+                }
+                return GeminiAdapter(configuration: configuration)
             }
             guard let adapter = adapters.first(where: { $0.name == name }) else {
                 throw AgentError.message("Unknown harness: \(name)")

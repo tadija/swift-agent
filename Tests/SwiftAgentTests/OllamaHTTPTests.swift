@@ -445,6 +445,46 @@ final class OllamaHTTPTests: XCTestCase {
         XCTAssertEqual(content[1]["type"]?.stringValue, "redacted_thinking")
         XCTAssertEqual(content[1]["data"]?.stringValue, "opaque")
         XCTAssertEqual(content[2]["text"]?.stringValue, "Answer")
+        XCTAssertTrue(
+            OpenAIAdapter.shouldRetryWithoutStreamOptions(
+                for: AgentError.message("OpenAI HTTP 400: Unknown parameter: stream_options")))
+        XCTAssertTrue(
+            OpenAIAdapter.shouldRetryWithoutStreamOptions(for: AgentError.message("OpenAI HTTP 400: extra_forbidden")))
+        XCTAssertFalse(
+            OpenAIAdapter.shouldRetryWithoutStreamOptions(for: AgentError.message("OpenAI HTTP 400: model not found")))
+        XCTAssertFalse(
+            OpenAIAdapter.shouldRetryWithoutStreamOptions(for: AgentError.message("OpenAI HTTP 500: stream_options")))
+    }
+
+    func testPostGeminiSSEStreamAccumulatesTextFunctionCallsAndCachedUsage() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockURLProtocol.self]
+        MockURLProtocol.handler = { request, client, stub in
+            XCTAssertEqual(
+                request.url?.absoluteString,
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse")
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!
+            client.urlProtocol(stub, didReceive: response, cacheStoragePolicy: .notAllowed)
+            let chunks = [
+                #"data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Inspecting "}]}}]}"# + "\n",
+                #"data: {"candidates":[{"content":{"role":"model","parts":[{"text":"workspace"},{"functionCall":{"id":"g1","name":"read_file","args":{"path":"README.md"}}}]}}],"usageMetadata":{"promptTokenCount":500,"candidatesTokenCount":40,"cachedContentTokenCount":350}}"#
+                    + "\n",
+            ]
+            for chunk in chunks { client.urlProtocol(stub, didLoad: Data(chunk.utf8)) }
+            client.urlProtocolDidFinishLoading(stub)
+        }
+        let result = try await HTTPTransport.postGeminiSSEStream(
+            provider: "Gemini", host: "https://generativelanguage.googleapis.com/v1beta",
+            endpoint: "models/gemini-2.5-pro:streamGenerateContent?alt=sse", body: [:], timeout: 5, configuration: config,
+            maxRetries: 0)
+        let parts = try XCTUnwrap(result["candidates"]?.arrayValue?.first?["content"]?["parts"]?.arrayValue)
+        XCTAssertEqual(parts.count, 2)
+        XCTAssertEqual(parts[0]["text"]?.stringValue, "Inspecting workspace")
+        XCTAssertEqual(parts[1]["functionCall"]?["name"]?.stringValue, "read_file")
+        XCTAssertEqual(result["usageMetadata"]?["promptTokenCount"]?.intValue, 500)
+        XCTAssertEqual(result["usageMetadata"]?["candidatesTokenCount"]?.intValue, 40)
+        XCTAssertEqual(result["usageMetadata"]?["cachedContentTokenCount"]?.intValue, 350)
     }
 }
 

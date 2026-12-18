@@ -205,6 +205,7 @@ final class TasksTests: RepositoryTestCase {
         XCTAssertEqual(failed.first?.outcome, .harnessFailed)
         let report = try String(contentsOf: checkout.appendingPathComponent("tasks/001-first-report.md"), encoding: .utf8)
         XCTAssertTrue(report.contains("harness_failed"))
+        XCTAssertTrue(report.contains("Attempts: 2."), report)
         XCTAssertFalse(
             FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/002-second-report.md").path))
         let finished = try await Runner().execute(
@@ -216,6 +217,8 @@ final class TasksTests: RepositoryTestCase {
             ]
         ).records
         XCTAssertEqual(finished.first?.outcome, .completed, finished.first?.detail ?? "")
+        let finalReport = try String(contentsOf: checkout.appendingPathComponent("tasks/001-first-report.md"), encoding: .utf8)
+        XCTAssertTrue(finalReport.contains("Attempts: 3."), finalReport)
         XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/done/001-first.md").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/002-second.md").path))
     }

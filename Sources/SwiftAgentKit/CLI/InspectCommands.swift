@@ -34,27 +34,27 @@ extension AgentCLI {
 
     struct PruneReport: Codable, Sendable { let pruned: Int }
 
-    static func configCommand(args: [String], directory: URL, agent: AgentDefinition, runner: Runner) throws {
+    static func configCommand(args: [String], directory: URL, agent: AgentDefinition, runner: Runner) async throws {
         guard args == ["config"] || args == ["config", "--prompt"] else {
             throw AgentError.message("Use config or config --prompt")
         }
         if args == ["config", "--prompt"] {
-            print(try runner.prompt(at: directory))
+            print(try await runner.promptAsync(at: directory))
             return
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let workspace = try await Workspace.open(at: directory)
         print(
             String(
-                decoding: try encoder.encode(
-                    Configuration.load(workspace: Workspace(at: directory), agent: agent).effective(agent: agent)),
+                decoding: try encoder.encode(Configuration.load(workspace: workspace, agent: agent).effective(agent: agent)),
                 as: UTF8.self))
     }
 
-    static func missionCommand(args: [String], directory: URL, agent: AgentDefinition) throws {
+    static func missionCommand(args: [String], directory: URL, agent: AgentDefinition) async throws {
         let (format, remaining) = try CLIOptions.extractFormat(from: Array(args.dropFirst()))
         guard remaining.count == 1 else { throw AgentError.message("Use mission list or mission NAME") }
-        let workspace = try Workspace(at: directory)
+        let workspace = try await Workspace.open(at: directory)
         if remaining[0] != "list" {
             guard format == .text else { throw AgentError.message("--format json is supported only with mission list") }
             let mission = try Missions.named(remaining[0], workspace: workspace, agent: agent)
@@ -164,7 +164,7 @@ extension AgentCLI {
         return exitCode
     }
 
-    static func historyCommand(args: [String], directory: URL, runner: Runner) throws {
+    static func historyCommand(args: [String], directory: URL, runner: Runner) async throws {
         let (format, remaining) = try CLIOptions.extractFormat(from: Array(args.dropFirst()))
         var limit: Int?
         var pruneCount: Int?
@@ -182,14 +182,14 @@ extension AgentCLI {
             throw AgentError.message("Use history [--limit N | --prune N] [--format json]")
         }
         if let pruneCount {
-            let removed = try runner.pruneHistory(at: directory, keeping: pruneCount)
+            let removed = try await runner.pruneHistoryAsync(at: directory, keeping: pruneCount)
             if format == .json {
                 print(try CLIOptions.encodeJSON(PruneReport(pruned: removed)))
             } else {
                 print("Pruned \(removed) historical record(s).")
             }
         } else {
-            let records = try runner.history(at: directory, limit: limit)
+            let records = try await runner.historyAsync(at: directory, limit: limit)
             if format == .json {
                 print(try CLIOptions.encodeJSON(records))
             } else {
@@ -202,10 +202,10 @@ extension AgentCLI {
         }
     }
 
-    static func statusCommand(args: [String], directory: URL, agent: AgentDefinition, runner: Runner) throws {
+    static func statusCommand(args: [String], directory: URL, agent: AgentDefinition, runner: Runner) async throws {
         let (format, remaining) = try CLIOptions.extractFormat(from: Array(args.dropFirst()))
         guard remaining.isEmpty else { throw AgentError.message("Use status or status --format json") }
-        let record = try runner.status(at: directory)
+        let record = try await runner.statusAsync(at: directory)
         if format == .json {
             print(try CLIOptions.encodeJSON(record))
             return
@@ -220,9 +220,7 @@ extension AgentCLI {
             if let checkout = record.checkout { print("Checkout: \(checkout)") }
             if let url = record.pullRequest { print("Pull request: \(url)") }
             if let taskPath = record.taskPath { print("Task: \(taskPath)") }
-            if let usage = record.usage {
-                print("Usage: \(usage.turns) turn(s), \(usage.inputTokens) input / \(usage.outputTokens) output tokens")
-            }
+            if let usage = record.usage { print("Usage: \(usage.formattedSummary)") }
             if let review = record.review { print("Review [\(review.harness)]: \(review.outcome) — \(review.reason)") }
             if let phase = record.phase { print("Phase: \(phase)") }
             if let commit = record.commit { print("Commit candidate: \(commit)") }
@@ -231,5 +229,65 @@ extension AgentCLI {
         } else {
             print("No \(agent.name) sessions recorded for this repository.")
         }
+    }
+
+    static func logsCommand(args rawArgs: [String], directory: URL, agent: AgentDefinition, runner: Runner) async throws {
+        let args = CLIOptions.normalize(Array(rawArgs.dropFirst()))
+        var id: String?
+        var tail: Int?
+        var showChecks = false
+        var index = 0
+        while index < args.count {
+            let token = args[index]
+            if token == "--checks" {
+                showChecks = true
+                index += 1
+            } else if token == "--tail" {
+                guard index + 1 < args.count, let count = Int(args[index + 1]), count > 0 else {
+                    throw AgentError.message("--tail requires a positive integer")
+                }
+                tail = count
+                index += 2
+            } else if token.hasPrefix("-") {
+                throw AgentError.message("Unknown logs option: \(token). Use logs [ITERATION_ID] [--tail N] [--checks]")
+            } else if id == nil {
+                id = token
+                index += 1
+            } else {
+                throw AgentError.message("Use logs [ITERATION_ID] [--tail N] [--checks]")
+            }
+        }
+        guard let record = try await runner.recordAsync(id: id, at: directory) else {
+            print("No \(agent.name) sessions recorded for this repository.")
+            return
+        }
+        if showChecks {
+            let sections: [(String, [Check])] = [("baseline", record.baselineChecks), ("verification", record.checks)]
+            var lines: [String] = ["Iteration: \(record.id) (\(record.outcome))"]
+            var anyChecks = false
+            for (kind, checks) in sections {
+                for check in checks {
+                    anyChecks = true
+                    lines.append("[\(kind)] \(check.command) (exit \(check.status))")
+                    let trimmed = check.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty { lines.append(trimmed) }
+                }
+            }
+            if !anyChecks { lines.append("No checks recorded for iteration \(record.id).") }
+            let output = lines.joined(separator: "\n")
+            print(applyTail(output, lines: tail))
+            return
+        }
+        guard let content = try await runner.logAsync(for: record, at: directory), !content.isEmpty else {
+            print("No saved log for iteration \(record.id) (\(record.outcome)).")
+            return
+        }
+        print(applyTail(content, lines: tail))
+    }
+
+    static func applyTail(_ text: String, lines: Int?) -> String {
+        guard let lines else { return text }
+        let split = text.split(separator: "\n", omittingEmptySubsequences: false)
+        return split.suffix(lines).joined(separator: "\n")
     }
 }

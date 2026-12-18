@@ -64,13 +64,45 @@ struct Planner {
         return details.isEmpty ? subject : subject + "\n\n" + details.joined(separator: "\n")
     }
 
+    static let maxFailureFeedbackChars = 3072
+
+    static func failureFeedback(for record: Record, maxChars: Int = maxFailureFeedbackChars) -> String? {
+        guard !record.succeeded else { return nil }
+        var sections: [String] = []
+        let failedChecks = record.checks.filter { $0.status != 0 }
+        let failedBaseline = record.baselineChecks.filter { $0.status != 0 }
+        let activeFailures =
+            !failedChecks.isEmpty ? (label: "verification", checks: failedChecks) : (label: "baseline", checks: failedBaseline)
+        if !activeFailures.checks.isEmpty {
+            let perCheckLimit = min(1500, max(120, (maxChars / activeFailures.checks.count) - 80))
+            let formatted = activeFailures.checks.map { check in
+                let tail = check.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                let snippet = tail.count > perCheckLimit ? "…\n" + String(tail.suffix(perCheckLimit)) : tail
+                return "Failed \(activeFailures.label) `\(check.command)` (exit \(check.status)):\n\(snippet)"
+            }.joined(separator: "\n\n")
+            sections.append(formatted)
+        }
+        if let review = record.review, review.outcome != "accepted" {
+            sections.append("Reviewer [\(review.harness)] (\(review.outcome)): \(review.reason)")
+        } else if let detail = record.detail, detail.count > 200 {
+            sections.append("Failure detail: \(detail)")
+        }
+        guard !sections.isEmpty else { return nil }
+        let combined = sections.joined(separator: "\n\n")
+        if combined.count <= maxChars { return combined }
+        return String(combined.prefix(maxChars)) + "\n[failure feedback truncated]"
+    }
+
     static func prompt(
         mission: String, instructions: String, recent: [Record], configuration: Configuration? = nil,
         templates: TemplateCatalog = .bundled
     ) -> String {
-        let history = recent.map {
+        var history = recent.map {
             "Outcome: \($0.outcome). Task: \(($0.task ?? "none").prefix(400)). Detail: \(($0.detail ?? "none").prefix(200))"
         }.joined(separator: "\n")
+        if let latest = recent.first, let feedback = failureFeedback(for: latest) {
+            history += "\n\nLatest failure diagnostics (address these directly):\n" + feedback
+        }
         let mode = configuration?.workspace.mode ?? .standard
         let modeContract: String
         switch mode {

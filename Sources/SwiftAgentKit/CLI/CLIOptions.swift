@@ -6,12 +6,22 @@ enum OutputFormat: String {
 }
 
 enum CLIOptions {
-    /// Expand `--option=value` into `["--option", "value"]` for consistent parsing across commands.
+    /// Expand `--option=value` into `["--option", "value"]` until a bare `--` separator is reached.
     static func normalize(_ arguments: [String]) -> [String] {
         var result: [String] = []
         result.reserveCapacity(arguments.count)
+        var literalOnly = false
         for token in arguments {
-            if token.hasPrefix("--"), token != "--", let eq = token.firstIndex(of: "=") {
+            if literalOnly {
+                result.append(token)
+                continue
+            }
+            if token == "--" {
+                literalOnly = true
+                result.append(token)
+                continue
+            }
+            if token.hasPrefix("--"), let eq = token.firstIndex(of: "=") {
                 let name = String(token[..<eq])
                 let value = String(token[token.index(after: eq)...])
                 result.append(name)

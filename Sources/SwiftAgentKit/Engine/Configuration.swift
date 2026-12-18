@@ -278,7 +278,7 @@ public struct Configuration: Codable, Sendable, Equatable {
         guard name.range(of: "^[A-Za-z0-9][A-Za-z0-9_-]*$", options: .regularExpression) != nil else {
             throw AgentError.message("Invalid tool name: \(name)")
         }
-        guard !["ollama", "openai", "anthropic"].contains(name) else {
+        guard !["ollama", "openai", "anthropic", "gemini"].contains(name) else {
             throw AgentError.message("tools.\(name) cannot override native HTTP provider '\(name)'")
         }
         guard let executable = command.first, !executable.isEmpty, !executable.hasPrefix("-"), !executable.contains("="),
@@ -302,7 +302,7 @@ public struct Configuration: Codable, Sendable, Equatable {
             guard name.range(of: "^[A-Za-z0-9][A-Za-z0-9_-]*$", options: .regularExpression) != nil else {
                 throw AgentError.message("Invalid harnessArgs name: \(name)")
             }
-            guard !["ollama", "openai", "anthropic"].contains(name) else {
+            guard !["ollama", "openai", "anthropic", "gemini"].contains(name) else {
                 throw AgentError.message(
                     "harnessArgs.\(name) only applies to CLI harnesses and 'reviewer'; configure providers.\(name)")
             }
@@ -310,7 +310,9 @@ public struct Configuration: Codable, Sendable, Equatable {
                 extra.allSatisfy({ !$0.isEmpty && !$0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) })
             else { throw AgentError.message("harnessArgs.\(name) entries must be nonempty strings without control characters") }
         }
-        if let reviewer, ["ollama", "openai", "anthropic"].contains(reviewer), let reviewerArgs = harnessArgs["reviewer"] {
+        if let reviewer, ["ollama", "openai", "anthropic", "gemini"].contains(reviewer),
+            let reviewerArgs = harnessArgs["reviewer"]
+        {
             _ = try Harnesses.parseNativeReviewerModel(from: reviewerArgs)
         }
         for (name, command) in tools { try Self.validateToolCommand(command, name: name) }

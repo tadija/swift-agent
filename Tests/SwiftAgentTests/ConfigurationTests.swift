@@ -303,7 +303,7 @@ final class ConfigurationTests: XCTestCase {
             for (key, value) in dict {
                 let path = prefix.isEmpty ? key : "\(prefix).\(key)"
                 paths.insert(path)
-                if path != "tools" && path != "harnessArgs", value is [String: Any] {
+                if path != "tools" && path != "harnessArgs" && !path.hasSuffix(".headers"), value is [String: Any] {
                     paths.formUnion(keyPaths(in: value, prefix: path))
                 }
             }
@@ -364,7 +364,7 @@ final class ConfigurationTests: XCTestCase {
             for (key, value) in dict {
                 let path = prefix.isEmpty ? key : "\(prefix).\(key)"
                 paths.insert(path)
-                if path != "tools" && path != "harnessArgs", value is [String: Any] {
+                if path != "tools" && path != "harnessArgs" && !path.hasSuffix(".headers"), value is [String: Any] {
                     paths.formUnion(configKeyPaths(in: value, prefix: path))
                 }
             }

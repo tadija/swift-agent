@@ -18,7 +18,7 @@ final class OllamaTests: RepositoryTestCase {
             XCTAssertEqual(body["model"]?.stringValue, "fixture")
             if endpoint == "api/show" { return ["capabilities": ["completion", "tools"]] }
             XCTAssertEqual(endpoint, "api/chat")
-            XCTAssertEqual(body["stream"]?.boolValue, false)
+            XCTAssertEqual(body["stream"]?.boolValue, true)
             let messages = try XCTUnwrap(body["messages"]?.arrayValue)
             let tools = try XCTUnwrap(body["tools"]?.arrayValue)
             XCTAssertTrue(tools.contains { $0["function"]?["name"]?.stringValue == "run_command" })
@@ -582,6 +582,95 @@ final class OllamaTests: RepositoryTestCase {
         XCTAssertEqual(result.status, 0)
         XCTAssertEqual(result.output, "Inspected all")
         XCTAssertTrue(result.transcript?.contains("Tool read_file(") == true)
+    }
+
+    func testGeminiAdapterExecutesToolLoopTracksCachedUsageAndCompactsAnthropicWithTouchedFiles() async throws {
+        var config = Configuration(agent: .testAgent)
+        config.providers.gemini.model = "gemini-2.5-pro"
+        config.providers.gemini.baseURL = "http://127.0.0.1:8080/v1beta"
+        config.providers.gemini.temperature = 0.3
+        try config.validate()
+
+        var adapter = GeminiAdapter(configuration: config)
+        try await adapter.detect(in: checkout)
+        let turn = TurnCounter()
+        adapter.request = { endpoint, body, _ in
+            XCTAssertTrue(endpoint.hasPrefix("models/gemini-2.5-pro:streamGenerateContent?alt=sse"))
+            XCTAssertEqual(body["generationConfig"]?["temperature"], .double(0.3))
+            // Gemini schema must strip additionalProperties from tool declarations.
+            let decls = try XCTUnwrap(body["tools"]?.arrayValue?.first?["functionDeclarations"]?.arrayValue)
+            XCTAssertFalse(decls.isEmpty)
+            for decl in decls { XCTAssertNil(decl["parameters"]?["additionalProperties"]) }
+            turn.value += 1
+            if turn.value == 1 {
+                return [
+                    "candidates": [
+                        [
+                            "content": [
+                                "role": "model",
+                                "parts": [
+                                    [
+                                        "functionCall": [
+                                            "id": "call-1", "name": "replace_text",
+                                            "args": ["path": "value.txt", "old_text": "before", "new_text": "after"],
+                                        ]
+                                    ]
+                                ],
+                            ]
+                        ]
+                    ], "usageMetadata": ["promptTokenCount": 400, "candidatesTokenCount": 20, "cachedContentTokenCount": 250],
+                ]
+            }
+            let contents = try XCTUnwrap(body["contents"]?.arrayValue)
+            let lastParts = try XCTUnwrap(contents.last?["parts"]?.arrayValue)
+            XCTAssertEqual(lastParts.first?["functionResponse"]?["name"]?.stringValue, "replace_text")
+            return [
+                "candidates": [["content": ["role": "model", "parts": [["text": "Updated value via Gemini"]]]]],
+                "usageMetadata": ["promptTokenCount": 450, "candidatesTokenCount": 15, "cachedContentTokenCount": 300],
+            ]
+        }
+        let result = try await adapter.run(prompt: "update value", cwd: checkout, timeout: 10)
+        XCTAssertEqual(result.status, 0)
+        XCTAssertEqual(result.output, "Updated value via Gemini")
+        XCTAssertEqual(result.usage?.inputTokens, 850)
+        XCTAssertEqual(result.usage?.outputTokens, 35)
+        XCTAssertEqual(result.usage?.cachedInputTokens, 550)
+        XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent("value.txt"), encoding: .utf8), "after\n")
+
+        // Anthropic compaction annotates head user message with touched files instead of dropping silently.
+        var anthropicMessages: [[String: JSONValue]] = [["role": "user", "content": "Mission prompt"]]
+        let bigBody = String(repeating: "a", count: 4000)
+        for idx in 0..<8 {
+            anthropicMessages.append([
+                "role": "assistant",
+                "content": .array([
+                    .object([
+                        "type": "tool_use", "id": .string("tu_\(idx)"), "name": "write_file",
+                        "input": .object(["path": .string("Sources/File\(idx).swift"), "content": .string(bigBody)]),
+                    ])
+                ]),
+            ])
+            anthropicMessages.append([
+                "role": "user",
+                "content": .array([
+                    .object([
+                        "type": "tool_result", "tool_use_id": .string("tu_\(idx)"),
+                        "content": idx == 0 ? "Tool error: path invalid" : "File written",
+                    ])
+                ]),
+            ])
+        }
+        let compacted = NativeToolLoop.compactMessages(anthropicMessages, contextLength: 4096)
+        let headContent = try XCTUnwrap(compacted.first?["content"]?.stringValue)
+        XCTAssertTrue(headContent.contains("omitted to stay within context budget"))
+        XCTAssertTrue(headContent.contains("Sources/File0.swift"))
+        XCTAssertTrue(headContent.contains("tool errors encountered: 1"))
+
+        // Custom headers validation on native cloud providers.
+        config.providers.openai.headers = ["X-Title": "SwiftAgent"]
+        XCTAssertNoThrow(try config.validate())
+        config.providers.openai.headers = ["Bad Header": "value"]
+        XCTAssertThrowsError(try config.validate())
     }
 
     private static func call(_ name: String, _ arguments: [String: JSONValue]) -> JSONValue {
