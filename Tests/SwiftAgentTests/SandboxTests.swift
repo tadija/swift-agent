@@ -44,6 +44,12 @@ final class SandboxTests: RepositoryTestCase {
         XCTAssertEqual(containerArgs.prefix(3), ["run", "--rm", "-i"])
         XCTAssertTrue(containerArgs.contains("--cap-drop=ALL"))
         XCTAssertTrue(containerArgs.contains("--security-opt=no-new-privileges"))
+        XCTAssertTrue(containerArgs.contains("--read-only"))
+        if let tmpfsIndex = containerArgs.firstIndex(of: "--tmpfs") {
+            XCTAssertEqual(containerArgs[tmpfsIndex + 1], "/tmp")
+        } else {
+            XCTFail("Expected --tmpfs /tmp in \(containerArgs)")
+        }
         XCTAssertTrue(containerArgs.contains("--pids-limit"))
         XCTAssertTrue(containerArgs.contains("256"))
         XCTAssertTrue(containerArgs.contains("--memory"))
@@ -53,6 +59,54 @@ final class SandboxTests: RepositoryTestCase {
         XCTAssertTrue(containerArgs.contains("--network"))
         XCTAssertTrue(containerArgs.contains("none"))
         XCTAssertTrue(containerArgs.contains("swift:6.1"))
+
+        XCTAssertNil(Sandbox.containerUser(forUID: 0, gid: 0))
+        XCTAssertEqual(Sandbox.containerUser(forUID: 1000, gid: 1000), "1000:1000")
+        let explicitUserArgs = Sandbox.containerArguments(
+            executable: "/bin/sh", arguments: ["-c", "true"], workspace: checkout, image: "swift:6.1", user: "1000:1000")
+        if let userIndex = explicitUserArgs.firstIndex(of: "--user") {
+            XCTAssertEqual(explicitUserArgs[userIndex + 1], "1000:1000")
+        } else {
+            XCTFail("Expected --user 1000:1000 in \(explicitUserArgs)")
+        }
+        let noUserArgs = Sandbox.containerArguments(
+            executable: "/bin/sh", arguments: ["-c", "true"], workspace: checkout, image: "swift:6.1", user: nil)
+        XCTAssertFalse(noUserArgs.contains("--user"))
+        #if os(Linux)
+            if getuid() != 0 { XCTAssertTrue(containerArgs.contains("--user")) }
+        #else
+            XCTAssertFalse(containerArgs.contains("--user"))
+        #endif
+
+        let extraWritable = temporary.appendingPathComponent("bwrap-writable")
+        let extraReadable = temporary.appendingPathComponent("bwrap-readable")
+        try FileManager.default.createDirectory(at: extraWritable, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: extraReadable, withIntermediateDirectories: true)
+        let isolatedLinux = Sandbox.linuxArguments(
+            executable: "/bin/sh", arguments: ["-c", "true"], workspace: checkout, extraWritablePaths: [extraWritable],
+            extraReadablePaths: [extraReadable], allowTempDirectory: true)
+        let resolvedWorkspace = checkout.standardizedFileURL.resolvingSymlinksInPath().path
+        let resolvedWritable = extraWritable.standardizedFileURL.resolvingSymlinksInPath().path
+        let resolvedReadable = extraReadable.standardizedFileURL.resolvingSymlinksInPath().path
+        XCTAssertFalse(
+            zip(isolatedLinux, isolatedLinux.dropFirst()).contains { $0 == "--bind" && $1 == "/tmp" },
+            "Host /tmp must not be bind-mounted in bwrap: \(isolatedLinux)")
+        let tmpfsIdx = try XCTUnwrap(isolatedLinux.firstIndex(of: "--tmpfs"))
+        XCTAssertEqual(isolatedLinux[tmpfsIdx + 1], "/tmp")
+        let setenvIdx = try XCTUnwrap(isolatedLinux.firstIndex(of: "--setenv"))
+        XCTAssertEqual(Array(isolatedLinux[setenvIdx..<(setenvIdx + 3)]), ["--setenv", "TMPDIR", "/tmp"])
+        let wsBindIdx = try XCTUnwrap(isolatedLinux.firstIndex(of: resolvedWorkspace))
+        XCTAssertLessThan(tmpfsIdx, wsBindIdx, "--tmpfs /tmp must precede workspace bind mount")
+        let writableIdx = try XCTUnwrap(isolatedLinux.firstIndex(of: resolvedWritable))
+        XCTAssertEqual(isolatedLinux[writableIdx - 1], "--bind")
+        let readableIdx = try XCTUnwrap(isolatedLinux.firstIndex(of: resolvedReadable))
+        XCTAssertEqual(isolatedLinux[readableIdx - 1], "--ro-bind")
+
+        let noTempLinux = Sandbox.linuxArguments(
+            executable: "/bin/sh", arguments: ["-c", "true"], workspace: checkout, allowTempDirectory: false)
+        XCTAssertFalse(noTempLinux.contains("--tmpfs"))
+        XCTAssertFalse(noTempLinux.contains("--setenv"))
+        XCTAssertFalse(zip(noTempLinux, noTempLinux.dropFirst()).contains { $0 == "--bind" && $1 == "/tmp" })
 
         var containerConfig = Configuration()
         containerConfig.workspace.sandbox = .container
@@ -106,6 +160,83 @@ final class SandboxTests: RepositoryTestCase {
         XCTAssertFalse(args.contains("SWAG_UNSET_KEY"))
         XCTAssertTrue(Sandbox.defaultDeniedHomeEntries.contains(".config/gcloud"))
         XCTAssertTrue(Sandbox.defaultDeniedHomeEntries.contains(".docker/config.json"))
+        XCTAssertTrue(Sandbox.defaultDeniedHomeEntries.contains(".git-credentials"))
+        XCTAssertTrue(Sandbox.defaultDeniedHomeEntries.contains("Library/Keychains"))
+    }
+
+    func testSandboxWritablePathsDenylistValidationAndResolution() throws {
+        let fakeHome = temporary.appendingPathComponent("fake-home")
+        try FileManager.default.createDirectory(at: fakeHome.appendingPathComponent(".ssh"), withIntermediateDirectories: true)
+
+        let denied =
+            [
+                "/", "///", "/tmp/..", "~", "~/", "~/.", "~/cache/..", "~/..", fakeHome.path, fakeHome.path + "/",
+                fakeHome.deletingLastPathComponent().path, "~/.cache/../.ssh", "~/.ssh/authorized_keys", "~/.aws/credentials",
+                "~/.config", "~/.docker", "~/Library", "~/Library/Keychains/login.keychain-db", "/tmp/bad\npath",
+                "relative/path",
+            ] + Sandbox.defaultDeniedHomeEntries.map { "~/\($0)" }
+
+        for entry in denied {
+            XCTAssertThrowsError(
+                try Sandbox.validateWritablePath(entry, home: fakeHome), "Expected denied writable path to fail: \(entry)")
+        }
+
+        #if os(macOS)
+            for entry in ["~/.SSH", "~/library/keychains", "~/LIBRARY/Keychains/login.keychain-db", "~/library"] {
+                XCTAssertThrowsError(
+                    try Sandbox.validateWritablePath(entry, home: fakeHome),
+                    "Expected case-insensitive macOS denied path to fail: \(entry)")
+            }
+        #endif
+
+        let symlinkToSSH = temporary.appendingPathComponent("link-to-ssh")
+        try FileManager.default.createSymbolicLink(
+            at: symlinkToSSH, withDestinationURL: fakeHome.appendingPathComponent(".ssh"))
+        XCTAssertThrowsError(try Sandbox.validateWritablePath(symlinkToSSH.path, home: fakeHome))
+
+        let symlinkToHome = temporary.appendingPathComponent("link-to-home")
+        try FileManager.default.createSymbolicLink(at: symlinkToHome, withDestinationURL: fakeHome)
+        XCTAssertThrowsError(try Sandbox.validateWritablePath(symlinkToHome.path, home: fakeHome))
+        XCTAssertThrowsError(
+            try Sandbox.validateWritablePath(symlinkToHome.appendingPathComponent(".git-credentials").path, home: fakeHome))
+
+        let danglingLinkToKeychains = temporary.appendingPathComponent("dangling-keychains")
+        try FileManager.default.createSymbolicLink(
+            at: danglingLinkToKeychains, withDestinationURL: fakeHome.appendingPathComponent("Library/Keychains"))
+        XCTAssertThrowsError(try Sandbox.validateWritablePath(danglingLinkToKeychains.path, home: fakeHome))
+
+        let allowed = [
+            "~/.cache", "~/.cache/swiftpm", "~/.cargo", "~/.config/swiftpm", "~/Library/Caches", "~/.ssh-cache",
+            "/tmp/swag-extra",
+        ]
+        for entry in allowed {
+            XCTAssertNoThrow(
+                try Sandbox.validateWritablePath(entry, home: fakeHome), "Expected allowed writable path to pass: \(entry)")
+        }
+
+        let resolved = Sandbox.resolveWritablePaths(
+            ["/", "~/.ssh", "~/.git-credentials", "~/Library/Keychains", "~/.cache/swiftpm", "/var/tmp/tool"], home: fakeHome)
+        XCTAssertEqual(
+            resolved.map(\.path), [fakeHome.appendingPathComponent(".cache/swiftpm").standardizedFileURL.path, "/var/tmp/tool"])
+
+        var config = Configuration()
+        for entry in ["/", "~/", "~/.ssh", "~/.git-credentials", "~/Library/Keychains", "~/.config"] {
+            config.workspace.sandboxWritablePaths = [entry]
+            XCTAssertThrowsError(try config.validate(), "Expected Configuration.validate() to reject: \(entry)")
+        }
+        config.workspace.sandboxWritablePaths = ["~/.cache/swiftpm", "~/Library/Caches"]
+        XCTAssertNoThrow(try config.validate())
+
+        #if os(macOS)
+            XCTAssertThrowsError(
+                try ExecutionContext.$sandboxWritablePaths.withValue(["~/.ssh"]) {
+                    try Sandbox.wrap(executable: "/bin/sh", arguments: ["-c", "true"], mode: .workspace, workspace: checkout)
+                })
+            XCTAssertThrowsError(
+                try ExecutionContext.$sandboxWritablePaths.withValue(["/"]) {
+                    try Sandbox.wrap(executable: "/bin/sh", arguments: ["-c", "true"], mode: .strict, workspace: checkout)
+                })
+        #endif
     }
 
     func testSandboxOffReturnsUnmodifiedCommand() throws {
@@ -202,5 +333,66 @@ final class SandboxTests: RepositoryTestCase {
                 }, dataDirectory: data)
             XCTAssertEqual(record.outcome, .committed, record.detail ?? "")
         }
+
+        func testDiagnoseChecksAppliesSandboxAndScrubsSensitiveEnvironment() async throws {
+            setenv("SWAG_DIAGNOSE_SECRET_API_KEY", "secret-val", 1)
+            setenv("SWAG_DIAGNOSE_ALLOWED_TOKEN", "allowed-val", 1)
+            defer {
+                unsetenv("SWAG_DIAGNOSE_SECRET_API_KEY")
+                unsetenv("SWAG_DIAGNOSE_ALLOWED_TOKEN")
+            }
+
+            let runner = Runner(agent: .testAgent)
+            let envProbe = #"printf '%s|%s' "$SWAG_DIAGNOSE_SECRET_API_KEY" "$SWAG_DIAGNOSE_ALLOWED_TOKEN""#
+
+            var unsandboxed = Configuration(agent: .testAgent)
+            unsandboxed.workspace.sandbox = .off
+            unsandboxed.baseline = [envProbe]
+            unsandboxed.verification = [envProbe]
+            let offResults = try await runner.diagnoseChecks(at: checkout, configuration: unsandboxed)
+            XCTAssertEqual(offResults.baseline.first?.status, 0)
+            XCTAssertEqual(offResults.baseline.first?.output, "secret-val|allowed-val")
+
+            var workspaceConfig = Configuration(agent: .testAgent)
+            workspaceConfig.workspace.sandbox = .workspace
+            workspaceConfig.workspace.sandboxEnv = ["SWAG_DIAGNOSE_ALLOWED_TOKEN"]
+            workspaceConfig.baseline = [envProbe]
+            workspaceConfig.verification = ["test -s value.txt"]
+            let wsResults = try await runner.diagnoseChecks(at: checkout, configuration: workspaceConfig)
+            XCTAssertEqual(wsResults.baseline.first?.status, 0, wsResults.baseline.first?.output ?? "")
+            XCTAssertEqual(wsResults.baseline.first?.output, "|allowed-val")
+            XCTAssertEqual(wsResults.verification.first?.status, 0, wsResults.verification.first?.output ?? "")
+
+            var strictConfig = Configuration(agent: .testAgent)
+            strictConfig.workspace.sandbox = .strict
+            strictConfig.workspace.sandboxEnv = ["SWAG_DIAGNOSE_ALLOWED_TOKEN"]
+            let socketProbe =
+                #"/usr/bin/perl -MIO::Socket::INET -e 'IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0, Proto => "tcp", Listen => 1) or exit 1'"#
+            strictConfig.baseline = [envProbe]
+            strictConfig.verification = [socketProbe]
+            let strictResults = try await runner.diagnoseChecks(at: checkout, configuration: strictConfig)
+            XCTAssertEqual(strictResults.baseline.first?.status, 0, strictResults.baseline.first?.output ?? "")
+            XCTAssertEqual(strictResults.baseline.first?.output, "|allowed-val")
+            XCTAssertNotEqual(
+                strictResults.verification.first?.status, 0, "Expected strict sandbox to block network in diagnoseChecks")
+        }
     #endif
+
+    func testDiagnoseChecksValidatesSandboxConfiguration() async throws {
+        let runner = Runner(agent: .testAgent)
+        var invalidWritable = Configuration(agent: .testAgent)
+        invalidWritable.workspace.sandbox = .workspace
+        invalidWritable.workspace.sandboxWritablePaths = ["~/.ssh"]
+        invalidWritable.baseline = ["true"]
+        await assertThrowsAsync(
+            { try await runner.diagnoseChecks(at: self.checkout, configuration: invalidWritable) },
+            "Expected diagnoseChecks to reject denied sandboxWritablePaths")
+
+        var missingImage = Configuration(agent: .testAgent)
+        missingImage.workspace.sandbox = .container
+        missingImage.baseline = ["true"]
+        await assertThrowsAsync(
+            { try await runner.diagnoseChecks(at: self.checkout, configuration: missingImage) },
+            "Expected diagnoseChecks to reject container sandbox without sandboxImage")
+    }
 }

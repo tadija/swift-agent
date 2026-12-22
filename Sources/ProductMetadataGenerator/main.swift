@@ -40,10 +40,16 @@ struct ProductMetadata: Decodable {
             throw GenerationError("Product metadata must be a JSON object")
         }
         let unknown = Set(object.keys).subtracting([
-            "name", "version", "build", "executableName", "delivery", "mode", "gitAction", "gitBranch", "gitIdentity", "update",
+            "$schema", "name", "version", "build", "executableName", "delivery", "mode", "gitAction", "gitBranch",
+            "gitIdentity", "update",
         ])
         guard unknown.isEmpty else {
             throw GenerationError("Unknown product metadata keys: \(unknown.sorted().joined(separator: ", "))")
+        }
+        if let rawSchema = object["$schema"] {
+            guard let schema = rawSchema as? String, !schema.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                !schema.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+            else { throw GenerationError("$schema must be a nonempty string without control characters") }
         }
         let metadata = try JSONDecoder().decode(Self.self, from: data)
         guard !metadata.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,

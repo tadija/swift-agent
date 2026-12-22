@@ -39,17 +39,20 @@ public struct SourceUpdater {
         self.agent = agent
     }
 
+    static let gitEnvironment: [String: String] = ["GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"]
+
     public func update(executable: URL, onProgress: (String) -> Void = { _ in }) throws {
         let runner = CommandRunner()
-        try update(executable: executable, onProgress: onProgress) { args, cwd in try runner.run("/usr/bin/env", args, cwd: cwd)
+        try update(executable: executable, onProgress: onProgress) { args, cwd, env in
+            try runner.run("/usr/bin/env", args, cwd: cwd, environment: env)
         }
     }
 
     /// Async variant of `update(executable:onProgress:)` using non-blocking subprocess execution.
     public func updateAsync(executable: URL, onProgress: (String) -> Void = { _ in }) async throws {
         let runner = CommandRunner()
-        try await updateAsync(executable: executable, onProgress: onProgress) { args, cwd in
-            try await runner.runAsync("/usr/bin/env", args, cwd: cwd)
+        try await updateAsync(executable: executable, onProgress: onProgress) { args, cwd, env in
+            try await runner.runAsync("/usr/bin/env", args, cwd: cwd, environment: env)
         }
     }
 
@@ -106,10 +109,15 @@ public struct SourceUpdater {
         guard !ExecutionContext.isCancellationRequested else { throw AgentError.message("Update cancelled") }
     }
 
+    private static func commandSummary(_ arguments: [String]) -> String {
+        if arguments.count >= 4, arguments[0] == "git", arguments[1] == "-c" { return "git \(arguments[3])" }
+        return arguments.prefix(2).joined(separator: " ")
+    }
+
     private static func verifyOutput(_ result: CommandResult, arguments: [String]) throws -> String {
         try checkCancellation()
         guard result.status == 0, !result.timedOut else {
-            throw AgentError.message("Update failed (\(arguments.prefix(2).joined(separator: " "))):\n\(result.output)")
+            throw AgentError.message("Update failed (\(commandSummary(arguments))):\n\(result.output)")
         }
         guard !result.outputTruncated, result.outputIsUTF8 else {
             throw AgentError.message("Update command output is truncated or not UTF-8")
@@ -160,11 +168,18 @@ public struct SourceUpdater {
         return (temporary, temporary.appendingPathComponent("source"))
     }
 
-    private func cloneArguments(to source: URL) -> [String] {
-        ["git", "clone", "--no-checkout", "--", configuration.repository, source.path]
+    private static func gitArguments(_ arguments: [String]) -> [String] {
+        ["git", "-c", "core.hooksPath=/dev/null"] + arguments
     }
-    private var fetchArguments: [String] { ["git", "fetch", "--", "origin", configuration.reference] }
-    private static let resolveRevisionArguments = ["git", "rev-parse", "--verify", "--end-of-options", "FETCH_HEAD^{commit}"]
+
+    private func cloneArguments(to source: URL) -> [String] {
+        Self.gitArguments(["clone", "--no-checkout", "--", configuration.repository, source.path])
+    }
+    private var fetchArguments: [String] { Self.gitArguments(["fetch", "--", "origin", configuration.reference]) }
+    private static let resolveRevisionArguments = gitArguments([
+        "rev-parse", "--verify", "--end-of-options", "FETCH_HEAD^{commit}",
+    ])
+    private static func checkoutArguments(revision: String) -> [String] { gitArguments(["checkout", "--detach", revision]) }
     private var buildArguments: [String] { ["swift", "build", "-c", "release", "--product", agent.executableName] }
     private static let binPathArguments = ["swift", "build", "-c", "release", "--show-bin-path"]
 
@@ -174,70 +189,147 @@ public struct SourceUpdater {
         }
     }
 
+    private struct UpdateCommand {
+        let arguments: [String]
+        let directory: URL
+    }
+
+    /// Single state machine driving both synchronous and asynchronous update flows without duplicating steps or cleanup.
+    private final class UpdateSession {
+        enum Phase {
+            case clone
+            case fetch
+            case resolveRevision
+            case checkout(revision: String)
+            case build(revision: String)
+            case binPath(revision: String)
+            case verifyVersion(revision: String, staged: URL)
+            case done
+        }
+
+        let updater: SourceUpdater
+        let target: PreparedTarget
+        let lock: Int32
+        let temporary: URL
+        let source: URL
+        var staged: URL?
+        var phase: Phase = .clone
+        private var cleanedUp = false
+
+        init(updater: SourceUpdater, executable: URL) throws {
+            self.updater = updater
+            self.target = try updater.prepareTarget(executable: executable)
+            let lock = try updater.acquireLock(for: target)
+            do {
+                let directories = try updater.createStagingDirectory()
+                self.lock = lock
+                self.temporary = directories.temporary
+                self.source = directories.source
+            } catch {
+                _ = flock(lock, LOCK_UN)
+                close(lock)
+                throw error
+            }
+        }
+
+        func cleanup() {
+            guard !cleanedUp else { return }
+            cleanedUp = true
+            if let staged { try? FileManager.default.removeItem(at: staged) }
+            try? FileManager.default.removeItem(at: temporary)
+            _ = flock(lock, LOCK_UN)
+            close(lock)
+        }
+
+        func nextCommand(onProgress: (String) -> Void) throws -> UpdateCommand? {
+            if case .done = phase { return nil }
+            try SourceUpdater.checkCancellation()
+            switch phase {
+            case .clone:
+                onProgress("Fetching \(updater.agent.name) source (\(updater.configuration.reference))…")
+                return UpdateCommand(arguments: updater.cloneArguments(to: source), directory: temporary)
+            case .fetch:
+                // Fetch the configured ref explicitly; non-default branches must not depend on local tracking refs.
+                return UpdateCommand(arguments: updater.fetchArguments, directory: source)
+            case .resolveRevision:
+                // Resolve exactly what was fetched; the clone's local branches and tags are never consulted.
+                return UpdateCommand(arguments: SourceUpdater.resolveRevisionArguments, directory: source)
+            case .checkout(let revision):
+                return UpdateCommand(arguments: SourceUpdater.checkoutArguments(revision: revision), directory: source)
+            case .build:
+                onProgress("Building release product \(updater.agent.executableName)…")
+                return UpdateCommand(arguments: updater.buildArguments, directory: source)
+            case .binPath: return UpdateCommand(arguments: SourceUpdater.binPathArguments, directory: source)
+            case .verifyVersion(_, let staged):
+                return UpdateCommand(arguments: [staged.path, "--version"], directory: temporary)
+            case .done: return nil
+            }
+        }
+
+        func complete(
+            _ result: CommandResult, arguments: [String], replace: (String, String) -> Int32, onProgress: (String) -> Void
+        ) throws {
+            let output = try SourceUpdater.verifyOutput(result, arguments: arguments)
+            switch phase {
+            case .clone: phase = .fetch
+            case .fetch: phase = .resolveRevision
+            case .resolveRevision:
+                try SourceUpdater.validateRevision(output)
+                phase = .checkout(revision: output)
+            case .checkout(let revision): phase = .build(revision: revision)
+            case .build(let revision): phase = .binPath(revision: revision)
+            case .binPath(let revision):
+                let staged = try updater.stageBuiltArtifact(buildPath: output, target: target)
+                self.staged = staged
+                phase = .verifyVersion(revision: revision, staged: staged)
+            case .verifyVersion(let revision, let staged):
+                try updater.verifyAndReplace(
+                    version: output, revision: revision, staged: staged, target: target, replace: replace,
+                    onProgress: onProgress)
+                phase = .done
+            case .done: break
+            }
+        }
+    }
+
     // Process seam keeps failure and filesystem tests deterministic without network access.
     func update(
         executable: URL, onProgress: (String) -> Void = { _ in }, replace: (String, String) -> Int32 = { rename($0, $1) },
         run: ([String], URL) throws -> CommandResult
     ) throws {
-        let target = try prepareTarget(executable: executable)
-        let lock = try acquireLock(for: target)
-        defer {
-            _ = flock(lock, LOCK_UN)
-            close(lock)
+        try update(executable: executable, onProgress: onProgress, replace: replace) { args, cwd, _ in try run(args, cwd) }
+    }
+
+    func update(
+        executable: URL, onProgress: (String) -> Void = { _ in }, replace: (String, String) -> Int32 = { rename($0, $1) },
+        run: ([String], URL, [String: String]) throws -> CommandResult
+    ) throws {
+        let session = try UpdateSession(updater: self, executable: executable)
+        defer { session.cleanup() }
+        while let command = try session.nextCommand(onProgress: onProgress) {
+            let result = try run(command.arguments, command.directory, Self.gitEnvironment)
+            try session.complete(result, arguments: command.arguments, replace: replace, onProgress: onProgress)
         }
-        let (temporary, source) = try createStagingDirectory()
-        defer { try? FileManager.default.removeItem(at: temporary) }
-        func checked(_ arguments: [String], at directory: URL) throws -> String {
-            try Self.checkCancellation()
-            return try Self.verifyOutput(try run(arguments, directory), arguments: arguments)
-        }
-        onProgress("Fetching \(agent.name) source (\(configuration.reference))…")
-        _ = try checked(cloneArguments(to: source), at: temporary)
-        // Fetch the configured ref explicitly; non-default branches must not depend on local tracking refs.
-        _ = try checked(fetchArguments, at: source)
-        // Resolve exactly what was fetched; the clone's local branches and tags are never consulted.
-        let revision = try checked(Self.resolveRevisionArguments, at: source)
-        try Self.validateRevision(revision)
-        _ = try checked(["git", "checkout", "--detach", revision], at: source)
-        onProgress("Building release product \(agent.executableName)…")
-        _ = try checked(buildArguments, at: source)
-        let buildPath = try checked(Self.binPathArguments, at: source)
-        let staged = try stageBuiltArtifact(buildPath: buildPath, target: target)
-        defer { try? FileManager.default.removeItem(at: staged) }
-        let version = try checked([staged.path, "--version"], at: temporary)
-        try verifyAndReplace(
-            version: version, revision: revision, staged: staged, target: target, replace: replace, onProgress: onProgress)
     }
 
     func updateAsync(
         executable: URL, onProgress: (String) -> Void = { _ in }, replace: (String, String) -> Int32 = { rename($0, $1) },
         run: ([String], URL) async throws -> CommandResult
     ) async throws {
-        let target = try prepareTarget(executable: executable)
-        let lock = try acquireLock(for: target)
-        defer {
-            _ = flock(lock, LOCK_UN)
-            close(lock)
+        try await updateAsync(executable: executable, onProgress: onProgress, replace: replace) { args, cwd, _ in
+            try await run(args, cwd)
         }
-        let (temporary, source) = try createStagingDirectory()
-        defer { try? FileManager.default.removeItem(at: temporary) }
-        func checked(_ arguments: [String], at directory: URL) async throws -> String {
-            try Self.checkCancellation()
-            return try Self.verifyOutput(try await run(arguments, directory), arguments: arguments)
+    }
+
+    func updateAsync(
+        executable: URL, onProgress: (String) -> Void = { _ in }, replace: (String, String) -> Int32 = { rename($0, $1) },
+        run: ([String], URL, [String: String]) async throws -> CommandResult
+    ) async throws {
+        let session = try UpdateSession(updater: self, executable: executable)
+        defer { session.cleanup() }
+        while let command = try session.nextCommand(onProgress: onProgress) {
+            let result = try await run(command.arguments, command.directory, Self.gitEnvironment)
+            try session.complete(result, arguments: command.arguments, replace: replace, onProgress: onProgress)
         }
-        onProgress("Fetching \(agent.name) source (\(configuration.reference))…")
-        _ = try await checked(cloneArguments(to: source), at: temporary)
-        _ = try await checked(fetchArguments, at: source)
-        let revision = try await checked(Self.resolveRevisionArguments, at: source)
-        try Self.validateRevision(revision)
-        _ = try await checked(["git", "checkout", "--detach", revision], at: source)
-        onProgress("Building release product \(agent.executableName)…")
-        _ = try await checked(buildArguments, at: source)
-        let buildPath = try await checked(Self.binPathArguments, at: source)
-        let staged = try stageBuiltArtifact(buildPath: buildPath, target: target)
-        defer { try? FileManager.default.removeItem(at: staged) }
-        let version = try await checked([staged.path, "--version"], at: temporary)
-        try verifyAndReplace(
-            version: version, revision: revision, staged: staged, target: target, replace: replace, onProgress: onProgress)
     }
 }

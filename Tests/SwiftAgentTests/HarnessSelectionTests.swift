@@ -22,7 +22,7 @@ final class HarnessSelectionTests: XCTestCase {
                 (
                     "agy",
                     ["agy"] + (yolo ? ["--dangerously-skip-permissions"] : ["--mode", "accept-edits"]) + [
-                        "--print", "{prompt}",
+                        "--output-format", "stream-json", "--print", "{prompt}",
                     ]
                 ),
                 (
@@ -124,6 +124,25 @@ final class HarnessSelectionTests: XCTestCase {
             try await AnthropicAdapter(configuration: Configuration()).detect(in: directory)
             XCTFail("Expected missing anthropic model error")
         } catch { XCTAssertTrue(String(describing: error).contains("providers.anthropic.model")) }
+
+        configuration.executor = ["gemini"]
+        configuration.providers.gemini.model = "gemini-test"
+        configuration.providers.gemini.baseURL = "http://127.0.0.1:8080/v1beta"
+        let rawGemini = try await Harnesses.select(configuration: configuration, directory: directory)
+        let gemini = try XCTUnwrap(rawGemini as? GeminiAdapter)
+        XCTAssertEqual(gemini.configuration.providers.gemini.model, "gemini-test")
+        await assertThrowsAsync { try await Harnesses.select(configuration: configuration, directory: directory, yolo: true) }
+        XCTAssertTrue(Harnesses.inspectable(configuration: configuration).map(\.name).contains("gemini"))
+        do {
+            try await GeminiAdapter(configuration: Configuration()).detect(in: directory)
+            XCTFail("Expected missing gemini model error")
+        } catch { XCTAssertTrue(String(describing: error).contains("providers.gemini.model")) }
+
+        for provider in ["Ollama", "OpenAI", "Anthropic", "Gemini"] {
+            XCTAssertTrue(
+                Harnesses.unavailableHarnessMessage.contains(provider), "Unavailable harness message should mention \(provider)"
+            )
+        }
     }
 
     func testParallelAutoDetectionPreservesPriorityOrderAndRunsConcurrently() async throws {

@@ -42,7 +42,8 @@ enum SquashMessageBuilder {
     }
 
     static func sanitizeGeneratedMessage(_ raw: String) -> String? {
-        var text = raw.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = Planner.stripFileURILinks(raw).replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(
+            in: .whitespacesAndNewlines)
         if text.hasPrefix("```") {
             let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
             if lines.count >= 2, lines.last?.trimmingCharacters(in: .whitespaces) == "```" {
@@ -117,14 +118,22 @@ extension Runner {
         let lock = try RepositoryLock(at: repo.commonDirectory.appendingPathComponent(agent.executableName + ".lock"))
         defer { lock.release() }
         let store = try await StateStore.openAsync(repository: repo, dataDirectory: dataDirectory, agent: agent)
-        var resolvedHarness = harness
-        if resolvedHarness == nil && message == nil && useHarness {
-            resolvedHarness = (try? await Harnesses.selectAll(configuration: config, directory: repo.root, yolo: false))?.first
+        let stop = repo.commonDirectory.appendingPathComponent(agent.executableName + ".stop")
+        try? FileManager.default.removeItem(at: stop)
+        defer { try? FileManager.default.removeItem(at: stop) }
+        return try await ExecutionContext.withRuntimeContext(
+            stopFile: stop, workspace: config.workspace, onOutput: ExecutionContext.onOutput
+        ) {
+            var resolvedHarness = harness
+            if resolvedHarness == nil && message == nil && useHarness {
+                resolvedHarness =
+                    (try? await Harnesses.selectAll(configuration: config, directory: repo.root, yolo: false))?.first
+            }
+            return try await squashLocked(
+                repo: repo, configuration: config, sourceBranch: sourceBranch, targetBranch: resolvedTarget, message: message,
+                harness: resolvedHarness, useHarness: useHarness, deleteBranch: deleteBranch, store: store,
+                deadline: ProcessInfo.processInfo.systemUptime + config.limits.timeoutSeconds, onProgress: onProgress)
         }
-        return try await squashLocked(
-            repo: repo, configuration: config, sourceBranch: sourceBranch, targetBranch: resolvedTarget, message: message,
-            harness: resolvedHarness, useHarness: useHarness, deleteBranch: deleteBranch, store: store,
-            deadline: ProcessInfo.processInfo.systemUptime + config.limits.timeoutSeconds, onProgress: onProgress)
     }
 
     func squashLocked(
@@ -220,12 +229,15 @@ extension Runner {
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(
             "swag-squash-" + UUID().uuidString.lowercased(), isDirectory: true)
         do {
-            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(
+                at: scratch, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             defer { try? FileManager.default.removeItem(at: scratch) }
             let remaining = try ExecutionContext.remaining(until: deadline)
             let prompt = SquashMessageBuilder.prompt(
                 sourceBranch: sourceBranch, targetBranch: targetBranch, diffStat: diffStat, diff: diff)
-            let result = try await harness.run(prompt: prompt, cwd: scratch, timeout: min(120, remaining))
+            let result = try await ExecutionContext.$allowNativeTools.withValue(false) {
+                try await harness.run(prompt: prompt, cwd: scratch, timeout: min(120, remaining))
+            }
             guard result.status == 0, !result.timedOut else { return nil }
             let raw = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? result.output : result.stdout
             return SquashMessageBuilder.sanitizeGeneratedMessage(raw)

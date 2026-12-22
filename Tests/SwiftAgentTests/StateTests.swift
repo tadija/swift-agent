@@ -214,6 +214,51 @@ final class StateTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: retainedCheckout.path))
     }
 
+    func testCleanAsyncMatchesSyncForDryRunLockAndGitWorktreeRemoval() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repoDir = root.appendingPathComponent("repo")
+        let dataDir = root.appendingPathComponent("data")
+        try FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
+        let commands = CommandRunner()
+        for args in [
+            ["init", "-b", "main"],
+            [
+                "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m",
+                "Initial",
+            ],
+        ] { XCTAssertEqual(try commands.run("/usr/bin/env", ["git"] + args, cwd: repoDir).status, 0) }
+
+        let workspace = try await Workspace.open(at: repoDir)
+        let store = try await StateStore.openAsync(repository: workspace, dataDirectory: dataDir)
+        let disposableWT = store.directory.appendingPathComponent("worktree-async-old")
+        XCTAssertEqual(
+            try commands.run("/usr/bin/env", ["git", "worktree", "add", "--detach", disposableWT.path], cwd: repoDir).status, 0)
+        let artifact = store.directory.appendingPathComponent("patch-async-old")
+        try Data("temp".utf8).write(to: artifact)
+
+        let runner = Runner(agent: .generic)
+        let dryReport = try await runner.cleanAsync(at: repoDir, dataDirectory: dataDir, dryRun: true)
+        XCTAssertTrue(dryReport.dryRun)
+        XCTAssertEqual(dryReport.removedWorktrees.map { URL(fileURLWithPath: $0).lastPathComponent }, ["worktree-async-old"])
+        XCTAssertEqual(dryReport.removedArtifacts.map { URL(fileURLWithPath: $0).lastPathComponent }, ["patch-async-old"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: disposableWT.path))
+
+        let lock = try RepositoryLock(at: workspace.commonDirectory.appendingPathComponent("swag.lock"))
+        await assertThrowsAsync { try await runner.cleanAsync(at: repoDir, dataDirectory: dataDir) }
+        lock.release()
+
+        let report = try await runner.cleanAsync(at: repoDir, dataDirectory: dataDir, dryRun: false)
+        XCTAssertFalse(report.dryRun)
+        XCTAssertEqual(report.removedWorktrees.map { URL(fileURLWithPath: $0).lastPathComponent }, ["worktree-async-old"])
+        XCTAssertEqual(report.removedArtifacts.map { URL(fileURLWithPath: $0).lastPathComponent }, ["patch-async-old"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: disposableWT.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: artifact.path))
+        let worktreeList = try commands.run("/usr/bin/env", ["git", "worktree", "list", "--porcelain"], cwd: repoDir).output
+        XCTAssertFalse(worktreeList.contains(disposableWT.path))
+    }
+
     func testMaxHistoryRecordsAutoPrunesDuringSession() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

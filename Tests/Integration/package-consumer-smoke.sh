@@ -82,7 +82,7 @@ grep -q 'Commit: doc-agent/project (' "$fixture/run"
 grep -q no_candidate "$fixture/noop"
 printf 'OVERRIDE_MISSION: inspect the documentation.\n' > "$fixture/override.md"
 export CONSUMER_PROMPT_CAPTURE="$fixture/override-prompt"
-"$fixture/doc-agent" run --prompt "$fixture/override.md" > "$fixture/override-run"
+"$fixture/doc-agent" run --mission "$fixture/override.md" > "$fixture/override-run"
 grep -q no_candidate "$fixture/override-run"
 grep -q OVERRIDE_MISSION "$CONSUMER_PROMPT_CAPTURE"
 if grep -q 'Improve one usage example.' "$CONSUMER_PROMPT_CAPTURE"; then exit 1; fi

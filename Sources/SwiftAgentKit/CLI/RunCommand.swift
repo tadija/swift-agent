@@ -1,12 +1,14 @@
 import Foundation
 
 extension AgentCLI {
-    static let runFlags: Set<String> = ["--skip-checks", "--yolo", "--force", "--verbose", "--stream"]
+    static let runFlags: Set<String> = [
+        "--skip-checks", "--yolo", "--force", "--verbose", "--stream", "--resume", "--trust-workspace", "--no-workspace-config",
+    ]
     static let runValueOptions: Set<String> = [
         "--format", "--reviewer", "--duration", "--until", "--mode", "--sandbox", "--action", "--forge", "--delivery",
-        "--branch", "--base", "--prompt", "--instructions", "--identity", "--ollama-model", "--ollama-host", "--openai-model",
+        "--branch", "--base", "--instructions", "--identity", "--ollama-model", "--ollama-host", "--openai-model",
         "--openai-host", "--openai-key-env", "--anthropic-model", "--anthropic-host", "--anthropic-key-env", "--gemini-model",
-        "--gemini-host", "--gemini-key-env", "--completion-criteria", "--mission", "--flow", "--harness", "--count",
+        "--gemini-host", "--gemini-key-env", "--completion", "--mission", "--flow", "--stage", "--harness", "--count",
     ]
 
     static func detectStructuredFormat(in arguments: [String]) -> Bool {
@@ -28,6 +30,29 @@ extension AgentCLI {
         return structured
     }
 
+    static func detectWorkspaceTrustFlags(in arguments: [String]) -> (trust: Bool, ignore: Bool) {
+        let normalized = CLIOptions.normalize(arguments)
+        var index = 1
+        var trust = false
+        var ignore = false
+        while index < normalized.count {
+            let option = normalized[index]
+            if option == "--" { break }
+            if option == "--trust-workspace" {
+                trust = true
+                index += 1
+            } else if option == "--no-workspace-config" {
+                ignore = true
+                index += 1
+            } else if runValueOptions.contains(option) {
+                index += 2
+            } else {
+                index += 1
+            }
+        }
+        return (trust, ignore)
+    }
+
     static func runCommand(
         args rawArgs: [String], directory: URL, agent: AgentDefinition, runner: Runner,
         writeEvent: @escaping (ExecutionEvent) -> Void, setStructured: (Bool) -> Void
@@ -41,14 +66,28 @@ extension AgentCLI {
             FileHandle.standardOutput.write(Data((message + "\n").utf8))
         }
         let workspace = try await Workspace.open(at: directory)
-        var configuration = try Configuration.load(workspace: workspace, agent: agent)
+        let trustFlags = detectWorkspaceTrustFlags(in: args)
+        let ignoreWorkspaceConfig = trustFlags.ignore
+        let trustWorkspaceFlag = trustFlags.trust
+        if ignoreWorkspaceConfig && trustWorkspaceFlag {
+            throw AgentError.message("Choose either --trust-workspace or --no-workspace-config, not both")
+        }
+        let requireTrusted = ProcessInfo.processInfo.environment["SWAG_REQUIRE_TRUSTED_WORKSPACE"] == "1"
+        var configuration = try Configuration.load(
+            workspace: workspace, agent: agent, includeWorkspaceConfig: !ignoreWorkspaceConfig,
+            requireTrustedWorkspaceConfig: requireTrusted && !trustWorkspaceFlag)
+        let workspaceConfigRisks =
+            ignoreWorkspaceConfig || trustWorkspaceFlag
+            ? [] : (try Configuration.workspaceConfigRisks(workspace: workspace, agent: agent))
         var yolo = false
         var force = false
         var skipChecks = false
         var verbose = false
         var stream = false
+        var resume = false
         var deadline: Date?
         var selectedFlow: String?
+        var startStage: String?
         var options: Set<String> = []
         var index = 1
         while index < args.count {
@@ -67,6 +106,8 @@ extension AgentCLI {
                 case "--force": force = true
                 case "--verbose": verbose = true
                 case "--stream": stream = true
+                case "--resume": resume = true
+                case "--trust-workspace", "--no-workspace-config": break
                 default: break
                 }
                 continue
@@ -114,11 +155,6 @@ extension AgentCLI {
                 configuration.workspace.delivery = delivery
             case "--branch": configuration.git.branch = value
             case "--base": configuration.git.base = value
-            case "--prompt":
-                guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    throw AgentError.message("--prompt requires a nonempty path")
-                }
-                configuration.mission.prompt = URL(fileURLWithPath: value, relativeTo: directory).standardizedFileURL.path
             case "--instructions": configuration.instructions = value
             case "--identity": configuration.git.identity = value
             case "--ollama-model": configuration.providers.ollama.model = value
@@ -132,11 +168,28 @@ extension AgentCLI {
             case "--gemini-model": configuration.providers.gemini.model = value
             case "--gemini-host": configuration.providers.gemini.baseURL = value
             case "--gemini-key-env": configuration.providers.gemini.apiKeyEnv = value
-            case "--completion-criteria": configuration.mission.completionCriteria = value
+            case "--completion": configuration.mission.completionCriteria = value
             case "--mission":
-                configuration.mission.name = value
-                configuration.mission.prompt = nil
+                guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw AgentError.message("--mission requires a nonempty name or path")
+                }
+                let candidateURL = URL(fileURLWithPath: value, relativeTo: directory).standardizedFileURL
+                var isDir: ObjCBool = false
+                let existsAsFile =
+                    FileManager.default.fileExists(atPath: candidateURL.path, isDirectory: &isDir) && !isDir.boolValue
+                if value.hasSuffix(".md") || value.contains("/") || value.contains("\\") || existsAsFile {
+                    configuration.mission.prompt = candidateURL.path
+                    configuration.mission.name = nil
+                } else {
+                    configuration.mission.name = value
+                    configuration.mission.prompt = nil
+                }
             case "--flow": selectedFlow = value
+            case "--stage":
+                guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw AgentError.message("--stage requires a nonempty stage name")
+                }
+                startStage = value
             case "--harness":
                 configuration.executor = value.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             case "--count":
@@ -146,11 +199,16 @@ extension AgentCLI {
                 throw AgentError.message("Unknown or incomplete option: \(option). See \(agent.executableName) run --help.")
             }
         }
-        let sourceCount =
-            (options.contains("--mission") ? 1 : 0) + (options.contains("--prompt") ? 1 : 0)
-            + (options.contains("--flow") ? 1 : 0)
-        guard sourceCount <= 1 else { throw AgentError.message("Choose only one of --mission, --prompt, or --flow") }
+        guard !(options.contains("--mission") && options.contains("--flow")) else {
+            throw AgentError.message("Choose either --mission or --flow, not both")
+        }
+        if resume && options.contains("--mission") {
+            throw AgentError.message("--resume can only be used with multi-stage flows (omit --mission)")
+        }
+        if startStage != nil && selectedFlow == nil { throw AgentError.message("--stage requires --flow NAME|PATH") }
+        if resume && startStage != nil { throw AgentError.message("Choose either --resume or --stage, not both") }
         if !skipChecks { warnIfVerificationIsUnset(configuration, directory: workspace.root, agent: agent) }
+        if !structuredOutput { warnIfWorkspaceConfigHasRisks(workspaceConfigRisks, agent: agent) }
         if yolo { report("YOLO mode enabled.") }
         let liveOutput: (@Sendable (String) -> Void)? =
             stream && !structuredOutput ? { @Sendable chunk in FileHandle.standardError.write(Data(chunk.utf8)) } : nil
@@ -204,18 +262,36 @@ extension AgentCLI {
             if end.prefix(10) == start.prefix(10) { end = String(end.dropFirst(11)) }
             report("Started \(start), finished \(end) (total \(formatDuration(finished.timeIntervalSince(runStarted)))).")
         }
-        if let selectedFlow {
+        if selectedFlow != nil || resume {
             let flow: Flow
-            let candidateURL = URL(fileURLWithPath: selectedFlow, relativeTo: directory).standardizedFileURL
-            if selectedFlow.hasSuffix(".json") || selectedFlow.contains("/")
-                || FileManager.default.fileExists(atPath: candidateURL.path)
-            {
-                flow = try Flows.load(at: candidateURL, origin: "file")
+            if let selectedFlow {
+                let candidateURL = URL(fileURLWithPath: selectedFlow, relativeTo: directory).standardizedFileURL
+                if selectedFlow.hasSuffix(".json") || selectedFlow.contains("/")
+                    || FileManager.default.fileExists(atPath: candidateURL.path)
+                {
+                    flow = try Flows.load(at: candidateURL, origin: "file")
+                } else {
+                    flow = try Flows.named(selectedFlow, workspace: workspace, agent: agent)
+                }
             } else {
-                flow = try Flows.named(selectedFlow, workspace: workspace, agent: agent)
+                guard let saved = try await runner.flowStatusAsync(at: directory), saved.status != .completed else {
+                    throw AgentError.message(
+                        "No incomplete flow checkpoint found to resume. Pass --flow NAME to start a new flow.")
+                }
+                if let sourcePath = saved.sourcePath, FileManager.default.fileExists(atPath: sourcePath) {
+                    flow = try Flows.load(at: URL(fileURLWithPath: sourcePath), origin: "file")
+                } else {
+                    flow = try Flows.named(saved.flowName, workspace: workspace, agent: agent)
+                }
             }
             if !options.contains("--delivery"), let flowDelivery = flow.delivery {
                 configuration.workspace.delivery = flowDelivery
+            }
+            if options.contains("--count") {
+                guard (1...200).contains(configuration.limits.maxIterations) else {
+                    throw AgentError.message("--count for flows must be between 1 and 200")
+                }
+                configuration.limits.maxFlowStageIterations = configuration.limits.maxIterations
             }
             let finalActionOverride: FlowFinalAction?
             if options.contains("--action") {
@@ -231,8 +307,8 @@ extension AgentCLI {
             let flowResult = try await runner.executeFlow(
                 FlowRunRequest(
                     directory: directory, flow: flow, configuration: configuration, deadline: deadline, force: force,
-                    skipChecks: skipChecks, yolo: yolo, verbose: verbose, finalActionOverride: finalActionOverride),
-                onEvent: { event in if structuredOutput { writeEvent(event) } },
+                    skipChecks: skipChecks, yolo: yolo, verbose: verbose, finalActionOverride: finalActionOverride,
+                    resume: resume, stage: startStage), onEvent: { event in if structuredOutput { writeEvent(event) } },
                 onStageStart: { stage, idx, total in
                     report("\n=== Flow \(flow.name) — Stage \(idx)/\(total): \(stage.name) (max \(stage.maxIterations)) ===")
                 },
@@ -245,10 +321,24 @@ extension AgentCLI {
                 return 130
             }
             let allRecords = flowResult.stages.flatMap(\.result.records)
+            let completedStages =
+                flowResult.checkpoint?.stages.filter { $0.status == .completed }.count
+                ?? flowResult.stages.filter(\.succeeded).count
             report("")
             report(
-                "Flow \(flowResult.flowName) \(flowResult.succeeded ? "completed" : "stopped"): \(flowResult.stages.count)/\(flow.stages.count) stage(s), \(allRecords.count) iteration(s)."
+                "Flow \(flowResult.flowName) \(flowResult.succeeded ? "completed" : "stopped"): \(completedStages)/\(flow.stages.count) stage(s) completed, \(allRecords.count) iteration(s)."
             )
+            if !flowResult.succeeded, let failed = flowResult.stages.last(where: { !$0.succeeded }) {
+                let reason = failed.result.stopReason
+                if reason == .iterationLimit, failed.result.records.last?.succeeded == true {
+                    report("Stage '\(failed.name)' hit its iteration limit without claiming SWIFT_AGENT_MISSION_COMPLETE.")
+                } else {
+                    report("Stage '\(failed.name)' stopped (\(reason.rawValue)).")
+                }
+            }
+            if !flowResult.succeeded {
+                report("Resume with: \(agent.executableName) run --flow \(flowResult.flowName) --resume")
+            }
             let usages = allRecords.compactMap(\.usage)
             if !usages.isEmpty {
                 let totalCached = usages.compactMap(\.cachedInputTokens).reduce(0, +)

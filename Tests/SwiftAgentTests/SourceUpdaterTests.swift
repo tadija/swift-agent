@@ -49,16 +49,25 @@ final class SourceUpdaterTests: XCTestCase {
             let link = root.appendingPathComponent("link")
             try files.createSymbolicLink(at: link, withDestinationURL: destination)
             var calls: [[String]] = []
+            var environments: [[String: String]] = []
             var temporary: URL?
-            try updater.update(executable: link) { args, cwd in
+            try updater.update(executable: link) { args, cwd, env in
                 calls.append(args)
+                environments.append(env)
                 if temporary == nil { temporary = cwd }
                 XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), "old binary")
                 return result(args, build)
             }
-            XCTAssertTrue(calls.contains(["git", "fetch", "--", "origin", "refs/tags/v1"]))
-            XCTAssertTrue(calls.contains(["git", "checkout", "--detach", sha]))
+            let cloneCall = try XCTUnwrap(calls.first)
+            XCTAssertEqual(Array(cloneCall.prefix(4)), ["git", "-c", "core.hooksPath=/dev/null", "clone"])
+            XCTAssertTrue(calls.contains(["git", "-c", "core.hooksPath=/dev/null", "fetch", "--", "origin", "refs/tags/v1"]))
+            XCTAssertTrue(
+                calls.contains([
+                    "git", "-c", "core.hooksPath=/dev/null", "rev-parse", "--verify", "--end-of-options", "FETCH_HEAD^{commit}",
+                ]))
+            XCTAssertTrue(calls.contains(["git", "-c", "core.hooksPath=/dev/null", "checkout", "--detach", sha]))
             XCTAssertTrue(calls.contains(["swift", "build", "-c", "release", "--product", "fixture"]))
+            XCTAssertTrue(environments.allSatisfy { $0["GIT_TERMINAL_PROMPT"] == "0" && $0["GIT_NO_REPLACE_OBJECTS"] == "1" })
             XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), "new binary")
             XCTAssertEqual(try files.destinationOfSymbolicLink(atPath: link.path), destination.path)
             XCTAssertEqual(
@@ -273,10 +282,49 @@ final class SourceUpdaterTests: XCTestCase {
         let updater = SourceUpdater(
             configuration: try .init(repository: "file:///trusted/source", reference: "refs/tags/v1"), agent: agent)
         var messages: [String] = []
-        try await updater.updateAsync(executable: destination, onProgress: { messages.append($0) }) { args, _ in
-            self.result(args, build)
+        var asyncCalls: [[String]] = []
+        var asyncEnvs: [[String: String]] = []
+        try await updater.updateAsync(executable: destination, onProgress: { messages.append($0) }) { args, _, env in
+            asyncCalls.append(args)
+            asyncEnvs.append(env)
+            return self.result(args, build)
         }
         XCTAssertTrue(messages.contains { $0.contains("Fixture Agent 1.0.0") })
         XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), "new binary")
+        XCTAssertTrue(
+            asyncCalls.filter { $0.first == "git" }.allSatisfy {
+                $0.count >= 3 && $0[1] == "-c" && $0[2] == "core.hooksPath=/dev/null"
+            })
+        XCTAssertTrue(asyncEnvs.allSatisfy { $0["GIT_TERMINAL_PROMPT"] == "0" })
+    }
+
+    func testUpdateAsyncFailurePreservesOriginalAndCleansStaging() async throws {
+        let root = files.temporaryDirectory.appendingPathComponent("source-update-async-fail-" + UUID().uuidString)
+        try files.createDirectory(at: root, withIntermediateDirectories: false)
+        defer {
+            try? files.removeItem(at: root)
+            CLISignals.requested = 0
+        }
+        let destination = root.appendingPathComponent("fixture")
+        let build = root.appendingPathComponent("build")
+        try files.createDirectory(at: build, withIntermediateDirectories: false)
+        for (url, value) in [(destination, "old binary"), (build.appendingPathComponent("fixture"), "new binary")] {
+            try Data(value.utf8).write(to: url)
+            try files.setAttributes([.posixPermissions: 0o751], ofItemAtPath: url.path)
+        }
+        let updater = SourceUpdater(
+            configuration: try .init(repository: "file:///trusted/source", reference: "refs/tags/v1"), agent: agent)
+        var temporary: URL?
+        do {
+            try await updater.updateAsync(executable: destination) { args, cwd, _ in
+                if temporary == nil { temporary = cwd }
+                if args.last == "--version" { return CommandResult(status: 0, output: "Other Agent 1.0", timedOut: false) }
+                return self.result(args, build)
+            }
+            XCTFail("Expected version mismatch error")
+        } catch {}
+        XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), "old binary")
+        XCTAssertFalse(files.fileExists(atPath: try XCTUnwrap(temporary).path))
+        XCTAssertFalse(try files.contentsOfDirectory(atPath: root.path).contains { $0.hasPrefix(".fixture-update-") })
     }
 }

@@ -31,8 +31,8 @@ printf 'Review extracted records\nSWIFT_AGENT_MISSION_COMPLETE\n'
 HARNESS
 chmod +x "$fixture/bin/extract" "$fixture/bin/claude"
 printf '%s\n' '{"mission":{"prompt":"missing-overridden.md"},"executor":["extract-tool","claude"],"tools":{"extract-tool":["extract","{prompt}"]},"baseline":[],"verification":["test -s output/records.json"]}' > swag.json
-if "$agent" run --mission data-extraction --prompt missing.md > "$fixture/conflict" 2>&1; then exit 1; fi
-grep -q 'Choose only one of --mission, --prompt, or --flow' "$fixture/conflict"
+if "$agent" run --mission data-extraction --flow audit > "$fixture/conflict" 2>&1; then exit 1; fi
+grep -q 'Choose either --mission or --flow, not both' "$fixture/conflict"
 "$agent" run --mission data-extraction --mode io --count 5 > "$fixture/finite"
 grep -q '2 iteration(s): 2 change(s), 0 failure(s)' "$fixture/finite"
 grep -q 'Mission completed' "$fixture/finite"
@@ -63,7 +63,7 @@ grep -q 'Harnesses: doc-tool, doc-two.' "$fixture/spaced"
 printf '%s\n' '{"executor":["unavailable"],"tools":{"doc-tool":["document","{prompt}"]}}' > swag.json
 
 # Explicit criteria turn this unchanged continuous assignment into finite completion.
-"$agent" run --mission documentation --harness doc-tool --count 5 --completion-criteria 'The documentation was reviewed' > "$fixture/completion"
+"$agent" run --mission documentation --harness doc-tool --count 5 --completion 'The documentation was reviewed' > "$fixture/completion"
 grep -q 'Mission completed' "$fixture/completion"
 grep -q '1 iteration(s): 0 change(s), 0 failure(s)' "$fixture/completion"
 printf 'CLI harness precedence and explicit completion smoke checks passed\n'

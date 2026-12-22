@@ -54,18 +54,25 @@ final class ScheduleTests: RepositoryTestCase {
         let schedule = try scheduler.add(
             repository: checkout, executable: "/usr/local/bin/swag", at: "04:15", duration: "1h", days: "mon,wed,fri")
         XCTAssertEqual(schedule.days, ["mon", "wed", "fri"])
+        let logURL = scheduler.directory.appendingPathComponent(schedule.id + ".log")
         #if os(macOS)
             let plistData = try Data(contentsOf: scheduler.directory.appendingPathComponent(schedule.id + ".plist"))
             let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any])
             let intervals = try XCTUnwrap(plist["StartCalendarInterval"] as? [[String: Int]])
             XCTAssertEqual(intervals.map { $0["Weekday"] }, [1, 3, 5])
+            XCTAssertEqual(plist["StandardOutPath"] as? String, logURL.path)
+            XCTAssertEqual(plist["StandardErrorPath"] as? String, logURL.path)
         #else
+            let service = try String(
+                contentsOf: scheduler.directory.appendingPathComponent("swag-\(schedule.id).service"), encoding: .utf8)
+            let escapedLog = logURL.path.replacingOccurrences(of: "%", with: "%%")
+            XCTAssertTrue(service.contains("StandardOutput=append:\(escapedLog)\n"))
+            XCTAssertTrue(service.contains("StandardError=append:\(escapedLog)\n"))
             let timer = try String(
                 contentsOf: scheduler.directory.appendingPathComponent("swag-\(schedule.id).timer"), encoding: .utf8)
             XCTAssertTrue(timer.contains("OnCalendar=Mon,Wed,Fri *-*-* 04:15:00"))
         #endif
 
-        let logURL = scheduler.directory.appendingPathComponent(schedule.id + ".log")
         try Data("line1\nline2\nline3\n".utf8).write(to: logURL)
         XCTAssertEqual(try scheduler.logs(schedule.id, tail: 2), "line2\nline3")
         XCTAssertEqual(try scheduler.logs(schedule.id), "line1\nline2\nline3\n")
@@ -73,8 +80,40 @@ final class ScheduleTests: RepositoryTestCase {
         let statuses = try scheduler.status(id: schedule.id) { _, _ in CommandResult(status: 0, output: "ok", timedOut: false) }
         XCTAssertEqual(statuses.count, 1)
         XCTAssertEqual(statuses[0].schedule, "mon,wed,fri 04:15")
+        XCTAssertEqual(statuses[0].logPath, logURL.path)
         XCTAssertTrue(statuses[0].logExists)
         XCTAssertGreaterThan(statuses[0].logBytes, 0)
+        try scheduler.remove(schedule.id) { _, _ in CommandResult(status: 0, output: "", timedOut: false) }
+    }
+
+    func testSystemdUnitGenerationRedirectsStdoutAndStderrToLogFile() throws {
+        let scheduler = try Scheduler(dataDirectory: data)
+        let schedule = try scheduler.add(repository: checkout, executable: "/usr/local/bin/swag", at: "05:30", duration: "1h")
+        let statuses = try scheduler.status(id: schedule.id) { _, _ in CommandResult(status: 0, output: "", timedOut: false) }
+        let expectedLogPath = try XCTUnwrap(statuses.first?.logPath)
+        let scriptPath = scheduler.directory.appendingPathComponent(schedule.id + ".sh").path
+
+        let service = Scheduler.systemdServiceUnit(scriptPath: scriptPath, logPath: expectedLogPath)
+        let escapedLog = expectedLogPath.replacingOccurrences(of: "%", with: "%%")
+        XCTAssertEqual(
+            service,
+            "[Service]\nType=oneshot\nExecStart=/bin/sh \"\(scriptPath)\"\n"
+                + "StandardOutput=append:\(escapedLog)\nStandardError=append:\(escapedLog)\n")
+
+        let specialScript = "/tmp/my schedules/100% \"quoted\"\\run.sh"
+        let specialLog = "/tmp/my schedules/100% \"quoted\"\\run.log"
+        let specialService = Scheduler.systemdServiceUnit(scriptPath: specialScript, logPath: specialLog)
+        XCTAssertTrue(specialService.contains("ExecStart=/bin/sh \"/tmp/my schedules/100%% \\\"quoted\\\"\\\\run.sh\"\n"))
+        XCTAssertTrue(specialService.contains("StandardOutput=append:/tmp/my schedules/100%% \"quoted\"\\run.log\n"))
+        XCTAssertTrue(specialService.contains("StandardError=append:/tmp/my schedules/100%% \"quoted\"\\run.log\n"))
+
+        XCTAssertEqual(
+            Scheduler.systemdTimerUnit(at: "05:30", days: nil),
+            "[Timer]\nOnCalendar=*-*-* 05:30:00\nPersistent=false\n[Install]\nWantedBy=timers.target\n")
+        XCTAssertEqual(
+            Scheduler.systemdTimerUnit(at: "05:30", days: ["mon", "wed", "fri"]),
+            "[Timer]\nOnCalendar=Mon,Wed,Fri *-*-* 05:30:00\nPersistent=false\n[Install]\nWantedBy=timers.target\n")
+
         try scheduler.remove(schedule.id) { _, _ in CommandResult(status: 0, output: "", timedOut: false) }
     }
 
@@ -157,5 +196,34 @@ final class ScheduleTests: RepositoryTestCase {
             XCTAssertGreaterThanOrEqual(invoked.count, 3)
         #endif
         try await scheduler.removeAsync(explicitSchedule.id) { _, _ in CommandResult(status: 1, output: "", timedOut: false) }
+    }
+
+    func testScheduleRemoveAsyncUnloadsInstalledTimerAndPreservesFilesOnFailure() async throws {
+        let scheduler = try Scheduler(dataDirectory: data)
+        let schedule = try await scheduler.addAsync(
+            repository: checkout, executable: "/usr/local/bin/swag", at: "03:45", duration: "1h")
+        #if os(macOS)
+            var failedCalls: [(String, [String])] = []
+            await assertThrowsAsync {
+                try await scheduler.removeAsync(schedule.id) { exe, args in
+                    failedCalls.append((exe, args))
+                    if args.first == "print" { return CommandResult(status: 0, output: "loaded", timedOut: false) }
+                    return CommandResult(status: 1, output: "bootout failed", timedOut: false)
+                }
+            }
+            XCTAssertEqual(failedCalls.map(\.1.first), ["print", "bootout"])
+            XCTAssertEqual(try scheduler.list().map(\.id), [schedule.id])
+
+            var successCalls: [(String, [String])] = []
+            try await scheduler.removeAsync(schedule.id) { exe, args in
+                successCalls.append((exe, args))
+                return CommandResult(status: 0, output: "", timedOut: false)
+            }
+            XCTAssertEqual(successCalls.map(\.1.first), ["print", "bootout"])
+            XCTAssertTrue(try scheduler.list().isEmpty)
+        #else
+            try await scheduler.removeAsync(schedule.id) { _, _ in CommandResult(status: 0, output: "", timedOut: false) }
+            XCTAssertTrue(try scheduler.list().isEmpty)
+        #endif
     }
 }

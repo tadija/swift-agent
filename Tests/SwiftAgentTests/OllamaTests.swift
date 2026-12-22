@@ -673,6 +673,209 @@ final class OllamaTests: RepositoryTestCase {
         XCTAssertThrowsError(try config.validate())
     }
 
+    func testGeminiAdapterExcludesThoughtPartsFromOutputTaskAndCommitSummary() async throws {
+        var config = Configuration(agent: .testAgent)
+        config.providers.gemini.model = "gemini-2.5-pro"
+        config.verification = ["test \"$(cat value.txt)\" = after"]
+        var adapter = GeminiAdapter(configuration: config)
+        let turn = TurnCounter()
+        adapter.request = { _, body, _ in
+            turn.value += 1
+            if turn.value == 1 {
+                return [
+                    "candidates": [
+                        [
+                            "content": [
+                                "role": "model",
+                                "parts": [
+                                    [
+                                        "text": "Plan: inspect and edit value.txt", "thought": true,
+                                        "thoughtSignature": "sig_plan",
+                                    ], ["text": "Applying replace_text now.", "thought": true],
+                                    [
+                                        "functionCall": [
+                                            "id": "call-1", "name": "replace_text",
+                                            "args": ["path": "value.txt", "old_text": "before", "new_text": "after"],
+                                        ]
+                                    ],
+                                ],
+                            ]
+                        ]
+                    ], "usageMetadata": ["promptTokenCount": 300, "candidatesTokenCount": 25],
+                ]
+            }
+            // Prior model turn must retain thought parts and thoughtSignature in multi-turn history.
+            let contents = try XCTUnwrap(body["contents"]?.arrayValue)
+            let modelTurn = try XCTUnwrap(contents.first { $0["role"]?.stringValue == "model" }?.objectValue)
+            let modelParts = try XCTUnwrap(modelTurn["parts"]?.arrayValue)
+            XCTAssertEqual(modelParts.count, 3)
+            XCTAssertEqual(modelParts[0]["thought"]?.boolValue, true)
+            XCTAssertEqual(modelParts[0]["thoughtSignature"]?.stringValue, "sig_plan")
+            XCTAssertEqual(modelParts[1]["thought"]?.boolValue, true)
+            XCTAssertEqual(modelParts[2]["functionCall"]?["name"]?.stringValue, "replace_text")
+            return [
+                "candidates": [
+                    [
+                        "content": [
+                            "role": "model",
+                            "parts": [
+                                [
+                                    "text": "Secret reasoning: do not leak into summary", "thought": true,
+                                    "thoughtSignature": "sig_verify",
+                                ], ["text": "Update fixture value", "thought": false],
+                                ["text": "\n\n- Verified via Gemini", "thoughtSignature": "sig_done"],
+                            ],
+                        ]
+                    ]
+                ], "usageMetadata": ["promptTokenCount": 340, "candidatesTokenCount": 20],
+            ]
+        }
+        let record = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config, harness: adapter, dataDirectory: data)
+        XCTAssertEqual(record.outcome, .committed, record.detail ?? "")
+        XCTAssertEqual(record.task, "Update fixture value\n\n- Verified via Gemini")
+        let commitMessage = try git(["log", "-1", "--format=%B", record.branch])
+        XCTAssertTrue(commitMessage.contains("Update fixture value"), commitMessage)
+        XCTAssertFalse(commitMessage.contains("Secret reasoning"), commitMessage)
+        XCTAssertFalse(commitMessage.contains("Plan: inspect"), commitMessage)
+        if let logPath = record.logPath {
+            let log = try String(contentsOfFile: logPath, encoding: .utf8)
+            XCTAssertFalse(log.contains("Secret reasoning"), log)
+            XCTAssertFalse(log.contains("Plan: inspect"), log)
+        }
+    }
+
+    func testGeminiAdapterRejectsThoughtOnlyFinalResponse() async throws {
+        var config = Configuration(agent: .testAgent)
+        config.providers.gemini.model = "gemini-2.5-pro"
+        var adapter = GeminiAdapter(configuration: config)
+        adapter.request = { _, _, _ in
+            ["candidates": [["content": ["role": "model", "parts": [["text": "Only internal thought", "thought": true]]]]]]
+        }
+        await assertThrowsAsync {
+            try await adapter.run(prompt: "update value", cwd: checkout, timeout: 10)
+        } verify: { error in
+            XCTAssertTrue(String(describing: error).contains("neither tool calls nor a final response"), "\(error)")
+        }
+    }
+
+    func testPlaintextHTTPRejectedForNonLoopbackAuthenticatedProviders() async throws {
+        for loopback in ["127.0.0.1", "127.0.0.2", "localhost", "LOCALHOST.", "::1", "[::1]"] {
+            XCTAssertTrue(HTTPTransport.isLoopbackHost(loopback), loopback)
+        }
+        for remote in ["192.168.1.50", "api.openai.com", "127.0.0.1.example.com", "localhost.example.com", ""] {
+            XCTAssertFalse(HTTPTransport.isLoopbackHost(remote), remote)
+        }
+
+        // Plaintext HTTP without credentials (e.g., LAN Ollama) remains allowed.
+        XCTAssertNoThrow(try HTTPTransport.validateBaseURL("http://192.168.1.50:11434", provider: "Ollama", headers: [:]))
+        // Loopback HTTP and remote HTTPS remain allowed with API keys.
+        for allowedURL in [
+            "https://api.example.com/v1", "http://127.0.0.1:8080/v1", "http://localhost:8080/v1", "http://[::1]:8080/v1",
+        ] {
+            XCTAssertNoThrow(
+                try HTTPTransport.validateBaseURL(
+                    allowedURL, provider: "OpenAI", headers: ["Authorization": "Bearer test-token"]), allowedURL)
+        }
+        // Non-loopback plaintext HTTP with credential headers must fail before any transport request.
+        for (provider, headers) in [
+            ("OpenAI", ["Authorization": "Bearer test-token"]), ("Anthropic", ["x-api-key": "test-token"]),
+            ("Gemini", ["x-goog-api-key": "test-token"]),
+        ] {
+            XCTAssertThrowsError(
+                try HTTPTransport.validateBaseURL("http://192.0.2.10:8080/v1", provider: provider, headers: headers)
+            ) { error in XCTAssertTrue(String(describing: error).contains("plaintext HTTP"), "\(error)") }
+        }
+
+        await assertThrowsAsync {
+            try await HTTPTransport.postOpenAISSEStream(
+                provider: "OpenAI", host: "http://192.0.2.10:8080/v1", endpoint: "chat/completions", body: [:], timeout: 2,
+                headers: ["Authorization": "Bearer test-token"], maxRetries: 0)
+        } verify: { error in
+            XCTAssertTrue(String(describing: error).contains("plaintext HTTP"), "\(error)")
+        }
+        await assertThrowsAsync {
+            try await HTTPTransport.postAnthropicSSEStream(
+                provider: "Anthropic", host: "http://192.0.2.10:8080/v1", endpoint: "messages", body: [:], timeout: 2,
+                headers: ["x-api-key": "test-token"], maxRetries: 0)
+        } verify: { error in
+            XCTAssertTrue(String(describing: error).contains("plaintext HTTP"), "\(error)")
+        }
+        await assertThrowsAsync {
+            try await HTTPTransport.postGeminiSSEStream(
+                provider: "Gemini", host: "http://192.0.2.10:8080/v1beta", endpoint: "models/m:streamGenerateContent?alt=sse",
+                body: [:], timeout: 2, headers: ["x-goog-api-key": "test-token"], maxRetries: 0)
+        } verify: { error in
+            XCTAssertTrue(String(describing: error).contains("plaintext HTTP"), "\(error)")
+        }
+
+        // Adapter detect() rejects non-loopback http:// when API key env var is present or auth header is configured.
+        var openAIConfig = Configuration(agent: .testAgent)
+        openAIConfig.providers.openai.model = "gpt-fixture"
+        openAIConfig.providers.openai.baseURL = "http://api.example.com/v1"
+        openAIConfig.providers.openai.apiKeyEnv = "PATH"
+        await assertThrowsAsync {
+            try await OpenAIAdapter(configuration: openAIConfig).detect(in: self.checkout)
+        } verify: { error in
+            XCTAssertTrue(String(describing: error).contains("plaintext HTTP"), "\(error)")
+        }
+
+        var anthropicConfig = Configuration(agent: .testAgent)
+        anthropicConfig.providers.anthropic.model = "claude-fixture"
+        anthropicConfig.providers.anthropic.baseURL = "http://api.example.com/v1"
+        anthropicConfig.providers.anthropic.apiKeyEnv = "PATH"
+        await assertThrowsAsync {
+            try await AnthropicAdapter(configuration: anthropicConfig).detect(in: self.checkout)
+        } verify: { error in
+            XCTAssertTrue(String(describing: error).contains("plaintext HTTP"), "\(error)")
+        }
+
+        var geminiConfig = Configuration(agent: .testAgent)
+        geminiConfig.providers.gemini.model = "gemini-fixture"
+        geminiConfig.providers.gemini.baseURL = "http://api.example.com/v1beta"
+        geminiConfig.providers.gemini.apiKeyEnv = "PATH"
+        await assertThrowsAsync {
+            try await GeminiAdapter(configuration: geminiConfig).detect(in: self.checkout)
+        } verify: { error in
+            XCTAssertTrue(String(describing: error).contains("plaintext HTTP"), "\(error)")
+        }
+
+        // Loopback IPv6 and HTTPS endpoints pass detect().
+        openAIConfig.providers.openai.baseURL = "http://[::1]:8080/v1"
+        try await OpenAIAdapter(configuration: openAIConfig).detect(in: checkout)
+        geminiConfig.providers.gemini.baseURL = "https://api.example.com/v1beta"
+        try await GeminiAdapter(configuration: geminiConfig).detect(in: checkout)
+    }
+
+    func testSearchRegexGuardsAgainstCatastrophicBacktrackingAndOversizedPatterns() async throws {
+        let tools = WorkspaceTools(root: checkout, protectedPaths: [], deadline: ProcessInfo.processInfo.systemUptime + 10)
+        let evilLine = String(repeating: "a", count: 40) + "!\n"
+        let longLine = String(repeating: "let x = 1; ", count: 1000) + "targetMarker\n"
+        _ = try await tools.execute(
+            "write_file", arguments: ["path": "src/sample.txt", "content": .string(evilLine + longLine)])
+
+        // Legitimate regex still matches on long lines.
+        let found = try await tools.execute("search", arguments: ["query": "target\\w+", "path": "src", "regex": true])
+        XCTAssertTrue(found.contains("src/sample.txt:2:"), found)
+
+        // Catastrophic backtracking regex must abort quickly instead of hanging.
+        let start = ProcessInfo.processInfo.systemUptime
+        await assertThrowsAsync {
+            try await tools.execute("search", arguments: ["query": "(a+)+$", "path": "src", "regex": true])
+        } verify: { error in
+            XCTAssertTrue(String(describing: error).contains("backtracking limit"), "\(error)")
+        }
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 3.0)
+
+        // Overlong regex pattern is rejected upfront.
+        let hugePattern = String(repeating: "a", count: WorkspaceTools.maxRegexPatternBytes + 1)
+        await assertThrowsAsync {
+            try await tools.execute("search", arguments: ["query": .string(hugePattern), "path": "src", "regex": true])
+        } verify: { error in
+            XCTAssertTrue(String(describing: error).contains("maximum length"), "\(error)")
+        }
+    }
+
     private static func call(_ name: String, _ arguments: [String: JSONValue]) -> JSONValue {
         .object(["function": .object(["name": .string(name), "arguments": .object(arguments)])])
     }

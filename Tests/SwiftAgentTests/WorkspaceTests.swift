@@ -461,4 +461,131 @@ final class WorkspaceTests: RepositoryTestCase {
             }, dataDirectory: data)
         XCTAssertEqual(record.outcome, .changed, record.detail ?? "")
     }
+
+    func testDirectBackendScansModifiedLargeFilesForSecretsVerificationAndSize() async throws {
+        try ordinary()
+        var config = configuration()
+        config.verification = []
+
+        // 1. Secret appended to a pre-existing >512 KiB file (even inside an overlong single line) is rejected.
+        let bigLine = String(repeating: "a", count: 600_000)
+        try write("large.txt", bigLine + "\n")
+        let token = "ghp_" + "1234567890abcdef123456"
+        let secretRejected = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("large.txt", bigLine + " " + token + "\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(secretRejected.outcome, .rejected)
+        XCTAssertTrue(
+            secretRejected.detail?.contains("Possible secret detected in large.txt") == true, secretRejected.detail ?? "")
+        XCTAssertFalse(secretRejected.detail?.contains(token) == true, secretRejected.detail ?? "")
+
+        // Allowlisting the large file path permits the edit.
+        var allowlisted = config
+        allowlisted.workspace.secretAllowlist = ["large.txt"]
+        try write("large.txt", bigLine + "\n")
+        let secretAllowed = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: allowlisted,
+            harness: FakeHarness { cwd in
+                try self.write("large.txt", bigLine + "\ntoken=\(token)\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(secretAllowed.outcome, .changed, secretAllowed.detail ?? "")
+
+        // 2. Appending more than maxPatchBytes to a large file or creating a >512 KiB new file triggers maxPatchBytes.
+        try write("large.txt", bigLine + "\n")
+        let oversizedAppend = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("large.txt", bigLine + "\n" + String(repeating: "b", count: 120_000) + "\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(oversizedAppend.outcome, .rejected)
+        XCTAssertTrue(
+            oversizedAppend.detail?.contains("Diff exceeds maxPatchBytes limit") == true, oversizedAppend.detail ?? "")
+
+        try write("large.txt", bigLine + "\n")
+        let oversizedNewFile = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("brand-new-huge.txt", String(repeating: "c", count: 600_000) + "\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(oversizedNewFile.outcome, .rejected)
+        XCTAssertTrue(
+            oversizedNewFile.detail?.contains("Diff exceeds maxPatchBytes limit") == true, oversizedNewFile.detail ?? "")
+        try? FileManager.default.removeItem(at: checkout.appendingPathComponent("brand-new-huge.txt"))
+
+        // 3. Pre-existing >512 KiB Swift test file enforces strictVerificationGuard (removal, skip, and cross-file moves).
+        let padding = String(repeating: "// filler\n", count: 60_000)
+        let testLine = "@" + "Test func passes() { #" + "expect(true) }\n"
+        try write("LargeSuite.swift", padding + testLine)
+        let removedVerification = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("LargeSuite.swift", padding + "// retired\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(removedVerification.outcome, .rejected)
+        XCTAssertTrue(
+            removedVerification.detail?.contains("Removal of verification requires human review") == true,
+            removedVerification.detail ?? "")
+
+        try write("LargeSuite.swift", padding + testLine)
+        let skipLine = "throw XCT" + "Skip(\"disabled\")\n"
+        let addedSkip = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("LargeSuite.swift", padding + testLine + skipLine, at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(addedSkip.outcome, .rejected)
+        XCTAssertTrue(addedSkip.detail?.contains("added 1 skip marker(s), removed 0") == true, addedSkip.detail ?? "")
+
+        try write("LargeSuite.swift", padding + testLine)
+        let movedTest = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("LargeSuite.swift", padding + "// moved\n", at: cwd)
+                try self.write("SmallSuite.swift", testLine, at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(movedTest.outcome, .changed, movedTest.detail ?? "")
+
+        // 4. Pre-existing file skipped due to totalSnapshotLimit is still scanned for secrets.
+        try write("a-budget.txt", String(repeating: "a", count: 80))
+        try write("z-overflow.txt", "clean\n")
+        let repo = try Workspace(at: checkout)
+        let store = try StateStore(repository: repo, dataDirectory: data)
+        let backend = try DirectIterationBackend(
+            repo: repo, config: config, harnessName: "fixture", store: store, sessionID: "sess-cap", taskPath: nil,
+            perFileSnapshotLimit: 524_288, totalSnapshotLimit: 64)
+        try backend.setup()
+        try write("z-overflow.txt", "clean\nkey=\(token)\n")
+        await assertThrowsAsync { _ = try await backend.collectAndValidateCandidate(claimingCompletion: false) { _, _, _ in } }
+    }
+
+    func testOrdinaryIOScansModifiedPreexistingOutputFilesForSecrets() async throws {
+        try ordinary()
+        let fm = FileManager.default
+        try fm.createDirectory(at: checkout.appendingPathComponent("input"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: checkout.appendingPathComponent("output"), withIntermediateDirectories: true)
+        try write("input/source.txt", "seed\n")
+        try write("output/report.txt", "initial report\n")
+
+        var ioConfig = configuration(io: true)
+        ioConfig.verification = []
+        let token = "AKIA" + "0123456789ABCDEF"
+        let rejected = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: ioConfig,
+            harness: FakeHarness { cwd in
+                try self.write("output/report.txt", "initial report\naws=\(token)\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(rejected.outcome, .rejected)
+        XCTAssertTrue(rejected.detail?.contains("Possible secret detected in output/report.txt") == true, rejected.detail ?? "")
+        XCTAssertFalse(rejected.detail?.contains(token) == true, rejected.detail ?? "")
+    }
 }

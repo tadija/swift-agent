@@ -164,7 +164,9 @@ final class PatchGuardTests: RepositoryTestCase {
                 return self.success()
             }, dataDirectory: data)
         XCTAssertEqual(rejected.outcome, .rejected)
-        XCTAssertTrue(rejected.detail?.contains("Diff exceeds safety limits") == true)
+        XCTAssertTrue(rejected.detail?.contains("Diff exceeds maxPatchBytes limit") == true, rejected.detail ?? "")
+        XCTAssertTrue(rejected.detail?.contains("500000 bytes") == true, rejected.detail ?? "")
+        XCTAssertFalse(rejected.detail?.contains("Possible secret") == true, rejected.detail ?? "")
     }
 
     func testPatchWideVerificationGuardAllowsCrossFileTestMovesAndSecretAllowlistWorks() async throws {
@@ -242,7 +244,8 @@ final class PatchGuardTests: RepositoryTestCase {
                 return self.success()
             }, dataDirectory: data)
         XCTAssertEqual(ioSecret.outcome, .rejected)
-        XCTAssertTrue(ioSecret.detail?.contains("possible secrets") == true, ioSecret.detail ?? "")
+        XCTAssertTrue(ioSecret.detail?.contains("Possible secret detected in output/report.md") == true, ioSecret.detail ?? "")
+        XCTAssertFalse(ioSecret.detail?.contains("maxPatchBytes") == true, ioSecret.detail ?? "")
 
         let ioEnv = try await Runner(agent: .testAgent).run(
             at: checkout, configuration: ioConfig,
@@ -260,5 +263,178 @@ final class PatchGuardTests: RepositoryTestCase {
                 return self.success()
             }, dataDirectory: data)
         XCTAssertEqual(ioBinary.outcome, .committed, ioBinary.detail ?? "")
+    }
+
+    func testBoundedStreamingPatchValidationHandlesLargeIOAndChunkBoundarySecrets() async throws {
+        // IO mode allows text outputs larger than limits.maxPatchBytes while streaming in bounded chunks.
+        var ioConfig = Configuration(agent: .testAgent)
+        ioConfig.verification = []
+        ioConfig.workspace.mode = .io
+        ioConfig.limits.maxPatchBytes = 2_000
+        try FileManager.default.createDirectory(at: checkout.appendingPathComponent("input"), withIntermediateDirectories: true)
+        try write("input/source.txt", "data\n")
+        let largeCleanReport = String(repeating: "report-line-0123456789\n", count: 1_000)
+        let ioLarge = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: ioConfig,
+            harness: FakeHarness { cwd in
+                try self.write("output/report.txt", largeCleanReport, at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(ioLarge.outcome, .committed, ioLarge.detail ?? "")
+
+        // Direct streaming patch validation catches a secret straddling a chunk boundary in an overlong line.
+        let token = "ghp_" + "1234567890abcdef123456"
+        let header = "diff --git a/output/blob.txt b/output/blob.txt\n--- /dev/null\n+++ b/output/blob.txt\n"
+        let overlongSecretPatch =
+            header + "+" + String(repeating: "x", count: 118) + " " + token + " " + String(repeating: "y", count: 150) + "\n"
+        let patchURL = temporary.appendingPathComponent("chunk-secret.diff")
+        try Data(overlongSecretPatch.utf8).write(to: patchURL)
+        XCTAssertThrowsError(
+            try PatchGuard.validatePatchFile(
+                at: patchURL, paths: ["output/blob.txt"], maxPatchBytes: 10_000, strictVerificationGuard: false,
+                secretAllowlist: [], chunkSize: 128, maxLineBufferBytes: 128, overlapBytes: 64)
+        ) { error in
+            let description = String(describing: error)
+            XCTAssertTrue(description.contains("Possible secret detected in output/blob.txt"), description)
+            XCTAssertFalse(description.contains(token), description)
+        }
+
+        // Allowlist still applies when scanning streamed overlong lines.
+        XCTAssertNoThrow(
+            try PatchGuard.validatePatchFile(
+                at: patchURL, paths: ["output/blob.txt"], maxPatchBytes: 10_000, strictVerificationGuard: false,
+                secretAllowlist: ["output/*"], chunkSize: 128, maxLineBufferBytes: 128, overlapBytes: 64))
+
+        // Hard size bound rejects oversized patch files without loading them into memory.
+        XCTAssertThrowsError(
+            try PatchGuard.validatePatchFile(
+                at: patchURL, paths: ["output/blob.txt"], maxPatchBytes: 128, strictVerificationGuard: false,
+                secretAllowlist: ["output/*"], chunkSize: 64, maxLineBufferBytes: 64, overlapBytes: 32)
+        ) { error in
+            let description = String(describing: error)
+            XCTAssertTrue(description.contains("Diff exceeds maxPatchBytes limit"), description)
+            XCTAssertTrue(description.contains("128 bytes"), description)
+            XCTAssertFalse(description.contains("Possible secret"), description)
+        }
+    }
+
+    func testValidatePatchTextEmitsSpecificDiagnosticsForEachGuard() {
+        // 1. Patch size limit exceeded.
+        let oversized = "diff --git a/big.txt b/big.txt\n--- /dev/null\n+++ b/big.txt\n+" + String(repeating: "x", count: 200)
+        XCTAssertThrowsError(
+            try PatchGuard.validatePatchText(
+                oversized, paths: ["big.txt"], maxPatchBytes: 100, strictVerificationGuard: true, secretAllowlist: [])
+        ) { error in
+            let message = String(describing: error)
+            XCTAssertTrue(message.contains("Diff exceeds maxPatchBytes limit"), message)
+            XCTAssertTrue(message.contains("> 100 bytes"), message)
+            XCTAssertFalse(message.contains("Possible secret"), message)
+            XCTAssertFalse(message.contains("Environment secret"), message)
+        }
+
+        // 2. Secret detection with and without file path (never echoes the secret value).
+        let token = "ghp_" + "9876543210abcdef123456"
+        let namedSecretPatch =
+            "diff --git a/app/config.swift b/app/config.swift\n--- /dev/null\n+++ b/app/config.swift\n+let k = \"\(token)\"\n"
+        XCTAssertThrowsError(
+            try PatchGuard.validatePatchText(
+                namedSecretPatch, paths: ["app/config.swift"], maxPatchBytes: 10_000, strictVerificationGuard: true,
+                secretAllowlist: [])
+        ) { error in
+            let message = String(describing: error)
+            XCTAssertTrue(message.contains("Possible secret detected in app/config.swift"), message)
+            XCTAssertFalse(message.contains("maxPatchBytes"), message)
+            XCTAssertFalse(message.contains(token), message)
+        }
+
+        XCTAssertThrowsError(
+            try PatchGuard.validatePatchText(
+                "+token=\(token)\n", paths: [], maxPatchBytes: 10_000, strictVerificationGuard: true, secretAllowlist: [])
+        ) { error in
+            let message = String(describing: error)
+            XCTAssertTrue(message.contains("Possible secret detected in diff"), message)
+            XCTAssertFalse(message.contains(token), message)
+        }
+
+        // 3. Environment secret file.
+        XCTAssertThrowsError(
+            try PatchGuard.validatePatchText(
+                "+KEY=value\n", paths: [".env.staging"], maxPatchBytes: 10_000, strictVerificationGuard: true,
+                secretAllowlist: [])
+        ) { error in
+            let message = String(describing: error)
+            XCTAssertTrue(message.contains("Environment secret file requires human review: .env.staging"), message)
+            XCTAssertFalse(message.contains("maxPatchBytes"), message)
+        }
+
+        // 4. Verification removal: removed assertion vs. added skip marker vs. both.
+        let removedAssertionPatch =
+            "diff --git a/Tests.swift b/Tests.swift\n--- a/Tests.swift\n+++ b/Tests.swift\n-XCT" + "AssertEqual(1, 1)\n"
+        XCTAssertThrowsError(
+            try PatchGuard.validatePatchText(
+                removedAssertionPatch, paths: ["Tests.swift"], maxPatchBytes: 10_000, strictVerificationGuard: true,
+                secretAllowlist: [])
+        ) { error in
+            let message = String(describing: error)
+            XCTAssertTrue(message.contains("Removal of verification requires human review"), message)
+            XCTAssertTrue(message.contains("removed 1 verification marker(s), added 0"), message)
+            XCTAssertFalse(message.contains("skip marker"), message)
+        }
+
+        let addedSkipPatch =
+            "diff --git a/Tests.swift b/Tests.swift\n--- a/Tests.swift\n+++ b/Tests.swift\n+throw XCT" + "Skip(\"disabled\")\n"
+        XCTAssertThrowsError(
+            try PatchGuard.validatePatchText(
+                addedSkipPatch, paths: ["Tests.swift"], maxPatchBytes: 10_000, strictVerificationGuard: true,
+                secretAllowlist: [])
+        ) { error in
+            let message = String(describing: error)
+            XCTAssertTrue(message.contains("Removal of verification requires human review"), message)
+            XCTAssertTrue(message.contains("added 1 skip marker(s), removed 0"), message)
+            XCTAssertFalse(message.contains("verification marker"), message)
+        }
+
+        let bothPatch =
+            "diff --git a/Tests.swift b/Tests.swift\n--- a/Tests.swift\n+++ b/Tests.swift\n-XCT" + "AssertTrue(ok)\n+throw XCT"
+            + "Skip(\"disabled\")\n"
+        XCTAssertThrowsError(
+            try PatchGuard.validatePatchText(
+                bothPatch, paths: ["Tests.swift"], maxPatchBytes: 10_000, strictVerificationGuard: true, secretAllowlist: [])
+        ) { error in
+            let message = String(describing: error)
+            XCTAssertTrue(message.contains("removed 1 verification marker(s), added 0"), message)
+            XCTAssertTrue(message.contains("added 1 skip marker(s), removed 0"), message)
+        }
+    }
+
+    func testExtractedPatchGuardSnapshotAndCleanupUnits() async throws {
+        // PatchGuard documentation path & marker counting helpers.
+        XCTAssertTrue(PatchGuard.isDocumentationPath("Docs/README.md"))
+        XCTAssertFalse(PatchGuard.isDocumentationPath("Sources/App.swift"))
+        XCTAssertFalse(PatchGuard.isDocumentationPath(nil))
+        let sampleSource =
+            "// commented " + "XCT" + "AssertTrue(false)\n" + "XCT" + "AssertEqual(1, 1)\nthrow " + "XCT" + "Skip(\"later\")\n"
+        let counts = PatchGuard.countVerificationMarkers(in: sampleSource)
+        XCTAssertEqual(counts, PatchGuard.VerificationMarkerCounts(verification: 1, skips: 1))
+
+        // Workspace.snapshotTreeAsync captures untracked changes without mutating the real index.
+        let workspace = try await Workspace.open(at: checkout)
+        let baseline = try await workspace.gitAsync(["rev-parse", "HEAD"])
+        let indexURL = temporary.appendingPathComponent("snapshot-test-index")
+        let cleanTree = try await workspace.snapshotTreeAsync(at: checkout, baseline: baseline, index: indexURL)
+        try write("untracked-snapshot.txt", "hello snapshot\n")
+        let dirtyTree = try await workspace.snapshotTreeAsync(at: checkout, baseline: baseline, index: indexURL)
+        XCTAssertNotEqual(cleanTree, dirtyTree)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: indexURL.path))
+
+        // WorkspaceCleanup.collectCandidates partitions disposable worktrees vs. artifacts and preserves checkouts.
+        let cleanupDir = temporary.appendingPathComponent("cleanup-candidates")
+        try FileManager.default.createDirectory(at: cleanupDir, withIntermediateDirectories: true)
+        for name in ["worktree-a", "verify-b", "review-c", "flow-pr-d.md", "checkout-keep", "records.json"] {
+            try Data().write(to: cleanupDir.appendingPathComponent(name))
+        }
+        let candidates = try WorkspaceCleanup.collectCandidates(in: cleanupDir)
+        XCTAssertEqual(candidates.worktrees.map(\.lastPathComponent), ["verify-b", "worktree-a"])
+        XCTAssertEqual(candidates.artifacts.map(\.lastPathComponent), ["flow-pr-d.md", "review-c"])
     }
 }

@@ -7,24 +7,92 @@ public struct Workspace: Sendable {
     public let commonDirectory: URL
     let commands: CommandRunner
 
+    private struct DiscoveryStep {
+        let arguments: [String]
+        let cwd: URL
+        let environment: [String: String]
+        let cancellable: Bool
+    }
+
+    /// Shared discovery state machine for both synchronous `init(at:)` and non-blocking `open(at:)`.
+    private struct DiscoverySession {
+        enum Phase {
+            case probe
+            case toplevel
+            case commonDir(root: URL)
+            case verifyHead(workspace: Workspace)
+            case done(Workspace)
+        }
+
+        let directory: URL
+        let commands: CommandRunner
+        var phase: Phase = .probe
+
+        func nextStep() -> DiscoveryStep? {
+            switch phase {
+            case .probe:
+                return DiscoveryStep(
+                    arguments: ["git", "rev-parse", "--is-inside-work-tree"], cwd: directory, environment: [:],
+                    cancellable: true)
+            case .toplevel:
+                return DiscoveryStep(
+                    arguments: ["git", "rev-parse", "--show-toplevel"], cwd: directory, environment: [:], cancellable: true)
+            case .commonDir:
+                return DiscoveryStep(
+                    arguments: ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd: directory,
+                    environment: [:], cancellable: true)
+            case .verifyHead(let workspace):
+                return DiscoveryStep(
+                    arguments: Workspace.gitArguments(["rev-parse", "--verify", "HEAD^{commit}"]), cwd: workspace.root,
+                    environment: Workspace.gitEnvironment([:]), cancellable: false)
+            case .done: return nil
+            }
+        }
+
+        mutating func complete(_ result: CommandResult) throws -> Workspace? {
+            switch phase {
+            case .probe:
+                let isGit = result.status == 0 && result.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "true"
+                if !isGit {
+                    let resolved = try Workspace.resolveNonGitDirectory(directory)
+                    let workspace = Workspace(
+                        isGit: false, root: resolved.root, commonDirectory: resolved.commonDirectory, commands: commands)
+                    phase = .done(workspace)
+                    return workspace
+                }
+                phase = .toplevel
+                return nil
+            case .toplevel:
+                let rootPath = try Workspace.decodeGitDiscoveryOutput(result)
+                let root = URL(fileURLWithPath: rootPath).standardizedFileURL.resolvingSymlinksInPath()
+                phase = .commonDir(root: root)
+                return nil
+            case .commonDir(let root):
+                let commonPath = try Workspace.decodeGitDiscoveryOutput(result)
+                let commonDirectory = URL(fileURLWithPath: commonPath).standardizedFileURL.resolvingSymlinksInPath()
+                let workspace = Workspace(isGit: true, root: root, commonDirectory: commonDirectory, commands: commands)
+                phase = .verifyHead(workspace: workspace)
+                return nil
+            case .verifyHead(let workspace):
+                _ = try Workspace.validateGitOutput(result, args: ["rev-parse", "--verify", "HEAD^{commit}"])
+                phase = .done(workspace)
+                return workspace
+            case .done(let workspace): return workspace
+            }
+        }
+    }
+
     public init(at directory: URL, commands: CommandRunner = CommandRunner()) throws {
-        self.commands = commands
-        func resolve(_ args: [String]) throws -> String {
-            let result = try commands.run("/usr/bin/env", ["git"] + args, cwd: directory)
-            return try Self.decodeGitDiscoveryOutput(result)
+        var session = DiscoverySession(directory: directory, commands: commands)
+        while let step = session.nextStep() {
+            let result = try commands.run(
+                "/usr/bin/env", step.arguments, cwd: step.cwd, environment: step.environment, cancellable: step.cancellable)
+            if let workspace = try session.complete(result) {
+                self = workspace
+                return
+            }
         }
-        let probe = try commands.run("/usr/bin/env", ["git", "rev-parse", "--is-inside-work-tree"], cwd: directory)
-        isGit = probe.status == 0 && probe.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "true"
-        if !isGit {
-            let resolved = try Self.resolveNonGitDirectory(directory)
-            root = resolved.root
-            commonDirectory = resolved.commonDirectory
-            return
-        }
-        root = URL(fileURLWithPath: try resolve(["rev-parse", "--show-toplevel"])).standardizedFileURL.resolvingSymlinksInPath()
-        let common = try resolve(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        commonDirectory = URL(fileURLWithPath: common).standardizedFileURL.resolvingSymlinksInPath()
-        _ = try git(["rev-parse", "--verify", "HEAD^{commit}"])
+        preconditionFailure("Workspace discovery ended without producing a workspace")
     }
 
     private init(isGit: Bool, root: URL, commonDirectory: URL, commands: CommandRunner) {
@@ -36,23 +104,13 @@ public struct Workspace: Sendable {
 
     /// Asynchronously discover a workspace without blocking the Swift concurrency cooperative thread pool.
     public static func open(at directory: URL, commands: CommandRunner = CommandRunner()) async throws -> Workspace {
-        func resolve(_ args: [String]) async throws -> String {
-            let result = try await commands.runAsync("/usr/bin/env", ["git"] + args, cwd: directory)
-            return try decodeGitDiscoveryOutput(result)
+        var session = DiscoverySession(directory: directory, commands: commands)
+        while let step = session.nextStep() {
+            let result = try await commands.runAsync(
+                "/usr/bin/env", step.arguments, cwd: step.cwd, environment: step.environment, cancellable: step.cancellable)
+            if let workspace = try session.complete(result) { return workspace }
         }
-        let probe = try await commands.runAsync("/usr/bin/env", ["git", "rev-parse", "--is-inside-work-tree"], cwd: directory)
-        let isGit = probe.status == 0 && probe.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "true"
-        if !isGit {
-            let resolved = try resolveNonGitDirectory(directory)
-            return Workspace(isGit: false, root: resolved.root, commonDirectory: resolved.commonDirectory, commands: commands)
-        }
-        let root = URL(fileURLWithPath: try await resolve(["rev-parse", "--show-toplevel"])).standardizedFileURL
-            .resolvingSymlinksInPath()
-        let common = try await resolve(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        let commonDirectory = URL(fileURLWithPath: common).standardizedFileURL.resolvingSymlinksInPath()
-        let workspace = Workspace(isGit: true, root: root, commonDirectory: commonDirectory, commands: commands)
-        _ = try await workspace.gitAsync(["rev-parse", "--verify", "HEAD^{commit}"])
-        return workspace
+        preconditionFailure("Workspace discovery ended without producing a workspace")
     }
 
     private static func decodeGitDiscoveryOutput(_ result: CommandResult) throws -> String {
@@ -131,29 +189,40 @@ public struct Workspace: Sendable {
         if FileManager.default.fileExists(atPath: directory.path) { try FileManager.default.removeItem(at: directory) }
     }
 
+    private static let worktreeListArguments = ["worktree", "list", "--porcelain", "-z"]
+    private static let currentBranchArguments = ["symbolic-ref", "--quiet", "--short", "HEAD"]
+
+    private static func worktreeRemoveArguments(for directory: URL) -> [String] {
+        ["worktree", "remove", "--force", directory.path]
+    }
+
+    private func parseWorktreeFields(_ raw: String?) -> [Substring] {
+        raw.map { $0.split(separator: "\0") } ?? [Substring("worktree " + root.path)]
+    }
+
+    private static func validateCurrentBranch(_ branch: String?) throws -> String {
+        guard let branch, !branch.isEmpty else { throw AgentError.message("Select --branch when running from a detached HEAD") }
+        return branch
+    }
+
     /// Git can unregister a worktree even when removing its files fails (for
     /// example, when a compiler cache is written during deletion).
     func removeDisposableWorktree(at directory: URL) throws {
-        do { try git(["worktree", "remove", "--force", directory.path]) } catch {
+        do { try git(Self.worktreeRemoveArguments(for: directory)) } catch {
             try Self.removeUnregisteredWorktreeRemainder(at: directory, fields: try worktreeFields(), originalError: error)
         }
     }
 
     func removeDisposableWorktreeAsync(at directory: URL) async throws {
-        do { try await gitAsync(["worktree", "remove", "--force", directory.path]) } catch {
+        do { try await gitAsync(Self.worktreeRemoveArguments(for: directory)) } catch {
             try Self.removeUnregisteredWorktreeRemainder(
                 at: directory, fields: try await worktreeFieldsAsync(), originalError: error)
         }
     }
 
-    func worktreeFields() throws -> [Substring] {
-        isGit
-            ? try git(["worktree", "list", "--porcelain", "-z"]).split(separator: "\0") : [Substring("worktree " + root.path)]
-    }
+    func worktreeFields() throws -> [Substring] { parseWorktreeFields(isGit ? try git(Self.worktreeListArguments) : nil) }
     func worktreeFieldsAsync() async throws -> [Substring] {
-        isGit
-            ? try await gitAsync(["worktree", "list", "--porcelain", "-z"]).split(separator: "\0")
-            : [Substring("worktree " + root.path)]
+        parseWorktreeFields(isGit ? try await gitAsync(Self.worktreeListArguments) : nil)
     }
     func checkoutAsync(for ref: String) async throws -> URL? {
         var directory: URL?
@@ -164,18 +233,35 @@ public struct Workspace: Sendable {
         return nil
     }
     func currentBranch() throws -> String {
-        if !isGit { return "workspace" }
-        guard let branch = try? git(["symbolic-ref", "--quiet", "--short", "HEAD"]), !branch.isEmpty else {
-            throw AgentError.message("Select --branch when running from a detached HEAD")
-        }
-        return branch
+        isGit ? try Self.validateCurrentBranch(try? git(Self.currentBranchArguments)) : "workspace"
     }
     func currentBranchAsync() async throws -> String {
-        if !isGit { return "workspace" }
-        guard let branch = try? await gitAsync(["symbolic-ref", "--quiet", "--short", "HEAD"]), !branch.isEmpty else {
-            throw AgentError.message("Select --branch when running from a detached HEAD")
-        }
-        return branch
+        isGit ? try Self.validateCurrentBranch(try? await gitAsync(Self.currentBranchArguments)) : "workspace"
     }
     func refsAsync() async throws -> String { try await gitAsync(["for-each-ref", "--format=%(refname) %(objectname)"]) }
+
+    /// Captures the tracked and untracked files in `directory` as a Git tree object using a temporary index.
+    func snapshotTreeAsync(at directory: URL, baseline: String, index: URL, outputPath: String? = nil) async throws -> String {
+        defer { try? FileManager.default.removeItem(at: index) }
+        let environment = ["GIT_INDEX_FILE": index.path]
+        try await gitAsync(["read-tree", baseline], at: directory, environment: environment)
+        // Avoid `git add -- . :(exclude).build`: newer Git rejects explicit exclude pathspecs matching .gitignore.
+        try await gitAsync(["add", "--update", "--", "."], at: directory, environment: environment)
+        let untracked = try await gitAsync(
+            ["ls-files", "--others", "--exclude-standard", "-z", "--", ".", ":(exclude).build"], at: directory,
+            environment: environment)
+        if !untracked.isEmpty {
+            let pathspec = index.deletingLastPathComponent().appendingPathComponent("paths-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: pathspec) }
+            try Data(untracked.utf8).write(to: pathspec, options: .atomic)
+            try await gitAsync(
+                ["--literal-pathspecs", "add", "--all", "--pathspec-file-nul", "--pathspec-from-file=" + pathspec.path],
+                at: directory, environment: environment)
+        }
+        if let outputPath, FileManager.default.fileExists(atPath: directory.appendingPathComponent(outputPath).path) {
+            try await gitAsync(
+                ["--literal-pathspecs", "add", "--all", "--force", "--", outputPath], at: directory, environment: environment)
+        }
+        return try await gitAsync(["write-tree"], at: directory, environment: environment)
+    }
 }

@@ -48,13 +48,10 @@ struct OpenAIAdapter: HarnessAdapter {
     func detect(in directory: URL) async throws {
         guard let model = configuration.providers.openai.model, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { throw AgentError.message("Set providers.openai.model in configuration or pass --openai-model NAME") }
-        let host = URLComponents(string: configuration.providers.openai.baseURL)?.host?.lowercased() ?? ""
-        let isLoopback = ["127.0.0.1", "localhost", "::1"].contains(host)
-        let key = ProcessInfo.processInfo.environment[configuration.providers.openai.apiKeyEnv]?.trimmingCharacters(
-            in: .whitespacesAndNewlines)
-        if !isLoopback && (key == nil || key!.isEmpty) {
-            throw AgentError.message("Set \(configuration.providers.openai.apiKeyEnv) in the environment for OpenAI harness")
-        }
+        try HTTPTransport.validateAuthenticatedProvider(
+            provider: "OpenAI", baseURL: configuration.providers.openai.baseURL,
+            apiKeyEnv: configuration.providers.openai.apiKeyEnv, headers: configuration.providers.openai.headers,
+            apiKeyHeader: "Authorization", apiKeyPrefix: "Bearer ")
     }
 
     func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult {
@@ -66,8 +63,8 @@ struct OpenAIAdapter: HarnessAdapter {
             sendTurn: { payloadMessages, toolSchemas, remaining in
                 var body: [String: JSONValue] = [
                     "model": .string(model), "messages": .array(payloadMessages.map { .object($0) }),
-                    "tools": .array(toolSchemas.map(\.openAISchema)),
                 ]
+                if !toolSchemas.isEmpty { body["tools"] = .array(toolSchemas.map(\.openAISchema)) }
                 if let temperature = configuration.providers.openai.temperature { body["temperature"] = .double(temperature) }
                 let response = try await request("chat/completions", body, remaining)
                 guard let choices = response["choices"]?.arrayValue, let first = choices.first?.objectValue,

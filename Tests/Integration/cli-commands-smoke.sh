@@ -60,12 +60,21 @@ printf '{}\n' > "$fixture/preset-node/package.json"
 (cd "$fixture/preset-node" && "$agent" init --preset auto) > "$fixture/preset-init"
 grep -q '"npm test"' "$fixture/preset-node/swag.json"
 grep -q '"node_modules"' "$fixture/preset-node/swag.json"
+# Unknown flags on init route to initCommand validation instead of scaffolding.
+if "$agent" init --unknown > "$fixture/init-unknown-out" 2> "$fixture/init-unknown-error"; then exit 1; fi
+[ ! -s "$fixture/init-unknown-out" ]
+grep -q 'Unknown init option: --unknown' "$fixture/init-unknown-error"
+# -C / --workspace targets another directory without cd.
+mkdir "$fixture/workspace-flag"
+printf '{}\n' > "$fixture/workspace-flag/package.json"
+"$agent" -C "$fixture/workspace-flag" init --preset auto > "$fixture/workspace-flag-init"
+grep -q '"npm test"' "$fixture/workspace-flag/swag.json"
 # Scaffold errors use stderr, including when the requested destination is invalid.
 if "$agent" init ../bad > "$fixture/init-out" 2> "$fixture/init-error"; then exit 1; fi
 [ ! -s "$fixture/init-out" ]
 grep -q 'swag init:' "$fixture/init-error"
 if "$agent" init ../invalid > "$fixture/invalid-init" 2>&1; then exit 1; fi
-for command in init update run flow squash config status history logs stop doctor harness task schedule; do
+for command in init update run flow squash config status history logs stop doctor harness task schedule clean completion; do
   "$agent" "$command" --help > "$fixture/command-help"
   if [ "$command" = init ]; then
     grep -q 'init IDENTIFIER' "$fixture/command-help"
@@ -85,10 +94,27 @@ printf 'before\n' > value.txt
 printf '{"verification":["test -s value.txt"],"instructions":"CONFIG_INSTRUCTIONS_MUST_BE_OVERRIDDEN"}\n' > swag.json
 git add .
 git commit -qm Initial
-# Doctor must reject a missing mission before attempting harness discovery.
-if "$agent" doctor > "$fixture/doctor-out" 2> "$fixture/doctor-error"; then exit 1; fi
-[ ! -s "$fixture/doctor-out" ]
-grep -q 'A mission is required' "$fixture/doctor-error"
+# Doctor reports workspace, harness, and check readiness alongside a missing-mission warning when no mission is configured.
+"$agent" doctor > "$fixture/doctor-out" 2> "$fixture/doctor-error"
+grep -q 'Workspace (Git) OK (no mission configured)' "$fixture/doctor-out"
+grep -q 'Harnesses: codex.' "$fixture/doctor-out"
+grep -q 'Warning: No mission configured' "$fixture/doctor-error"
+"$agent" doctor --check > "$fixture/doctor-nomission-check" 2> "$fixture/doctor-nomission-check-err"
+grep -q '\[verification\] test -s value.txt: exit 0' "$fixture/doctor-nomission-check"
+"$agent" doctor --format json > "$fixture/doctor-nomission-json"
+grep -q '"missionConfigured" : false' "$fixture/doctor-nomission-json"
+# Targeting the workspace from another directory works with both -C and --workspace.
+(cd "$fixture" && "$agent" -C "$fixture/project" doctor --check) > "$fixture/doctor-flag-c" 2> "$fixture/doctor-flag-c-err"
+grep -q '\[verification\] test -s value.txt: exit 0' "$fixture/doctor-flag-c"
+(cd "$fixture" && "$agent" doctor --workspace "$fixture/project" --format json) > "$fixture/doctor-flag-ws"
+grep -q '"missionConfigured" : false' "$fixture/doctor-flag-ws"
+# Explicitly configured invalid missions still fail doctor.
+cp swag.json "$fixture/valid-swag.json"
+printf '{"mission":{"name":"missing-mission"},"verification":["test -s value.txt"]}\n' > swag.json
+if "$agent" doctor > "$fixture/doctor-invalid-out" 2> "$fixture/doctor-invalid-err"; then exit 1; fi
+[ ! -s "$fixture/doctor-invalid-out" ]
+grep -q 'Unknown mission: missing-mission' "$fixture/doctor-invalid-err"
+cp "$fixture/valid-swag.json" swag.json
 # Relative and empty XDG bases both use the normal user configuration location.
 XDG_CONFIG_HOME= "$agent" config > "$fixture/default-config"
 mkdir -p relative-config/swag
@@ -151,21 +177,21 @@ printf '%s\n' '{"mission":{"prompt":"missing-config-mission.md"},"verification":
 printf 'CLI_MISSION_MARKER\n' > "$fixture/mission.md"
 mkdir "$fixture/project/nested"
 export SWIFT_AGENT_TEST_PROMPT="$fixture/override-prompt"
-(cd nested && "$agent" run --prompt ../../mission.md) > "$fixture/override-run"
+(cd nested && "$agent" run --mission ../../mission.md) > "$fixture/override-run"
 grep -q CLI_MISSION_MARKER "$SWIFT_AGENT_TEST_PROMPT"
 grep -q 'Do not commit, push' "$SWIFT_AGENT_TEST_PROMPT"
 if grep -q FIXTURE_MISSION "$SWIFT_AGENT_TEST_PROMPT"; then exit 1; fi
 # Option-looking values remain guidance, not mutually exclusive option names.
-"$agent" run --prompt "$fixture/mission.md" --instructions --mission > "$fixture/option-value-run"
-grep -Fxq -- '--mission' "$SWIFT_AGENT_TEST_PROMPT"
-"$agent" run --prompt "$fixture/mission.md" --harness codex --instructions --harness > "$fixture/harness-value-run"
+"$agent" run --mission "$fixture/mission.md" --instructions --flow > "$fixture/option-value-run"
+grep -Fxq -- '--flow' "$SWIFT_AGENT_TEST_PROMPT"
+"$agent" run --mission "$fixture/mission.md" --harness codex --instructions --harness > "$fixture/harness-value-run"
 grep -Fxq -- '--harness' "$SWIFT_AGENT_TEST_PROMPT"
 for path in "$fixture/missing.md" "$fixture/empty.md"; do
   : > "$fixture/empty.md"
-  if "$agent" run --prompt "$path" > "$fixture/bad-prompt" 2>&1; then exit 1; fi
+  if "$agent" run --mission "$path" > "$fixture/bad-prompt" 2>&1; then exit 1; fi
   grep -q 'Cannot load mission' "$fixture/bad-prompt"
 done
-if "$agent" run --prompt > "$fixture/missing-prompt-option" 2>&1; then exit 1; fi
+if "$agent" run --mission > "$fixture/missing-prompt-option" 2>&1; then exit 1; fi
 unset SWIFT_AGENT_TEST_PROMPT
 # Configuration precedence and repository-relative resolution, including global paths.
 mkdir -p "$XDG_CONFIG_HOME/swag"
@@ -189,11 +215,11 @@ for harness in claude pi opencode agy copilot custom; do
 #!/bin/sh
 if [ "${0##*/}" = agy ]; then
   case "$*" in *--help*)
-    if [ "${SWIFT_AGENT_TEST_AGY_OLD:-0}" = 1 ]; then echo '--print'; else echo '--mode accept-edits --dangerously-skip-permissions --print'; fi
+    if [ "${SWIFT_AGENT_TEST_AGY_OLD:-0}" = 1 ]; then echo '--print'; else echo '--mode accept-edits --dangerously-skip-permissions --output-format --print'; fi
     exit 0;;
   esac
 fi
-case "$*" in *--help*) echo '--print --permission-mode --mode accept-edits --no-session --dangerously-skip-permissions --approve --auto --silent --allow-tool --yolo --prompt'; exit 0;; esac
+case "$*" in *--help*) echo '--print --permission-mode --mode accept-edits --no-session --dangerously-skip-permissions --approve --auto --silent --allow-tool --yolo --prompt --output-format'; exit 0;; esac
 case "${0##*/}" in
   claude)
     if [ "${SWIFT_AGENT_TEST_YOLO:-0}" = 1 ]; then
@@ -209,9 +235,9 @@ case "${0##*/}" in
     if [ "${SWIFT_AGENT_TEST_YOLO:-0}" = 1 ]; then [ "$1" = --auto ] && shift || exit 2; fi;;
   agy)
     if [ "${SWIFT_AGENT_TEST_YOLO:-0}" = 1 ]; then
-      [ "$1 $2" = '--dangerously-skip-permissions --print' ] && shift 2 || exit 2
+      [ "$1 $2 $3 $4" = '--dangerously-skip-permissions --output-format stream-json --print' ] && shift 4 || exit 2
     else
-      [ "$1 $2 $3" = '--mode accept-edits --print' ] && shift 3 || exit 2
+      [ "$1 $2 $3 $4 $5" = '--mode accept-edits --output-format stream-json --print' ] && shift 5 || exit 2
     fi;;
   copilot)
     [ "$1" = --silent ] || exit 2
@@ -258,6 +284,13 @@ schedule_id=$(awk '{print $1}' "$fixture/schedules")
 grep -q -- "--mission 'documentation'" "$XDG_DATA_HOME/swag/schedules/$schedule_id.sh"
 grep -q -- "--count '3'" "$XDG_DATA_HOME/swag/schedules/$schedule_id.sh"
 "$agent" schedule remove "$schedule_id" > "$fixture/removed"
+"$agent" schedule add --at 01:00 --duration 2h --flow audit > "$fixture/schedule-flow"
+"$agent" schedule list > "$fixture/schedules-flow"
+flow_schedule_id=$(awk '{print $1}' "$fixture/schedules-flow")
+grep -q -- "--flow 'audit'" "$XDG_DATA_HOME/swag/schedules/$flow_schedule_id.sh"
+if "$agent" schedule add --at 01:00 --duration 2h --mission documentation --flow audit > "$fixture/schedule-conflict" 2>&1; then exit 1; fi
+grep -q 'Choose only one of --mission or --flow' "$fixture/schedule-conflict"
+"$agent" schedule remove "$flow_schedule_id" > "$fixture/removed-flow"
 "$agent" schedule list > "$fixture/schedules"
 [ ! -s "$fixture/schedules" ]
 "$agent" doctor --check > "$fixture/doctor-check"
@@ -322,7 +355,7 @@ printf '%s\n' '{}' > swag.json
 grep -q 'Execution window ended before an iteration started.' "$fixture/expired-window"
 
 # Every value option rejects a missing value, and boolean switches take no value.
-for option in --mode --action --delivery --prompt --ollama-model --ollama-host --instructions --identity --branch --base --count --harness --duration --until --unknown; do
+for option in --mode --action --delivery --mission --completion --stage --ollama-model --ollama-host --instructions --identity --branch --base --count --harness --duration --until --unknown; do
   if "$agent" run "$option" > "$fixture/incomplete" 2>&1; then exit 1; fi
   grep -q 'Unknown or incomplete option' "$fixture/incomplete"
 done
@@ -330,8 +363,8 @@ for count in 0 -1 nope 1.5; do
   if "$agent" run --count "$count" > "$fixture/bad-count" 2>&1; then exit 1; fi
   grep -q 'positive integer' "$fixture/bad-count"
 done
-if "$agent" run --prompt ' ' > "$fixture/blank-prompt" 2>&1; then exit 1; fi
-grep -q 'nonempty path' "$fixture/blank-prompt"
+if "$agent" run --mission ' ' > "$fixture/blank-prompt" 2>&1; then exit 1; fi
+grep -q 'nonempty name or path' "$fixture/blank-prompt"
 if "$agent" run --duration 1m --until 23:59 > "$fixture/two-windows" 2>&1; then exit 1; fi
 grep -q 'only one execution window' "$fixture/two-windows"
 if "$agent" run --until 23:59 --duration 1m > "$fixture/two-windows" 2>&1; then exit 1; fi
@@ -386,5 +419,176 @@ grep -q '"name" : "plan-and-build"' "$fixture/flow-list"
 grep -q '"onComplete" : "squash"' "$fixture/flow-audit.json"
 grep -q 'Flow: audit \[bundled\]' "$fixture/flow-audit-meta"
 if "$agent" run --mission audit --flow audit > "$fixture/conflict" 2>&1; then exit 1; fi
-grep -q 'Choose only one of --mission, --prompt, or --flow' "$fixture/conflict"
+grep -q 'Choose either --mission or --flow, not both' "$fixture/conflict"
+# `swag run --flow` executes multi-stage flows end to end, squashes onto base, and updates `flow status`.
+cat > "$fixture/bin/flow-harness" <<'FLOWHARNESS'
+#!/bin/sh
+case "$1" in
+  *FLOW_STAGE_ONE*)
+    printf 'stage1\n' > stage1.txt
+    printf 'Add stage1 output\n\nSWIFT_AGENT_MISSION_COMPLETE\n'
+    ;;
+  *FLOW_STAGE_TWO*)
+    [ -f stage1.txt ] || { echo 'Missing stage1.txt in stage 2' >&2; exit 2; }
+    printf 'stage2\n' > stage2.txt
+    printf 'Add stage2 output\n\nSWIFT_AGENT_MISSION_COMPLETE\n'
+    ;;
+  *)
+    printf 'Squash smoke flow changes\n\n- Combined stage1 and stage2 outputs\n'
+    ;;
+esac
+FLOWHARNESS
+chmod +x "$fixture/bin/flow-harness"
+mkdir -p flows
+cat > flows/smoke-flow.json <<'FLOWJSON'
+{
+  "name": "smoke-flow",
+  "summary": "Two-stage smoke flow with squash delivery",
+  "delivery": "git",
+  "onComplete": "squash",
+  "deleteBranchOnSquash": true,
+  "stages": [
+    {
+      "name": "stage-one",
+      "prompt": "FLOW_STAGE_ONE: write stage1.txt and finish.",
+      "completionCriteria": "stage1.txt exists",
+      "maxIterations": 1
+    },
+    {
+      "name": "stage-two",
+      "prompt": "FLOW_STAGE_TWO: verify stage1.txt, write stage2.txt, and finish.",
+      "completionCriteria": "stage2.txt exists",
+      "maxIterations": 1
+    }
+  ]
+}
+FLOWJSON
+printf '%s\n' '{"executor":"flow-harness","tools":{"flow-harness":["flow-harness","{prompt}"]},"baseline":[],"verification":["test -s value.txt"]}' > swag.json
+"$agent" flow list --format json > "$fixture/flow-list-custom"
+grep -q '"name" : "smoke-flow"' "$fixture/flow-list-custom"
+"$agent" run --flow smoke-flow --branch swag/flow-smoke --base main --harness flow-harness > "$fixture/flow-run" 2> "$fixture/flow-progress"
+grep -q 'Flow smoke-flow completed: 2/2 stage(s) completed, 2 iteration(s).' "$fixture/flow-run"
+grep -q 'Squashed swag/flow-smoke into main' "$fixture/flow-run"
+[ "$(git show main:stage1.txt)" = stage1 ]
+[ "$(git show main:stage2.txt)" = stage2 ]
+[ -z "$(git branch --list swag/flow-smoke)" ]
+"$agent" flow status > "$fixture/flow-status-text"
+grep -q 'Flow: smoke-flow (completed)' "$fixture/flow-status-text"
+grep -q '\[completed\] stage-one' "$fixture/flow-status-text"
+grep -q '\[completed\] stage-two' "$fixture/flow-status-text"
+"$agent" flow status --format json > "$fixture/flow-status-json"
+grep -q '"flowName" : "smoke-flow"' "$fixture/flow-status-json"
+grep -q '"status" : "completed"' "$fixture/flow-status-json"
+# `swag completion` generates zsh, bash, and fish scripts and rejects unknown shells.
+"$agent" completion zsh > "$fixture/completion-zsh"
+grep -q '^#compdef swag$' "$fixture/completion-zsh"
+grep -q "'clean:" "$fixture/completion-zsh"
+grep -q -- '--sandbox' "$fixture/completion-zsh"
+"$agent" completion bash > "$fixture/completion-bash"
+grep -q 'complete -F _swag_completions swag' "$fixture/completion-bash"
+grep -q 'completion' "$fixture/completion-bash"
+"$agent" completion fish > "$fixture/completion-fish"
+grep -q "complete -c swag -n '__fish_use_subcommand' -a 'clean'" "$fixture/completion-fish"
+if "$agent" completion tcsh > "$fixture/completion-invalid" 2>&1; then exit 1; fi
+grep -q 'Use completion <zsh|bash|fish>' "$fixture/completion-invalid"
+# `swag clean` previews (--dry-run) and removes abandoned worktrees and staging artifacts.
+repo_state=$(find "$XDG_DATA_HOME/swag/repositories" -name flow.json -exec dirname {} \; | head -n 1)
+[ -n "$repo_state" ]
+git worktree add -q --detach "$repo_state/worktree-abandoned" HEAD
+mkdir -p "$repo_state/review-abandoned"
+printf 'stale\n' > "$repo_state/review-abandoned/note.txt"
+printf 'stale\n' > "$repo_state/patch-abandoned.diff"
+"$agent" clean --dry-run > "$fixture/clean-dry"
+grep -q 'Would remove worktree: .*worktree-abandoned' "$fixture/clean-dry"
+grep -q 'Would remove artifact: .*review-abandoned' "$fixture/clean-dry"
+grep -q 'Would remove artifact: .*patch-abandoned.diff' "$fixture/clean-dry"
+grep -q 'Would remove 1 worktree(s) and 2 staging artifact(s).' "$fixture/clean-dry"
+[ -d "$repo_state/worktree-abandoned" ]
+[ -d "$repo_state/review-abandoned" ]
+[ -f "$repo_state/patch-abandoned.diff" ]
+"$agent" clean --dry-run --format json > "$fixture/clean-dry-json"
+grep -q '"dryRun" : true' "$fixture/clean-dry-json"
+grep -q 'worktree-abandoned' "$fixture/clean-dry-json"
+"$agent" clean --format json > "$fixture/clean-run-json"
+grep -q '"dryRun" : false' "$fixture/clean-run-json"
+grep -q 'worktree-abandoned' "$fixture/clean-run-json"
+grep -q 'review-abandoned' "$fixture/clean-run-json"
+[ ! -e "$repo_state/worktree-abandoned" ]
+[ ! -e "$repo_state/review-abandoned" ]
+[ ! -e "$repo_state/patch-abandoned.diff" ]
+if git worktree list | grep -q 'worktree-abandoned'; then exit 1; fi
+"$agent" clean > "$fixture/clean-empty"
+grep -q 'Workspace state is clean; no abandoned worktrees or artifacts found.' "$fixture/clean-empty"
+if "$agent" clean --unknown > "$fixture/clean-invalid" 2>&1; then exit 1; fi
+grep -q 'Use clean \[--dry-run\] \[--format json\]' "$fixture/clean-invalid"
+# `swag run --sandbox workspace` executes harness and verification inside the configured OS sandbox.
+if "$agent" run --sandbox invalid > "$fixture/bad-sandbox" 2>&1; then exit 1; fi
+grep -q -- '--sandbox must be off, workspace, strict, or container' "$fixture/bad-sandbox"
+cat > "$fixture/bin/sandbox-harness" <<'SANDBOXHARNESS'
+#!/bin/sh
+printf 'sandbox-ok\n' > sandboxed.txt
+printf 'Write sandboxed fixture\n'
+SANDBOXHARNESS
+chmod +x "$fixture/bin/sandbox-harness"
+printf '%s\n' '{"executor":"sandbox-harness","tools":{"sandbox-harness":["sandbox-harness","{prompt}"]},"baseline":[],"verification":["test -s sandboxed.txt"]}' > swag.json
+case "$(uname -s)" in
+  Darwin)
+    "$agent" run --sandbox workspace --delivery git --action commit --branch swag/sandbox-smoke --base main --harness sandbox-harness > "$fixture/sandbox-run" 2> "$fixture/sandbox-progress"
+    grep -q 'Commit: swag/sandbox-smoke (' "$fixture/sandbox-run"
+    [ "$(git show swag/sandbox-smoke:sandboxed.txt)" = sandbox-ok ]
+    ;;
+  Linux)
+    if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / -- true >/dev/null 2>&1; then
+      "$agent" run --sandbox workspace --delivery git --action commit --branch swag/sandbox-smoke --base main --harness sandbox-harness > "$fixture/sandbox-run" 2> "$fixture/sandbox-progress"
+      grep -q 'Commit: swag/sandbox-smoke (' "$fixture/sandbox-run"
+      [ "$(git show swag/sandbox-smoke:sandboxed.txt)" = sandbox-ok ]
+    else
+      if ! command -v bwrap >/dev/null 2>&1; then
+        if "$agent" run --sandbox workspace --delivery git --action commit --branch swag/sandbox-smoke --base main --harness sandbox-harness > "$fixture/sandbox-missing" 2>&1; then exit 1; fi
+        grep -q 'Workspace sandbox requires bubblewrap (bwrap) on Linux' "$fixture/sandbox-missing"
+      fi
+      # Containers without user-namespace privileges still validate full bwrap wrapping end to end.
+      export SWIFT_AGENT_TEST_BWRAP_LOG="$fixture/bwrap.log"
+      cat > "$fixture/bin/bwrap" <<'BWRAPSHIM'
+#!/bin/sh
+printf '%s\n' "$*" >> "$SWIFT_AGENT_TEST_BWRAP_LOG"
+saw_ro=0
+saw_tmpfs=0
+saw_die=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --ro-bind)
+      if [ "${2:-}" = / ] && [ "${3:-}" = / ]; then saw_ro=1; fi
+      shift 3
+      ;;
+    --tmpfs)
+      if [ "${2:-}" = /tmp ]; then saw_tmpfs=1; fi
+      shift 2
+      ;;
+    --die-with-parent)
+      saw_die=1
+      shift
+      ;;
+    --)
+      shift
+      break
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+[ "$saw_ro" = 1 ] && [ "$saw_tmpfs" = 1 ] && [ "$saw_die" = 1 ] || { echo 'Invalid bwrap arguments' >&2; exit 2; }
+exec "$@"
+BWRAPSHIM
+      chmod +x "$fixture/bin/bwrap"
+      "$agent" run --sandbox workspace --delivery git --action commit --branch swag/sandbox-smoke --base main --harness sandbox-harness > "$fixture/sandbox-run" 2> "$fixture/sandbox-progress"
+      rm -f "$fixture/bin/bwrap"
+      unset SWIFT_AGENT_TEST_BWRAP_LOG
+      grep -q 'Commit: swag/sandbox-smoke (' "$fixture/sandbox-run"
+      [ "$(git show swag/sandbox-smoke:sandboxed.txt)" = sandbox-ok ]
+      [ "$(wc -l < "$fixture/bwrap.log" | tr -d ' ')" -ge 2 ]
+    fi
+    ;;
+esac
 printf 'CLI command smoke test passed\n'

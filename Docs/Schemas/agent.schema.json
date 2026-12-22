@@ -7,6 +7,11 @@
   "additionalProperties": false,
   "required": ["name", "version", "executableName"],
   "properties": {
+    "$schema": {
+      "description": "Optional JSON Schema URI or path for editor validation and autocomplete.",
+      "type": "string",
+      "minLength": 1
+    },
     "name": {
       "description": "Human-readable product display name.",
       "type": "string",

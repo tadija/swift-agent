@@ -8,7 +8,7 @@ The engine is independent of CLI parsing and particular applications.
 
 Mission defines the assignment. Workspace mode (`standard` by default, `io`, or `tasks`)
 and delivery (`local` by default or `git`) are independent. Git actions are `commit`
-(default), `push`, and `pr`. Configuration encodes delivery and Git action
+(default), `push`, `pr`, and `squash`. Configuration encodes delivery and Git action
 separately.
 
 A workspace automatically detects Git capabilities. Ordinary directories run
@@ -60,8 +60,10 @@ is unconfigured and no automatic checks apply; explicit `[]` suppresses the warn
 9. If configured, independently evaluate a disposable copy of the verified candidate.
    Reviewer edits invalidate evaluation; rejection or failure prevents delivery.
 10. Apply verified changes without staging in local delivery, or create at most one
-   commit and advance the target from its expected prior ref. Push/PR actions then
-   publish the branch remotely. Never publish rejected or failed candidates.
+    commit and advance the target from its expected prior ref. Push/PR actions then
+    publish the branch remotely; `squash` commits verified attempts on a topic branch
+    and atomically squashes the final tree onto `git.base` upon mission completion.
+    Never publish rejected or failed candidates.
 11. Persist outcomes, paths, checks, timings, diagnostics, and commit provenance.
 
 The default is local changes on the current branch. Local delivery snapshots existing
@@ -98,10 +100,10 @@ are CLI > repository > global > product defaults. A generic run requires an expl
 mission; blank/invalid files fail.
 The engine contract cannot be overridden by mission or project instructions.
 
-Worktrees isolate Git contents, not account privileges. Harnesses, native Ollama/OpenAI/Anthropic shell
+Worktrees isolate Git contents, not account privileges. Harnesses, native Ollama/OpenAI/Anthropic/Gemini shell
 tools, and checks can execute arbitrary commands. Pass `--sandbox workspace`, `--sandbox strict`, or `--sandbox container` (or configure
 `workspace.sandbox` and `workspace.sandboxImage`) for opt-in OS write confinement, credential read denylist + network denial,
-or Docker/Podman container isolation, or run inside an external VM. Protected paths and diff heuristics are conservative mechanical checks,
+or Docker/Podman/Apple `container` isolation, or run inside an external VM. Under `workspace` and `strict`, OS write confinement applies to CLI harnesses, checks, and native `run_command`; `strict` additionally denies reads of sensitive credential paths across all wrapped subprocesses, while sensitive environment variable scrubbing and network denial apply to baseline/verification checks and native `run_command` (external CLI harnesses retain host environment variables and network access so they can authenticate to their model providers). Under `container`, checks and native `run_command` run with `--network none` while CLI harnesses retain container network access and receive only variables explicitly listed in `workspace.sandboxEnv`. Protected paths and diff heuristics are conservative mechanical checks,
 not proof of semantic correctness.
 
 ## Public surface and implementation constraints
@@ -117,8 +119,8 @@ identity, and embedding guarantees. Build-time metadata and runtime configuratio
 remain separate; the entry point maps product defaults into `AgentDefinition`,
 and runtime overrides retain precedence. The generic executable has no default mission.
 
-The CLI exposes init, run, config, status, history, stop, doctor, mission, task, harness,
-schedule, completion, and an optional source updater owned by SwiftAgentKit. `doctor` validates
+The CLI exposes init, run, flow, squash, config, status, history, logs, stop, doctor, mission, task, harness,
+schedule, clean, completion, and an optional source updater owned by SwiftAgentKit. `doctor` validates
 the resolved mission and configuration before probing the
 harness; without `--check`, it does not run checks or verify authentication (`doctor --check`
 executes resolved baseline and verification commands). Configuration diagnostics
@@ -152,7 +154,7 @@ the same iteration engine and acceptance checks; no execution strategy is added.
 [Mission discovery](Missions.md#personal-mission-discovery) uses direct regular
 Markdown files under `missions/` in the invocation workspace and
 `$XDG_CONFIG_HOME/<namespace>/missions` globally. Workspace directory discovery accepts any case and an optional leading dot for
-`missions`, `tasks`, `input`, and `output`; multiple matching variants are errors.
+`missions`, `flows`, `tasks`, `input`, and `output`; multiple matching variants are errors.
 Nondefault runtime path overrides select exact paths. The missions directory
 is shared across products in the workspace. Workspace names shadow user names,
 which shadow bundled names. Explicit prompt files and embedded fallback missions
@@ -181,6 +183,8 @@ Events contain identifiers, lifecycle state, and check counts, not model output,
 commands, prompts, configuration values, or review reasoning. Existing history
 remains the diagnostic record; no telemetry or separate artifact store is added.
 
-Sequential mission composition is deferred: continuous-stage advancement,
-per-stage limits, recovery, and nesting with task state require a separate contract.
-No sequence or partial workflow API is exposed.
+Multi-stage flows (`Flow`, `Flows`, `Runner.executeFlow`) chain ordered bounded
+stages over a shared working branch with per-stage missions or inline prompts,
+modes, harnesses, reviewers, and iteration limits, optionally finishing with
+atomic `squash`, `push`, or `pr` delivery once every stage succeeds; see
+[multi-stage flows](Workflows.md#multi-stage-flows).

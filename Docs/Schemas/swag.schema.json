@@ -6,6 +6,11 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "$schema": {
+      "description": "Optional JSON Schema URI or path for editor validation and autocomplete.",
+      "type": "string",
+      "minLength": 1
+    },
     "executor": {
       "description": "Executor harness name, array of harness names to rotate across iterations, or null to auto-detect.",
       "oneOf": [
@@ -202,6 +207,7 @@
       "additionalProperties": false,
       "properties": {
         "maxIterations": { "type": "integer", "minimum": 1 },
+        "maxFlowStageIterations": { "type": ["integer", "null"], "minimum": 1, "maximum": 200 },
         "failureLimit": { "type": "integer", "minimum": 1 },
         "saturationLimit": { "type": "integer", "minimum": 1 },
         "timeoutSeconds": { "type": "number", "exclusiveMinimum": 0, "maximum": 86400 },

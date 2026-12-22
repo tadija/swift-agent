@@ -94,4 +94,44 @@ final class OperationsTests: XCTestCase {
         XCTAssertEqual(results.baseline.map(\.status), [0])
         XCTAssertEqual(results.verification.map(\.status), [0])
     }
+
+    func testDiagnoseReportsWorkspaceAndHarnessesWhenNoMissionIsConfigured() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let agent = AgentDefinition(name: "No Mission Test", executableName: "nomission-" + UUID().uuidString.lowercased())
+        let configURL = root.appendingPathComponent(agent.executableName + ".json")
+        try Data(#"{"executor":"shell","tools":{"shell":["/bin/sh","-c","true","{prompt}"]},"verification":["true"]}"#.utf8)
+            .write(to: configURL)
+
+        let runner = Runner(agent: agent)
+        let diagnostics = try await runner.diagnose(at: root)
+        XCTAssertFalse(diagnostics.isGit)
+        XCTAssertFalse(diagnostics.missionConfigured)
+        XCTAssertNotNil(diagnostics.missionWarning)
+        XCTAssertEqual(Set(diagnostics.workspaceConfigWarnings.map(\.setting)), ["tools", "verification"])
+        XCTAssertEqual(diagnostics.harnesses, ["shell"])
+        let checks = try await runner.diagnoseChecks(at: root, configuration: diagnostics.configuration)
+        XCTAssertEqual(checks.verification.map(\.status), [0])
+
+        // An explicitly configured but missing mission must still fail diagnostics.
+        try Data(
+            #"{"executor":"shell","tools":{"shell":["/bin/sh","-c","true","{prompt}"]},"mission":{"name":"missing-mission"}}"#
+                .utf8
+        ).write(to: configURL)
+        do {
+            _ = try await runner.diagnose(at: root)
+            XCTFail("Expected diagnose to reject unknown configured mission")
+        } catch {}
+
+        // Configuring a valid mission clears the warning.
+        try Data(
+            #"{"executor":"shell","tools":{"shell":["/bin/sh","-c","true","{prompt}"]},"mission":{"name":"documentation"}}"#
+                .utf8
+        ).write(to: configURL)
+        let configured = try await runner.diagnose(at: root)
+        XCTAssertTrue(configured.missionConfigured)
+        XCTAssertNil(configured.missionWarning)
+    }
 }

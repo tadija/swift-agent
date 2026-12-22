@@ -2,11 +2,11 @@
 
 These are the nine built-in missions. Select one with `swag run --mission NAME`
 and the indicated `--mode`. To customize a prompt, copy its Markdown block into
-a separate file and select it with `--prompt PATH`. This page is a collection;
-select an individual prompt rather than passing the whole page to `--prompt`.
+a separate file and select it with `swag run --mission PATH`. This page is a collection;
+select an individual prompt rather than passing the whole page to `--mission`.
 
 Custom prompt files do not inherit built-in completion criteria. For a finite
-assignment, pass the listed criteria with `--completion-criteria` or set
+assignment, pass the listed criteria with `--completion` or set
 `mission.completionCriteria` in `swag.json`.
 
 ## audit
@@ -21,7 +21,7 @@ swag run --mission audit --mode standard
 # Audit project and write roadmap
 Inspect the codebase architecture, tests, documentation, security posture, and developer ergonomics.
 Write `AUDIT.md` at the repository root covering Strong Points, Weak Points, and a concise, prioritized Markdown roadmap grouped into phases using `- [ ]` checkboxes.
-Audit only; do not implement roadmap changes. Run in standard mode, then execute the full multi-stage lifecycle with `swag run --flow audit`.
+Audit only; do not implement roadmap changes. Once `AUDIT.md` is written, end your final response with the standalone line SWIFT_AGENT_MISSION_COMPLETE.
 ```
 
 Completion criteria: `AUDIT.md` exists at the repository root with strong points, weak points, and a prioritized Markdown roadmap.

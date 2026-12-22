@@ -15,8 +15,8 @@ public enum SandboxMode: String, Codable, Sendable, CaseIterable {
 /// Optional OS-level filesystem/network sandboxing and container wrapping for harness and check subprocesses.
 enum Sandbox {
     static let defaultDeniedHomeEntries = [
-        ".ssh", ".aws", ".gnupg", ".kube", ".netrc", ".config/gh", ".config/glab-cli", ".config/gcloud", ".azure", ".npmrc",
-        ".pypirc", ".docker/config.json",
+        ".ssh", ".aws", ".gnupg", ".kube", ".netrc", ".git-credentials", ".config/gh", ".config/glab-cli", ".config/gcloud",
+        ".azure", ".npmrc", ".pypirc", ".docker/config.json", "Library/Keychains",
     ]
 
     private static let sensitiveKeySuffixes = [
@@ -48,26 +48,107 @@ enum Sandbox {
         path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
     }
 
-    private static func canonicalKernelPath(for url: URL) -> String {
-        let raw = url.standardizedFileURL.path
-        if let resolved = realpath(raw, nil) {
-            defer { free(resolved) }
-            return String(cString: resolved)
+    private static func trimTrailingSlashes(_ path: String) -> String {
+        var result = path
+        while result.count > 1 && result.hasSuffix("/") { result.removeLast() }
+        return result
+    }
+
+    private static func canonicalKernelPath(for url: URL, maxSymlinkDepth: Int = 16) -> String {
+        var current = url.standardizedFileURL
+        var trailingComponents: [String] = []
+        var remainingHops = maxSymlinkDepth
+        while true {
+            let path = current.path
+            if let resolved = realpath(path, nil) {
+                defer { free(resolved) }
+                var resolvedPath = trimTrailingSlashes(String(cString: resolved))
+                for component in trailingComponents.reversed() {
+                    resolvedPath = resolvedPath == "/" ? "/\(component)" : "\(resolvedPath)/\(component)"
+                }
+                return resolvedPath
+            }
+            if remainingHops > 0, let linkTarget = try? FileManager.default.destinationOfSymbolicLink(atPath: path) {
+                remainingHops -= 1
+                let targetURL =
+                    linkTarget.hasPrefix("/")
+                    ? URL(fileURLWithPath: linkTarget) : current.deletingLastPathComponent().appendingPathComponent(linkTarget)
+                var expanded = targetURL.standardizedFileURL
+                for component in trailingComponents.reversed() { expanded.appendPathComponent(component) }
+                current = expanded.standardizedFileURL
+                trailingComponents.removeAll()
+                continue
+            }
+            let parent = current.deletingLastPathComponent()
+            if parent.path == current.path { return trimTrailingSlashes(url.standardizedFileURL.path) }
+            trailingComponents.append(current.lastPathComponent)
+            current = parent
         }
-        return url.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    private static func comparablePath(_ path: String) -> String {
+        let normalized = trimTrailingSlashes(path)
+        #if os(macOS)
+            return normalized.lowercased()
+        #else
+            return normalized
+        #endif
+    }
+
+    private static func pathVariants(for url: URL) -> [String] {
+        let raw = comparablePath(url.standardizedFileURL.path)
+        let canonical = comparablePath(canonicalKernelPath(for: url))
+        return raw == canonical ? [raw] : [raw, canonical]
     }
 
     static func defaultDeniedReadPaths(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [URL] {
         defaultDeniedHomeEntries.map { home.appendingPathComponent($0) }
     }
 
-    static func resolveWritablePaths(_ paths: [String], home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [URL] {
-        paths.compactMap { raw in
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.hasPrefix("~/") { return home.appendingPathComponent(String(trimmed.dropFirst(2))).standardizedFileURL }
-            if trimmed.hasPrefix("/") { return URL(fileURLWithPath: trimmed).standardizedFileURL }
-            return nil
+    static func isDeniedWritablePath(_ url: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
+        let candidates = pathVariants(for: url)
+        let homePaths = pathVariants(for: home)
+        let deniedPaths = defaultDeniedReadPaths(home: home).flatMap { pathVariants(for: $0) }
+
+        for candidate in candidates {
+            if candidate == "/" { return true }
+            for homePath in homePaths where candidate == homePath || homePath.hasPrefix(candidate + "/") { return true }
+            for denied in deniedPaths
+            where candidate == denied || candidate.hasPrefix(denied + "/") || denied.hasPrefix(candidate + "/") { return true }
         }
+        return false
+    }
+
+    @discardableResult static func validateWritablePath(
+        _ raw: String, home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) throws -> URL {
+        guard !raw.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+            throw AgentError.message("workspace.sandboxWritablePaths entries must be absolute or ~/ paths")
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.hasPrefix("/") || trimmed.hasPrefix("~/") else {
+            throw AgentError.message("workspace.sandboxWritablePaths entries must be absolute or ~/ paths")
+        }
+        let resolved: URL
+        if trimmed.hasPrefix("~/") {
+            resolved = home.appendingPathComponent(String(trimmed.dropFirst(2))).standardizedFileURL
+        } else {
+            resolved = URL(fileURLWithPath: trimmed).standardizedFileURL
+        }
+        if isDeniedWritablePath(resolved, home: home) {
+            throw AgentError.message(
+                "workspace.sandboxWritablePaths entry '\(trimmed)' is not allowed (root, home directory, and credential paths are denied)"
+            )
+        }
+        return resolved
+    }
+
+    static func validateWritablePaths(
+        _ paths: [String], home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) throws -> [URL] { try paths.map { try validateWritablePath($0, home: home) } }
+
+    static func resolveWritablePaths(_ paths: [String], home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [URL] {
+        paths.compactMap { try? validateWritablePath($0, home: home) }
     }
 
     static func macOSProfile(
@@ -104,20 +185,25 @@ enum Sandbox {
     }
 
     static func linuxArguments(
-        executable: String, arguments: [String], workspace: URL, extraWritablePaths: [URL] = [],
+        executable: String, arguments: [String], workspace: URL, extraWritablePaths: [URL] = [], extraReadablePaths: [URL] = [],
         allowTempDirectory: Bool = true, deniedReadPaths: [URL] = [], denyNetwork: Bool = false
     ) -> [String] {
         let resolvedWorkspace = workspace.standardizedFileURL.resolvingSymlinksInPath().path
-        var args = [
-            "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--bind", resolvedWorkspace, resolvedWorkspace,
-            "--die-with-parent",
-        ]
+        var args = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+        if allowTempDirectory { args += ["--tmpfs", "/tmp", "--setenv", "TMPDIR", "/tmp"] }
+        args += ["--bind", resolvedWorkspace, resolvedWorkspace, "--die-with-parent"]
         var bound: Set<String> = [resolvedWorkspace]
         for extra in extraWritablePaths {
             let path = extra.standardizedFileURL.resolvingSymlinksInPath().path
             if bound.insert(path).inserted, FileManager.default.fileExists(atPath: path) { args += ["--bind", path, path] }
         }
-        if allowTempDirectory, bound.insert("/tmp").inserted { args += ["--bind", "/tmp", "/tmp"] }
+        var readBound: Set<String> = bound
+        for extra in extraReadablePaths {
+            let path = extra.standardizedFileURL.resolvingSymlinksInPath().path
+            if readBound.insert(path).inserted, FileManager.default.fileExists(atPath: path) {
+                args += ["--ro-bind", path, path]
+            }
+        }
         var masked: Set<String> = []
         for denied in deniedReadPaths {
             let path = denied.standardizedFileURL.resolvingSymlinksInPath().path
@@ -161,16 +247,27 @@ enum Sandbox {
         return mounts
     }
 
+    static func containerUser(forUID uid: UInt32, gid: UInt32) -> String? { uid == 0 ? nil : "\(uid):\(gid)" }
+
+    static func defaultContainerUser() -> String? {
+        #if os(Linux)
+            return containerUser(forUID: UInt32(getuid()), gid: UInt32(getgid()))
+        #else
+            return nil
+        #endif
+    }
+
     static func containerArguments(
         executable: String, arguments: [String], workspace: URL, image: String, denyNetwork: Bool = false,
         extraMounts: [(host: URL, container: String)] = [], forwardedEnv: [String] = [], pidsLimit: Int? = 256,
-        memory: String? = nil, cpus: String? = nil
+        memory: String? = nil, cpus: String? = nil, user: String? = defaultContainerUser()
     ) -> [String] {
         let resolvedWorkspace = workspace.standardizedFileURL.resolvingSymlinksInPath().path
         var args = [
-            "run", "--rm", "-i", "--cap-drop=ALL", "--security-opt=no-new-privileges", "-v", "\(resolvedWorkspace):/workspace",
-            "-w", "/workspace",
+            "run", "--rm", "-i", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--read-only", "--tmpfs", "/tmp", "-v",
+            "\(resolvedWorkspace):/workspace", "-w", "/workspace",
         ]
+        if let user, !user.isEmpty { args += ["--user", user] }
         if let pidsLimit, pidsLimit > 0 { args += ["--pids-limit", String(pidsLimit)] }
         if let memory, !memory.isEmpty { args += ["--memory", memory] }
         if let cpus, !cpus.isEmpty { args += ["--cpus", cpus] }
@@ -203,8 +300,9 @@ enum Sandbox {
 
     static func wrap(
         executable: String, arguments: [String], mode: SandboxMode, workspace: URL, extraWritablePaths: [URL] = [],
-        allowTempDirectory: Bool = true, deniedReadPaths: [URL]? = nil, denyNetwork: Bool = false,
-        containerImage: String? = nil, containerMounts: [(host: URL, container: String)] = [], forwardedEnv: [String]? = nil
+        extraReadablePaths: [URL] = [], allowTempDirectory: Bool = true, deniedReadPaths: [URL]? = nil,
+        denyNetwork: Bool = false, containerImage: String? = nil, containerMounts: [(host: URL, container: String)] = [],
+        forwardedEnv: [String]? = nil
     ) throws -> (executable: String, arguments: [String]) {
         switch mode {
         case .off: return (executable, arguments)
@@ -226,7 +324,7 @@ enum Sandbox {
         case .workspace, .strict:
             let readDenylist = deniedReadPaths ?? (mode == .strict ? defaultDeniedReadPaths() : [])
             let blockNetwork = denyNetwork && mode == .strict
-            let configuredWritable = resolveWritablePaths(ExecutionContext.sandboxWritablePaths)
+            let configuredWritable = try validateWritablePaths(ExecutionContext.sandboxWritablePaths)
             let writable = extraWritablePaths + configuredWritable
             #if os(macOS)
                 let sandboxExec = "/usr/bin/sandbox-exec"
@@ -245,7 +343,8 @@ enum Sandbox {
                     bwrap,
                     linuxArguments(
                         executable: executable, arguments: arguments, workspace: workspace, extraWritablePaths: writable,
-                        allowTempDirectory: allowTempDirectory, deniedReadPaths: readDenylist, denyNetwork: blockNetwork)
+                        extraReadablePaths: extraReadablePaths, allowTempDirectory: allowTempDirectory,
+                        deniedReadPaths: readDenylist, denyNetwork: blockNetwork)
                 )
             #else
                 throw AgentError.message("Workspace sandbox is not supported on this platform")

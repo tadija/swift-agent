@@ -75,9 +75,10 @@ public enum ExecutionContext {
     @TaskLocal static var sandboxWritablePaths: [String] = []
     @TaskLocal static var sandboxMemory: String?
     @TaskLocal static var sandboxCPUs: String?
+    @TaskLocal static var allowNativeTools: Bool = true
 
     static func withRuntimeContext<T>(
-        stopFile: URL, workspace: WorkspaceConfiguration, onOutput: (@Sendable (String) -> Void)?,
+        stopFile: URL?, workspace: WorkspaceConfiguration, onOutput: (@Sendable (String) -> Void)?,
         operation: () async throws -> T
     ) async throws -> T {
         try await $stopFile.withValue(stopFile) {
@@ -199,19 +200,70 @@ struct UTF8ChunkDecoder: Sendable {
     }
 }
 
+/// Helpers for creating per-invocation private directories and files without permission TOCTOU windows.
+enum PrivateFiles {
+    /// Atomically create a `0o700` per-invocation directory under `parent` using POSIX `mkdir`.
+    static func createDirectory(prefix: String, in parent: URL = FileManager.default.temporaryDirectory) throws -> URL {
+        let dir = parent.appendingPathComponent(prefix + "-" + UUID().uuidString.lowercased(), isDirectory: true)
+        if mkdir(dir.path, mode_t(0o700)) == 0 { return dir }
+        if errno == ENOENT {
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+            if mkdir(dir.path, mode_t(0o700)) == 0 { return dir }
+        }
+        throw AgentError.message(
+            "Cannot create private temporary directory at \(dir.path): \(String(cString: strerror(errno)))")
+    }
+
+    /// Atomically create a brand-new `0o600` regular file (never following symlinks) and return its open writable fd.
+    static func createWritableDescriptor(at url: URL) throws -> Int32 {
+        let fd = open(url.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, mode_t(0o600))
+        guard fd >= 0 else {
+            throw AgentError.message("Cannot create private file at \(url.path): \(String(cString: strerror(errno)))")
+        }
+        return fd
+    }
+
+    /// Atomically create and populate a brand-new `0o600` regular file without `.atomic` umask downgrade races.
+    static func writeFile(_ data: Data, to url: URL) throws {
+        let fd = try createWritableDescriptor(at: url)
+        var fdOpen = true
+        do {
+            try data.withUnsafeBytes { rawBuffer in
+                guard let baseAddress = rawBuffer.baseAddress else { return }
+                var offset = 0
+                while offset < rawBuffer.count {
+                    let written = write(fd, baseAddress.advanced(by: offset), rawBuffer.count - offset)
+                    if written > 0 {
+                        offset += written
+                    } else if written == -1 && errno == EINTR {
+                        continue
+                    } else {
+                        throw AgentError.message(
+                            "Cannot write private file at \(url.path): \(String(cString: strerror(errno)))")
+                    }
+                }
+            }
+            fdOpen = false
+            if close(fd) != 0 {
+                throw AgentError.message("Cannot close private file at \(url.path): \(String(cString: strerror(errno)))")
+            }
+        } catch {
+            if fdOpen { _ = close(fd) }
+            _ = unlink(url.path)
+            throw error
+        }
+    }
+}
+
 /// Files rather than pipes avoid deadlocks when a child produces large output.
 public final class CommandRunner: Sendable {
     public init() {}
     private static let captureLimit = 1_048_576
 
-    private func createOutputFile() throws -> (url: URL, handle: FileHandle) {
-        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        guard FileManager.default.createFile(atPath: temporary.path, contents: nil, attributes: [.posixPermissions: 0o600])
-        else { throw AgentError.message("Cannot create command log") }
-        do { return (temporary, try FileHandle(forWritingTo: temporary)) } catch {
-            try? FileManager.default.removeItem(at: temporary)
-            throw error
-        }
+    private func createOutputFile(named name: String, in directory: URL) throws -> (url: URL, handle: FileHandle) {
+        let temporary = directory.appendingPathComponent(name)
+        let fd = try PrivateFiles.createWritableDescriptor(at: temporary)
+        return (temporary, FileHandle(fileDescriptor: fd, closeOnDealloc: true))
     }
 
     private func readTail(of file: URL) throws -> (text: String, truncated: Bool, isUTF8: Bool) {
@@ -224,31 +276,26 @@ public final class CommandRunner: Sendable {
         return (String(decoding: data, as: UTF8.self), size > limit, String(data: data, encoding: .utf8) != nil)
     }
 
-    private func openInputDescriptor(stdinData: Data?) throws -> (fd: Int32, tempURL: URL?) {
+    private func openInputDescriptor(stdinData: Data?, in directory: URL) throws -> Int32 {
         guard let stdinData else {
             let input = open("/dev/null", O_RDONLY | O_CLOEXEC)
             guard input >= 0 else { throw AgentError.message("Cannot open /dev/null") }
-            return (input, nil)
+            return input
         }
-        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("swag-stdin-" + UUID().uuidString)
-        guard FileManager.default.createFile(atPath: temporary.path, contents: nil, attributes: [.posixPermissions: 0o600])
-        else { throw AgentError.message("Cannot create stdin buffer file") }
-        do {
-            try stdinData.write(to: temporary, options: .atomic)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
-            let input = open(temporary.path, O_RDONLY | O_CLOEXEC)
-            guard input >= 0 else {
-                throw AgentError.message("Cannot open stdin buffer file: \(String(cString: strerror(errno)))")
-            }
-            return (input, temporary)
-        } catch {
-            try? FileManager.default.removeItem(at: temporary)
-            throw error
+        let temporary = directory.appendingPathComponent("stdin")
+        try PrivateFiles.writeFile(stdinData, to: temporary)
+        let input = open(temporary.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        let openErrno = errno
+        _ = unlink(temporary.path)
+        guard input >= 0 else {
+            throw AgentError.message("Cannot open stdin buffer file: \(String(cString: strerror(openErrno)))")
         }
+        return input
     }
 
     private struct SpawnedProcess {
         let pid: pid_t
+        let directory: URL
         let stdoutURL: URL
         let stderrURL: URL
     }
@@ -301,19 +348,23 @@ public final class CommandRunner: Sendable {
         _ executable: String, _ arguments: [String], cwd: URL, environment: [String: String], stdinData: Data?,
         scrubSensitiveEnvironment: Bool = false
     ) throws -> SpawnedProcess {
-        let stdoutFile = try createOutputFile()
+        let directory = try PrivateFiles.createDirectory(prefix: "swag-proc")
+        let stdoutFile: (url: URL, handle: FileHandle)
         let stderrFile: (url: URL, handle: FileHandle)
-        do { stderrFile = try createOutputFile() } catch {
-            try? stdoutFile.handle.close()
-            try? FileManager.default.removeItem(at: stdoutFile.url)
-            throw error
-        }
-        let inputSpec: (fd: Int32, tempURL: URL?)
-        do { inputSpec = try openInputDescriptor(stdinData: stdinData) } catch {
-            try? stdoutFile.handle.close()
-            try? stderrFile.handle.close()
-            try? FileManager.default.removeItem(at: stdoutFile.url)
-            try? FileManager.default.removeItem(at: stderrFile.url)
+        let inputFD: Int32
+        do {
+            stdoutFile = try createOutputFile(named: "stdout", in: directory)
+            do { stderrFile = try createOutputFile(named: "stderr", in: directory) } catch {
+                try? stdoutFile.handle.close()
+                throw error
+            }
+            do { inputFD = try openInputDescriptor(stdinData: stdinData, in: directory) } catch {
+                try? stdoutFile.handle.close()
+                try? stderrFile.handle.close()
+                throw error
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
             throw error
         }
         let baseEnvironment =
@@ -328,22 +379,20 @@ public final class CommandRunner: Sendable {
         let spawnResult = argumentPointers.withUnsafeBufferPointer { argv in
             environmentPointers.withUnsafeBufferPointer { envp in
                 swift_agent_spawn(
-                    executable, argv.baseAddress!, envp.baseAddress!, cwd.path, inputSpec.fd, stdoutFile.handle.fileDescriptor,
+                    executable, argv.baseAddress!, envp.baseAddress!, cwd.path, inputFD, stdoutFile.handle.fileDescriptor,
                     stderrFile.handle.fileDescriptor, &pid)
             }
         }
         argumentPointers.forEach { free($0) }
         environmentPointers.forEach { free($0) }
-        close(inputSpec.fd)
-        if let tempURL = inputSpec.tempURL { try? FileManager.default.removeItem(at: tempURL) }
+        close(inputFD)
         try? stdoutFile.handle.close()
         try? stderrFile.handle.close()
         guard spawnResult == 0 else {
-            try? FileManager.default.removeItem(at: stdoutFile.url)
-            try? FileManager.default.removeItem(at: stderrFile.url)
+            try? FileManager.default.removeItem(at: directory)
             throw AgentError.message("Cannot launch \(executable): \(String(cString: strerror(spawnResult)))")
         }
-        return SpawnedProcess(pid: pid, stdoutURL: stdoutFile.url, stderrURL: stderrFile.url)
+        return SpawnedProcess(pid: pid, directory: directory, stdoutURL: stdoutFile.url, stderrURL: stderrFile.url)
     }
 
     private func buildResult(stdoutURL: URL, stderrURL: URL, rawStatus: Int32, timedOut: Bool) throws -> CommandResult {
@@ -372,10 +421,7 @@ public final class CommandRunner: Sendable {
         let spawned = try spawnProcess(
             executable, arguments, cwd: cwd, environment: environment, stdinData: stdinData,
             scrubSensitiveEnvironment: scrubSensitiveEnvironment)
-        defer {
-            try? FileManager.default.removeItem(at: spawned.stdoutURL)
-            try? FileManager.default.removeItem(at: spawned.stderrURL)
-        }
+        defer { try? FileManager.default.removeItem(at: spawned.directory) }
         let pid = spawned.pid
         let outputCallback = streamOutput ? ExecutionContext.onOutput : nil
         var drainer = outputCallback.map {
@@ -456,6 +502,7 @@ public final class CommandRunner: Sendable {
 
         final class ProcessMonitor: @unchecked Sendable {
             let pid: pid_t
+            let directory: URL
             let stdoutURL: URL
             let stderrURL: URL
             let runner: CommandRunner
@@ -482,11 +529,12 @@ public final class CommandRunner: Sendable {
             var cancelToken: UUID?
 
             init(
-                pid: pid_t, stdoutURL: URL, stderrURL: URL, runner: CommandRunner, deadline: TimeInterval, cancellable: Bool,
-                outputCallback: (@Sendable (String) -> Void)?, stopFile: URL?, isRequested: @escaping @Sendable () -> Bool,
-                notifier: CancellationNotifier?, queue: DispatchQueue
+                pid: pid_t, directory: URL, stdoutURL: URL, stderrURL: URL, runner: CommandRunner, deadline: TimeInterval,
+                cancellable: Bool, outputCallback: (@Sendable (String) -> Void)?, stopFile: URL?,
+                isRequested: @escaping @Sendable () -> Bool, notifier: CancellationNotifier?, queue: DispatchQueue
             ) {
                 self.pid = pid
+                self.directory = directory
                 self.stdoutURL = stdoutURL
                 self.stderrURL = stderrURL
                 self.runner = runner
@@ -519,10 +567,7 @@ public final class CommandRunner: Sendable {
                 drainer = nil
                 let continuation = self.continuation
                 self.continuation = nil
-                defer {
-                    try? FileManager.default.removeItem(at: stdoutURL)
-                    try? FileManager.default.removeItem(at: stderrURL)
-                }
+                defer { try? FileManager.default.removeItem(at: directory) }
                 if let error {
                     continuation?.resume(throwing: error)
                     return
@@ -602,7 +647,7 @@ public final class CommandRunner: Sendable {
         }
 
         let monitor = ProcessMonitor(
-            pid: pid, stdoutURL: spawned.stdoutURL, stderrURL: spawned.stderrURL, runner: self,
+            pid: pid, directory: spawned.directory, stdoutURL: spawned.stdoutURL, stderrURL: spawned.stderrURL, runner: self,
             deadline: ProcessInfo.processInfo.systemUptime + timeout, cancellable: cancellable, outputCallback: outputCallback,
             stopFile: stopFile, isRequested: isRequested, notifier: notifier, queue: queue)
 

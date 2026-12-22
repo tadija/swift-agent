@@ -81,6 +81,7 @@
   "tools": {},
   "limits": {
     "maxIterations": 1,
+    "maxFlowStageIterations": null,
     "failureLimit": 3,
     "saturationLimit": 2,
     "timeoutSeconds": 1800,

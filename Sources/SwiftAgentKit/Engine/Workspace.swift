@@ -325,15 +325,22 @@ extension Runner {
 }
 
 final class DirectIterationBackend: IterationBackend {
+    static let defaultPerFileSnapshotLimit = 524_288
+    static let defaultTotalSnapshotLimit = 16_777_216
+
     private let repo: Workspace
     private let config: Configuration
     private let store: StateStore
     private let proposal: URL
     private let workspace: URL
+    private let perFileSnapshotLimit: Int
+    private let totalSnapshotLimit: Int
     private var before: [String: Int] = [:]
     private var after: [String: Int] = [:]
     private var inventoryCache: WorkspaceFiles.InventoryCache? = WorkspaceFiles.InventoryCache()
     private var beforeText: [String: String] = [:]
+    private var beforeFileSizes: [String: Int] = [:]
+    private var beforeLargeVerificationCounts: [String: PatchGuard.VerificationMarkerCounts] = [:]
     private var candidateDiff: String = ""
     let recent: [Record]
     var record: Record
@@ -347,11 +354,14 @@ final class DirectIterationBackend: IterationBackend {
     var hasCleanupPhase: Bool { false }
 
     init(
-        repo: Workspace, config: Configuration, harnessName: String, store: StateStore, sessionID: String, taskPath: String?
+        repo: Workspace, config: Configuration, harnessName: String, store: StateStore, sessionID: String, taskPath: String?,
+        perFileSnapshotLimit: Int = defaultPerFileSnapshotLimit, totalSnapshotLimit: Int = defaultTotalSnapshotLimit
     ) throws {
         self.repo = repo
         self.config = config
         self.store = store
+        self.perFileSnapshotLimit = perFileSnapshotLimit
+        self.totalSnapshotLimit = totalSnapshotLimit
         recent = try store.recent(branch: "workspace")
         var initialRecord = Record(
             id: UUID().uuidString.lowercased(), sessionID: sessionID, harness: harnessName, repository: repo.root.path,
@@ -383,25 +393,36 @@ final class DirectIterationBackend: IterationBackend {
             }
         }
         before = try inventory()
-        if config.workspace.mode != .io { beforeText = captureTextSnapshots(for: Array(before.keys)) }
+        if config.workspace.mode != .io { capturePreRunSnapshots(for: Array(before.keys)) }
     }
 
-    private func captureTextSnapshots(for paths: [String]) -> [String: String] {
+    private func capturePreRunSnapshots(for paths: [String]) {
         let fm = FileManager.default
-        let perFileLimit = 524_288
-        let totalLimit = 16_777_216
         var total = 0
-        var snapshots: [String: String] = [:]
+        beforeText = [:]
+        beforeFileSizes = [:]
+        beforeLargeVerificationCounts = [:]
+        let trackVerification = config.limits.strictVerificationGuard
         for path in paths.sorted() where !path.hasSuffix("/") {
             let url = workspace.appendingPathComponent(path)
             guard let attrs = try? fm.attributesOfItem(atPath: url.path), attrs[.type] as? FileAttributeType == .typeRegular,
-                let size = (attrs[.size] as? NSNumber)?.intValue, size <= perFileLimit, total + size <= totalLimit,
-                let data = try? Data(contentsOf: url), !data.contains(0), let text = String(data: data, encoding: .utf8)
+                let size = (attrs[.size] as? NSNumber)?.intValue
             else { continue }
-            snapshots[path] = text
-            total += size
+            beforeFileSizes[path] = size
+            if size <= perFileSnapshotLimit, total + size <= totalSnapshotLimit, let data = try? Data(contentsOf: url) {
+                if data.contains(0) { continue }
+                if let text = String(data: data, encoding: .utf8) {
+                    beforeText[path] = text
+                    total += size
+                    continue
+                }
+            }
+            if trackVerification, !PatchGuard.isDocumentationPath(path),
+                let counts = try? PatchGuard.countVerificationMarkers(inFileAt: url)
+            {
+                beforeLargeVerificationCounts[path] = counts
+            }
         }
-        return snapshots
     }
 
     static func unifiedDiff(path: String, oldText: String?, newText: String?, context: Int = 3) -> String {
@@ -495,34 +516,78 @@ final class DirectIterationBackend: IterationBackend {
         return lines.joined(separator: "\n")
     }
 
-    private func buildDiff(for paths: [String]) -> String {
+    private struct BuiltDiff {
+        var text: String
+        var unscannedPaths: [String]
+        var omittedDeltaBytes: Int
+    }
+
+    private func buildDiff(for paths: [String]) -> BuiltDiff {
         let fm = FileManager.default
+        let inlineLimit = max(perFileSnapshotLimit, config.limits.maxPatchBytes)
         var sections: [String] = []
+        var unscannedPaths: [String] = []
+        var omittedDeltaBytes = 0
         for path in paths where !path.hasSuffix("/") {
             let existedBefore = before[path] != nil
             let oldText = beforeText[path]
             let url = workspace.appendingPathComponent(path)
+            let existsAfter = fm.fileExists(atPath: url.path)
+            let afterAttrs = existsAfter ? (try? fm.attributesOfItem(atPath: url.path)) : nil
+            let isRegularAfter = afterAttrs?[.type] as? FileAttributeType == .typeRegular
+            let afterSize = isRegularAfter ? (afterAttrs?[.size] as? NSNumber)?.intValue : nil
+            if existedBefore && oldText == nil {
+                // Pre-run file exceeded snapshot budget (or IO mode skipped pre-run text snapshots).
+                if existsAfter && isRegularAfter {
+                    sections.append(
+                        "diff --git a/\(path) b/\(path)\n--- a/\(path)\n+++ b/\(path)\n# [pre-run snapshot omitted for large file]"
+                    )
+                    unscannedPaths.append(path)
+                    if let afterSize, let beforeSize = beforeFileSizes[path] {
+                        omittedDeltaBytes += abs(afterSize - beforeSize)
+                    }
+                } else if !existsAfter {
+                    sections.append(
+                        "diff --git a/\(path) b/\(path)\n--- a/\(path)\n+++ /dev/null\n# [pre-run snapshot omitted for large file]"
+                    )
+                    unscannedPaths.append(path)
+                    if let beforeSize = beforeFileSizes[path] { omittedDeltaBytes += beforeSize }
+                }
+                continue
+            }
+            if existsAfter, isRegularAfter, let afterSize, afterSize > inlineLimit {
+                let oldHeader = existedBefore ? "a/\(path)" : "/dev/null"
+                sections.append(
+                    "diff --git a/\(path) b/\(path)\n--- \(oldHeader)\n+++ b/\(path)\n# [post-run snapshot omitted for large file]"
+                )
+                unscannedPaths.append(path)
+                omittedDeltaBytes += abs(afterSize - (beforeFileSizes[path] ?? 0))
+                continue
+            }
             let newText: String?
-            if fm.fileExists(atPath: url.path), let attrs = try? fm.attributesOfItem(atPath: url.path),
-                attrs[.type] as? FileAttributeType == .typeRegular, let size = (attrs[.size] as? NSNumber)?.intValue,
-                size <= max(524_288, config.limits.maxPatchBytes), let data = try? Data(contentsOf: url), !data.contains(0),
-                let text = String(data: data, encoding: .utf8)
-            {
-                newText = text
+            if existsAfter, isRegularAfter, let data = try? Data(contentsOf: url) {
+                if data.contains(0) {
+                    newText = nil
+                } else if let text = String(data: data, encoding: .utf8) {
+                    newText = text
+                } else {
+                    let oldHeader = existedBefore ? "a/\(path)" : "/dev/null"
+                    sections.append(
+                        "diff --git a/\(path) b/\(path)\n--- \(oldHeader)\n+++ b/\(path)\n# [post-run snapshot omitted for non-UTF-8 file]"
+                    )
+                    unscannedPaths.append(path)
+                    if let afterSize { omittedDeltaBytes += abs(afterSize - (beforeFileSizes[path] ?? 0)) }
+                    continue
+                }
             } else {
                 newText = nil
             }
             if oldText == nil && newText == nil { continue }
-            if existedBefore && oldText == nil {
-                // Pre-run file exceeded snapshot budget; avoid misreporting the whole file as newly added.
-                sections.append(
-                    "diff --git a/\(path) b/\(path)\n--- a/\(path)\n+++ b/\(path)\n# [pre-run snapshot omitted for large file]")
-                continue
-            }
             let rendered = Self.unifiedDiff(path: path, oldText: oldText, newText: newText)
             if !rendered.isEmpty { sections.append(rendered) }
         }
-        return sections.joined(separator: "\n")
+        return BuiltDiff(
+            text: sections.joined(separator: "\n"), unscannedPaths: unscannedPaths, omittedDeltaBytes: omittedDeltaBytes)
     }
 
     func assertBaselineUnchanged() throws {
@@ -555,11 +620,59 @@ final class DirectIterationBackend: IterationBackend {
                     }
                 }
             }
-            candidateDiff = buildDiff(for: paths)
-            try Runner.validatePatchText(
+            let built = buildDiff(for: paths)
+            candidateDiff = built.text
+            let strictGuard = isIO ? false : config.limits.strictVerificationGuard
+            try PatchGuard.validateEnvPaths(paths, secretAllowlist: config.workspace.secretAllowlist)
+            if !isIO {
+                let effectiveBytes = built.text.utf8.count + built.omittedDeltaBytes
+                if effectiveBytes > config.limits.maxPatchBytes {
+                    throw PatchGuard.patchSizeLimitError(actual: effectiveBytes, limit: config.limits.maxPatchBytes)
+                }
+            }
+            var verificationDelta = PatchGuard.VerificationMarkerDelta()
+            for path in built.unscannedPaths {
+                let url = workspace.appendingPathComponent(path)
+                let checkMarkers = strictGuard && !PatchGuard.isDocumentationPath(path)
+                let beforeCounts: PatchGuard.VerificationMarkerCounts?
+                if checkMarkers {
+                    if let oldText = beforeText[path] {
+                        beforeCounts = PatchGuard.countVerificationMarkers(in: oldText)
+                    } else if before[path] != nil {
+                        beforeCounts = beforeLargeVerificationCounts[path]
+                    } else {
+                        beforeCounts = PatchGuard.VerificationMarkerCounts()
+                    }
+                } else {
+                    beforeCounts = nil
+                }
+                let afterCounts: PatchGuard.VerificationMarkerCounts?
+                if fm.fileExists(atPath: url.path), let attrs = try? fm.attributesOfItem(atPath: url.path),
+                    attrs[.type] as? FileAttributeType == .typeRegular
+                {
+                    afterCounts = try PatchGuard.scanFileForSecretsAndMarkers(
+                        at: url, path: path, secretAllowlist: config.workspace.secretAllowlist,
+                        countVerificationMarkers: checkMarkers)
+                } else {
+                    afterCounts = checkMarkers ? PatchGuard.VerificationMarkerCounts() : nil
+                }
+                if checkMarkers, let beforeCounts, let afterCounts {
+                    if beforeCounts.verification > afterCounts.verification {
+                        verificationDelta.removedVerification += beforeCounts.verification - afterCounts.verification
+                    } else {
+                        verificationDelta.addedVerification += afterCounts.verification - beforeCounts.verification
+                    }
+                    if afterCounts.skips > beforeCounts.skips {
+                        verificationDelta.addedSkips += afterCounts.skips - beforeCounts.skips
+                    } else {
+                        verificationDelta.removedSkips += beforeCounts.skips - afterCounts.skips
+                    }
+                }
+            }
+            try PatchGuard.validatePatchText(
                 candidateDiff, paths: paths, maxPatchBytes: isIO ? nil : config.limits.maxPatchBytes,
-                strictVerificationGuard: isIO ? false : config.limits.strictVerificationGuard,
-                secretAllowlist: config.workspace.secretAllowlist)
+                strictVerificationGuard: strictGuard, secretAllowlist: config.workspace.secretAllowlist,
+                extraVerificationDelta: verificationDelta)
         } else {
             candidateDiff = ""
         }

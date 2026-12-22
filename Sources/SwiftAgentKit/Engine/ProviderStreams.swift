@@ -4,28 +4,151 @@ import Synchronization
     import FoundationNetworking
 #endif
 
-/// Provider-specific streaming decoders (Ollama NDJSON, OpenAI SSE, and Anthropic SSE).
+/// Provider-specific streaming decoders (Ollama NDJSON, OpenAI SSE, Anthropic SSE, and Gemini SSE).
 extension HTTPTransport {
-    static func postNDJSONStream(
+    private protocol SSEStreamAccumulator: Sendable {
+        var hasReceivedEvent: Bool { get }
+        var streamError: String? { get set }
+        mutating func consumeLine(_ raw: String) -> String?
+        func buildResponse() -> [String: JSONValue]
+    }
+
+    private enum SSEDataLine {
+        case ignored
+        case done
+        case object([String: JSONValue])
+    }
+
+    private static func parseSSEDataLine(
+        _ raw: String, provider: String, acceptDoneSentinel: Bool = false, streamError: inout String?
+    ) -> SSEDataLine {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix(":"), trimmed.hasPrefix("data:") else { return .ignored }
+        let payload = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+        if acceptDoneSentinel && payload == "[DONE]" { return .done }
+        guard let object = try? JSONValue.decodeObject(from: Data(payload.utf8)) else {
+            if streamError == nil { streamError = "\(provider) returned invalid SSE JSON chunk" }
+            return .ignored
+        }
+        if let error = errorDetail(in: object) {
+            streamError = error
+            return .ignored
+        }
+        return .object(object)
+    }
+
+    private static func postStream(
         provider: String, host: String, endpoint: String, body: [String: JSONValue], timeout: TimeInterval,
-        configuration: URLSessionConfiguration? = nil, headers: [String: String] = [:], maxRetries: Int = 3,
-        baseDelay: TimeInterval = 0.5
+        configuration: URLSessionConfiguration?, headers: [String: String], accept: String?, maxRetries: Int,
+        baseDelay: TimeInterval, execute: @escaping @Sendable (PooledSession, URLRequest) async throws -> [String: JSONValue]
     ) async throws -> [String: JSONValue] {
-        let base = try validateBaseURL(host, provider: provider)
+        let base = try validateBaseURL(host, provider: provider, headers: headers)
         let encodedBody = try JSONValue.encodeObject(body)
-        let url = base.appendingPathComponent(endpoint)
+        let url = try resolveEndpointURL(base: base, endpoint: endpoint)
+        let resolved = makeSession(for: configuration)
+        defer { resolved.invalidateIfNeeded() }
         return try await withRetry(provider: provider, timeout: timeout, maxRetries: maxRetries, baseDelay: baseDelay) {
             remaining in
             var request = URLRequest(url: url, timeoutInterval: remaining)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            if let accept { request.setValue(accept, forHTTPHeaderField: "Accept") }
             for (header, value) in headers { request.setValue(value, forHTTPHeaderField: header) }
             request.httpBody = encodedBody
-            let resolved = makeSession(for: configuration)
-            defer { if resolved.shouldInvalidate { resolved.session.invalidateAndCancel() } }
-            return try await streamNDJSON(
-                session: resolved.session, configuration: resolved.configuration, request: request, provider: provider,
-                host: host, endpoint: endpoint)
+            return try await execute(resolved, request)
+        }
+    }
+
+    private static func postSSEStream<Accumulator: SSEStreamAccumulator>(
+        provider: String, host: String, endpoint: String, body: [String: JSONValue], timeout: TimeInterval,
+        configuration: URLSessionConfiguration?, headers: [String: String], maxRetries: Int, baseDelay: TimeInterval,
+        makeAccumulator: @escaping @Sendable () -> Accumulator
+    ) async throws -> [String: JSONValue] {
+        try await postStream(
+            provider: provider, host: host, endpoint: endpoint, body: body, timeout: timeout, configuration: configuration,
+            headers: headers, accept: "text/event-stream", maxRetries: maxRetries, baseDelay: baseDelay
+        ) { pooledSession, request in
+            try await streamSSE(
+                accumulator: makeAccumulator(), pooledSession: pooledSession, request: request, provider: provider, host: host,
+                endpoint: endpoint)
+        }
+    }
+
+    private struct SSEStreamState<Accumulator: SSEStreamAccumulator>: Sendable {
+        var acc: Accumulator
+        var rawLines: [String] = []
+        var isSSE = false
+    }
+
+    private static func streamSSE<Accumulator: SSEStreamAccumulator>(
+        accumulator initial: Accumulator, pooledSession: PooledSession, request: URLRequest, provider: String, host: String,
+        endpoint: String
+    ) async throws -> [String: JSONValue] {
+        let onOutput = ExecutionContext.onOutput
+        let state = Mutex(SSEStreamState(acc: initial))
+        let stream = try await executeLineStream(
+            pooledSession: pooledSession, request: request, provider: provider, host: host,
+            onResponse: { http in
+                let sse = (http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? "").contains("text/event-stream")
+                state.withLock { $0.isSSE = sse }
+            },
+            onLine: { line in
+                let delta: String? = state.withLock { s in
+                    if !s.isSSE && s.rawLines.isEmpty && !s.acc.hasReceivedEvent {
+                        if line.hasPrefix("data:") || line.hasPrefix("event:") || line.hasPrefix(": ") { s.isSSE = true }
+                    }
+                    if s.isSSE { return s.acc.consumeLine(line) }
+                    s.rawLines.append(line)
+                    return nil
+                }
+                if let delta { onOutput?(delta) }
+            })
+        let snapshot = state.withLock { $0 }
+        var accumulator = snapshot.acc
+        let rawLines = snapshot.rawLines
+        let isSSE = snapshot.isSSE
+        if stream.oversized { accumulator.streamError = "\(provider) returned an oversized stream buffer" }
+
+        let rawNonSSE = Data(rawLines.joined(separator: "\n").utf8)
+        if retryableStatusCodes.contains(stream.statusCode) {
+            let detail =
+                accumulator.streamError ?? (try? JSONValue.decodeObject(from: rawNonSSE)).flatMap(errorDetail(in:))
+                ?? "transient HTTP error"
+            throw RetryableError(message: "\(provider) HTTP \(stream.statusCode): \(detail)", retryAfter: stream.retryAfter)
+        }
+        if !isSSE {
+            guard let object = try? JSONValue.decodeObject(from: rawNonSSE) else {
+                throw AgentError.message("\(provider) returned invalid JSON at \(endpoint); verify the server base URL")
+            }
+            let apiError = errorDetail(in: object)
+            guard (200..<300).contains(stream.statusCode), apiError == nil else {
+                throw AgentError.message("\(provider) HTTP \(stream.statusCode): \(apiError ?? "request failed")")
+            }
+            return object
+        }
+        if let streamError = accumulator.streamError {
+            throw AgentError.message("\(provider) HTTP \(stream.statusCode): \(streamError)")
+        }
+        guard (200..<300).contains(stream.statusCode) else {
+            throw AgentError.message("\(provider) HTTP \(stream.statusCode): request failed")
+        }
+        guard accumulator.hasReceivedEvent else {
+            throw AgentError.message("\(provider) returned an incomplete or invalid SSE stream at \(endpoint)")
+        }
+        return accumulator.buildResponse()
+    }
+
+    static func postNDJSONStream(
+        provider: String, host: String, endpoint: String, body: [String: JSONValue], timeout: TimeInterval,
+        configuration: URLSessionConfiguration? = nil, headers: [String: String] = [:], maxRetries: Int = 3,
+        baseDelay: TimeInterval = 0.5
+    ) async throws -> [String: JSONValue] {
+        try await postStream(
+            provider: provider, host: host, endpoint: endpoint, body: body, timeout: timeout, configuration: configuration,
+            headers: headers, accept: nil, maxRetries: maxRetries, baseDelay: baseDelay
+        ) { pooledSession, request in
+            try await streamNDJSON(
+                pooledSession: pooledSession, request: request, provider: provider, host: host, endpoint: endpoint)
         }
     }
 
@@ -67,13 +190,12 @@ extension HTTPTransport {
     }
 
     private static func streamNDJSON(
-        session: URLSession, configuration: URLSessionConfiguration, request: URLRequest, provider: String, host: String,
-        endpoint: String
+        pooledSession: PooledSession, request: URLRequest, provider: String, host: String, endpoint: String
     ) async throws -> [String: JSONValue] {
         let onOutput = ExecutionContext.onOutput
         let state = Mutex(NDJSONAccumulator(provider: provider))
         let stream = try await executeLineStream(
-            session: session, configuration: configuration, request: request, provider: provider, host: host,
+            pooledSession: pooledSession, request: request, provider: provider, host: host,
             onLine: { line in
                 let delta = state.withLock { $0.consumeLine(line) }
                 if let delta { onOutput?(delta) }
@@ -109,26 +231,13 @@ extension HTTPTransport {
         configuration: URLSessionConfiguration? = nil, headers: [String: String] = [:], maxRetries: Int = 3,
         baseDelay: TimeInterval = 0.5
     ) async throws -> [String: JSONValue] {
-        let base = try validateBaseURL(host, provider: provider)
-        let encodedBody = try JSONValue.encodeObject(body)
-        let url = base.appendingPathComponent(endpoint)
-        return try await withRetry(provider: provider, timeout: timeout, maxRetries: maxRetries, baseDelay: baseDelay) {
-            remaining in
-            var request = URLRequest(url: url, timeoutInterval: remaining)
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-            for (header, value) in headers { request.setValue(value, forHTTPHeaderField: header) }
-            request.httpBody = encodedBody
-            let resolved = makeSession(for: configuration)
-            defer { if resolved.shouldInvalidate { resolved.session.invalidateAndCancel() } }
-            return try await streamOpenAISSE(
-                session: resolved.session, configuration: resolved.configuration, request: request, provider: provider,
-                host: host, endpoint: endpoint)
-        }
+        try await postSSEStream(
+            provider: provider, host: host, endpoint: endpoint, body: body, timeout: timeout, configuration: configuration,
+            headers: headers, maxRetries: maxRetries, baseDelay: baseDelay,
+            makeAccumulator: { OpenAISSEAccumulator(provider: provider) })
     }
 
-    private struct OpenAISSEAccumulator: Sendable {
+    private struct OpenAISSEAccumulator: SSEStreamAccumulator {
         struct PartialToolCall: Sendable {
             var id: String = ""
             var name: String = ""
@@ -141,23 +250,17 @@ extension HTTPTransport {
         var usage: [String: JSONValue]?
         var sawChunk = false
         var streamError: String?
+        var hasReceivedEvent: Bool { sawChunk }
 
         mutating func consumeLine(_ raw: String) -> String? {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, !trimmed.hasPrefix(":") else { return nil }
-            guard trimmed.hasPrefix("data:") else { return nil }
-            let payload = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-            if payload == "[DONE]" {
+            let object: [String: JSONValue]
+            switch HTTPTransport.parseSSEDataLine(raw, provider: provider, acceptDoneSentinel: true, streamError: &streamError)
+            {
+            case .ignored: return nil
+            case .done:
                 sawChunk = true
                 return nil
-            }
-            guard let object = try? JSONValue.decodeObject(from: Data(payload.utf8)) else {
-                if streamError == nil { streamError = "\(provider) returned invalid SSE JSON chunk" }
-                return nil
-            }
-            if let error = HTTPTransport.errorDetail(in: object) {
-                streamError = error
-                return nil
+            case .object(let parsed): object = parsed
             }
             sawChunk = true
             if let usageObj = object["usage"]?.objectValue { usage = usageObj }
@@ -183,82 +286,23 @@ extension HTTPTransport {
             }
             return emitted
         }
-    }
 
-    private static func streamOpenAISSE(
-        session: URLSession, configuration: URLSessionConfiguration, request: URLRequest, provider: String, host: String,
-        endpoint: String
-    ) async throws -> [String: JSONValue] {
-        struct StreamState: Sendable {
-            var acc: OpenAISSEAccumulator
-            var rawLines: [String] = []
-            var isSSE = false
-        }
-        let onOutput = ExecutionContext.onOutput
-        let state = Mutex(StreamState(acc: OpenAISSEAccumulator(provider: provider)))
-        let stream = try await executeLineStream(
-            session: session, configuration: configuration, request: request, provider: provider, host: host,
-            onResponse: { http in
-                let sse = (http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? "").contains("text/event-stream")
-                state.withLock { $0.isSSE = sse }
-            },
-            onLine: { line in
-                let delta: String? = state.withLock { s in
-                    if !s.isSSE && s.rawLines.isEmpty && !s.acc.sawChunk {
-                        if line.hasPrefix("data:") || line.hasPrefix(": ") || line.hasPrefix("event:") { s.isSSE = true }
-                    }
-                    if s.isSSE { return s.acc.consumeLine(line) }
-                    s.rawLines.append(line)
-                    return nil
+        func buildResponse() -> [String: JSONValue] {
+            var message: [String: JSONValue] = ["role": "assistant", "content": .string(content)]
+            if !toolCallsByIndex.isEmpty {
+                let ordered: [JSONValue] = toolCallsByIndex.keys.sorted().map { idx in
+                    let call = toolCallsByIndex[idx]!
+                    return .object([
+                        "id": .string(call.id.isEmpty ? "call_\(idx)" : call.id), "type": "function",
+                        "function": .object(["name": .string(call.name), "arguments": .string(call.arguments)]),
+                    ])
                 }
-                if let delta { onOutput?(delta) }
-            })
-        let snapshot = state.withLock { $0 }
-        var accumulator = snapshot.acc
-        let rawLines = snapshot.rawLines
-        let isSSE = snapshot.isSSE
-        if stream.oversized { accumulator.streamError = "\(provider) returned an oversized stream buffer" }
-
-        let rawNonSSE = Data(rawLines.joined(separator: "\n").utf8)
-        if retryableStatusCodes.contains(stream.statusCode) {
-            let detail =
-                accumulator.streamError ?? (try? JSONValue.decodeObject(from: rawNonSSE)).flatMap(errorDetail(in:))
-                ?? "transient HTTP error"
-            throw RetryableError(message: "\(provider) HTTP \(stream.statusCode): \(detail)", retryAfter: stream.retryAfter)
-        }
-        if !isSSE {
-            guard let object = try? JSONValue.decodeObject(from: rawNonSSE) else {
-                throw AgentError.message("\(provider) returned invalid JSON at \(endpoint); verify the server base URL")
+                message["tool_calls"] = .array(ordered)
             }
-            let apiError = errorDetail(in: object)
-            guard (200..<300).contains(stream.statusCode), apiError == nil else {
-                throw AgentError.message("\(provider) HTTP \(stream.statusCode): \(apiError ?? "request failed")")
-            }
-            return object
+            var result: [String: JSONValue] = ["choices": .array([.object(["message": .object(message)])])]
+            if let usage { result["usage"] = .object(usage) }
+            return result
         }
-        if let streamError = accumulator.streamError {
-            throw AgentError.message("\(provider) HTTP \(stream.statusCode): \(streamError)")
-        }
-        guard (200..<300).contains(stream.statusCode) else {
-            throw AgentError.message("\(provider) HTTP \(stream.statusCode): request failed")
-        }
-        guard accumulator.sawChunk else {
-            throw AgentError.message("\(provider) returned an incomplete or invalid SSE stream at \(endpoint)")
-        }
-        var message: [String: JSONValue] = ["role": "assistant", "content": .string(accumulator.content)]
-        if !accumulator.toolCallsByIndex.isEmpty {
-            let ordered: [JSONValue] = accumulator.toolCallsByIndex.keys.sorted().map { idx in
-                let call = accumulator.toolCallsByIndex[idx]!
-                return .object([
-                    "id": .string(call.id.isEmpty ? "call_\(idx)" : call.id), "type": "function",
-                    "function": .object(["name": .string(call.name), "arguments": .string(call.arguments)]),
-                ])
-            }
-            message["tool_calls"] = .array(ordered)
-        }
-        var result: [String: JSONValue] = ["choices": .array([.object(["message": .object(message)])])]
-        if let usage = accumulator.usage { result["usage"] = .object(usage) }
-        return result
     }
 
     static func postAnthropicSSEStream(
@@ -266,26 +310,13 @@ extension HTTPTransport {
         configuration: URLSessionConfiguration? = nil, headers: [String: String] = [:], maxRetries: Int = 3,
         baseDelay: TimeInterval = 0.5
     ) async throws -> [String: JSONValue] {
-        let base = try validateBaseURL(host, provider: provider)
-        let encodedBody = try JSONValue.encodeObject(body)
-        let url = base.appendingPathComponent(endpoint)
-        return try await withRetry(provider: provider, timeout: timeout, maxRetries: maxRetries, baseDelay: baseDelay) {
-            remaining in
-            var request = URLRequest(url: url, timeoutInterval: remaining)
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-            for (header, value) in headers { request.setValue(value, forHTTPHeaderField: header) }
-            request.httpBody = encodedBody
-            let resolved = makeSession(for: configuration)
-            defer { if resolved.shouldInvalidate { resolved.session.invalidateAndCancel() } }
-            return try await streamAnthropicSSE(
-                session: resolved.session, configuration: resolved.configuration, request: request, provider: provider,
-                host: host, endpoint: endpoint)
-        }
+        try await postSSEStream(
+            provider: provider, host: host, endpoint: endpoint, body: body, timeout: timeout, configuration: configuration,
+            headers: headers, maxRetries: maxRetries, baseDelay: baseDelay,
+            makeAccumulator: { AnthropicSSEAccumulator(provider: provider) })
     }
 
-    private struct AnthropicSSEAccumulator: Sendable {
+    private struct AnthropicSSEAccumulator: SSEStreamAccumulator {
         enum PartialBlock: Sendable {
             case text(String)
             case thinking(text: String, signature: String)
@@ -300,19 +331,11 @@ extension HTTPTransport {
         var cacheReadInputTokens: Int?
         var sawEvent = false
         var streamError: String?
+        var hasReceivedEvent: Bool { sawEvent }
 
         mutating func consumeLine(_ raw: String) -> String? {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, !trimmed.hasPrefix(":"), trimmed.hasPrefix("data:") else { return nil }
-            let payload = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-            guard let object = try? JSONValue.decodeObject(from: Data(payload.utf8)) else {
-                if streamError == nil { streamError = "\(provider) returned invalid SSE JSON chunk" }
-                return nil
-            }
-            if let error = HTTPTransport.errorDetail(in: object) {
-                streamError = error
-                return nil
-            }
+            guard case .object(let object) = HTTPTransport.parseSSEDataLine(raw, provider: provider, streamError: &streamError)
+            else { return nil }
             sawEvent = true
             switch object["type"]?.stringValue {
             case "message_start":
@@ -385,97 +408,38 @@ extension HTTPTransport {
             }
             return nil
         }
-    }
 
-    private static func streamAnthropicSSE(
-        session: URLSession, configuration: URLSessionConfiguration, request: URLRequest, provider: String, host: String,
-        endpoint: String
-    ) async throws -> [String: JSONValue] {
-        struct StreamState: Sendable {
-            var acc: AnthropicSSEAccumulator
-            var rawLines: [String] = []
-            var isSSE = false
-        }
-        let onOutput = ExecutionContext.onOutput
-        let state = Mutex(StreamState(acc: AnthropicSSEAccumulator(provider: provider)))
-        let stream = try await executeLineStream(
-            session: session, configuration: configuration, request: request, provider: provider, host: host,
-            onResponse: { http in
-                let sse = (http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? "").contains("text/event-stream")
-                state.withLock { $0.isSSE = sse }
-            },
-            onLine: { line in
-                let delta: String? = state.withLock { s in
-                    if !s.isSSE && s.rawLines.isEmpty && !s.acc.sawEvent {
-                        if line.hasPrefix("event:") || line.hasPrefix("data:") || line.hasPrefix(": ") { s.isSSE = true }
-                    }
-                    if s.isSSE { return s.acc.consumeLine(line) }
-                    s.rawLines.append(line)
-                    return nil
-                }
-                if let delta { onOutput?(delta) }
-            })
-        let snapshot = state.withLock { $0 }
-        var accumulator = snapshot.acc
-        let rawLines = snapshot.rawLines
-        let isSSE = snapshot.isSSE
-        if stream.oversized { accumulator.streamError = "\(provider) returned an oversized stream buffer" }
-
-        let rawNonSSE = Data(rawLines.joined(separator: "\n").utf8)
-        if retryableStatusCodes.contains(stream.statusCode) {
-            let detail =
-                accumulator.streamError ?? (try? JSONValue.decodeObject(from: rawNonSSE)).flatMap(errorDetail(in:))
-                ?? "transient HTTP error"
-            throw RetryableError(message: "\(provider) HTTP \(stream.statusCode): \(detail)", retryAfter: stream.retryAfter)
-        }
-        if !isSSE {
-            guard let object = try? JSONValue.decodeObject(from: rawNonSSE) else {
-                throw AgentError.message("\(provider) returned invalid JSON at \(endpoint); verify the server base URL")
-            }
-            let apiError = errorDetail(in: object)
-            guard (200..<300).contains(stream.statusCode), apiError == nil else {
-                throw AgentError.message("\(provider) HTTP \(stream.statusCode): \(apiError ?? "request failed")")
-            }
-            return object
-        }
-        if let streamError = accumulator.streamError {
-            throw AgentError.message("\(provider) HTTP \(stream.statusCode): \(streamError)")
-        }
-        guard (200..<300).contains(stream.statusCode) else {
-            throw AgentError.message("\(provider) HTTP \(stream.statusCode): request failed")
-        }
-        guard accumulator.sawEvent else {
-            throw AgentError.message("\(provider) returned an incomplete or invalid SSE stream at \(endpoint)")
-        }
-        let content: [JSONValue] = accumulator.blocks.keys.sorted().map { idx in
-            switch accumulator.blocks[idx]! {
-            case .text(let text): return .object(["type": "text", "text": .string(text)])
-            case .thinking(let text, let signature):
-                var block: [String: JSONValue] = ["type": "thinking", "thinking": .string(text)]
-                if !signature.isEmpty { block["signature"] = .string(signature) }
-                return .object(block)
-            case .redactedThinking(let data): return .object(["type": "redacted_thinking", "data": .string(data)])
-            case .toolUse(let id, let name, let inputJSON, let initialInput):
-                let input: JSONValue
-                if !inputJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    if let parsed = try? JSONValue.decodeObject(from: Data(inputJSON.utf8)) {
-                        input = .object(parsed)
+        func buildResponse() -> [String: JSONValue] {
+            let content: [JSONValue] = blocks.keys.sorted().map { idx in
+                switch blocks[idx]! {
+                case .text(let text): return .object(["type": "text", "text": .string(text)])
+                case .thinking(let text, let signature):
+                    var block: [String: JSONValue] = ["type": "thinking", "thinking": .string(text)]
+                    if !signature.isEmpty { block["signature"] = .string(signature) }
+                    return .object(block)
+                case .redactedThinking(let data): return .object(["type": "redacted_thinking", "data": .string(data)])
+                case .toolUse(let id, let name, let inputJSON, let initialInput):
+                    let input: JSONValue
+                    if !inputJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        if let parsed = try? JSONValue.decodeObject(from: Data(inputJSON.utf8)) {
+                            input = .object(parsed)
+                        } else {
+                            input = .string(inputJSON)
+                        }
                     } else {
-                        input = .string(inputJSON)
+                        input = .object(initialInput ?? [:])
                     }
-                } else {
-                    input = .object(initialInput ?? [:])
+                    return .object(["type": "tool_use", "id": .string(id), "name": .string(name), "input": input])
                 }
-                return .object(["type": "tool_use", "id": .string(id), "name": .string(name), "input": input])
             }
+            var result: [String: JSONValue] = ["role": "assistant", "content": .array(content)]
+            var usage: [String: JSONValue] = [:]
+            if let inputTokens { usage["input_tokens"] = .int(inputTokens) }
+            if let outputTokens { usage["output_tokens"] = .int(outputTokens) }
+            if let cacheReadInputTokens { usage["cache_read_input_tokens"] = .int(cacheReadInputTokens) }
+            if !usage.isEmpty { result["usage"] = .object(usage) }
+            return result
         }
-        var result: [String: JSONValue] = ["role": "assistant", "content": .array(content)]
-        var usage: [String: JSONValue] = [:]
-        if let inputTokens = accumulator.inputTokens { usage["input_tokens"] = .int(inputTokens) }
-        if let outputTokens = accumulator.outputTokens { usage["output_tokens"] = .int(outputTokens) }
-        if let cached = accumulator.cacheReadInputTokens { usage["cache_read_input_tokens"] = .int(cached) }
-        if !usage.isEmpty { result["usage"] = .object(usage) }
-        return result
     }
 
     static func postGeminiSSEStream(
@@ -483,26 +447,13 @@ extension HTTPTransport {
         configuration: URLSessionConfiguration? = nil, headers: [String: String] = [:], maxRetries: Int = 3,
         baseDelay: TimeInterval = 0.5
     ) async throws -> [String: JSONValue] {
-        let base = try validateBaseURL(host, provider: provider)
-        let encodedBody = try JSONValue.encodeObject(body)
-        let url = try resolveEndpointURL(base: base, endpoint: endpoint)
-        return try await withRetry(provider: provider, timeout: timeout, maxRetries: maxRetries, baseDelay: baseDelay) {
-            remaining in
-            var request = URLRequest(url: url, timeoutInterval: remaining)
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-            for (header, value) in headers { request.setValue(value, forHTTPHeaderField: header) }
-            request.httpBody = encodedBody
-            let resolved = makeSession(for: configuration)
-            defer { if resolved.shouldInvalidate { resolved.session.invalidateAndCancel() } }
-            return try await streamGeminiSSE(
-                session: resolved.session, configuration: resolved.configuration, request: request, provider: provider,
-                host: host, endpoint: endpoint)
-        }
+        try await postSSEStream(
+            provider: provider, host: host, endpoint: endpoint, body: body, timeout: timeout, configuration: configuration,
+            headers: headers, maxRetries: maxRetries, baseDelay: baseDelay,
+            makeAccumulator: { GeminiSSEAccumulator(provider: provider) })
     }
 
-    private struct GeminiSSEAccumulator: Sendable {
+    private struct GeminiSSEAccumulator: SSEStreamAccumulator {
         let provider: String
         var parts: [JSONValue] = []
         var promptTokenCount: Int?
@@ -510,19 +461,11 @@ extension HTTPTransport {
         var cachedContentTokenCount: Int?
         var sawChunk = false
         var streamError: String?
+        var hasReceivedEvent: Bool { sawChunk }
 
         mutating func consumeLine(_ raw: String) -> String? {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, !trimmed.hasPrefix(":"), trimmed.hasPrefix("data:") else { return nil }
-            let payload = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-            guard let object = try? JSONValue.decodeObject(from: Data(payload.utf8)) else {
-                if streamError == nil { streamError = "\(provider) returned invalid SSE JSON chunk" }
-                return nil
-            }
-            if let error = HTTPTransport.errorDetail(in: object) {
-                streamError = error
-                return nil
-            }
+            guard case .object(let object) = HTTPTransport.parseSSEDataLine(raw, provider: provider, streamError: &streamError)
+            else { return nil }
             sawChunk = true
             if let usage = object["usageMetadata"]?.objectValue {
                 if let input = usage["promptTokenCount"]?.intValue { promptTokenCount = input }
@@ -552,76 +495,17 @@ extension HTTPTransport {
             }
             return emitted.isEmpty ? nil : emitted
         }
-    }
 
-    private static func streamGeminiSSE(
-        session: URLSession, configuration: URLSessionConfiguration, request: URLRequest, provider: String, host: String,
-        endpoint: String
-    ) async throws -> [String: JSONValue] {
-        struct StreamState: Sendable {
-            var acc: GeminiSSEAccumulator
-            var rawLines: [String] = []
-            var isSSE = false
+        func buildResponse() -> [String: JSONValue] {
+            var result: [String: JSONValue] = [
+                "candidates": .array([.object(["content": .object(["role": "model", "parts": .array(parts)])])])
+            ]
+            var usage: [String: JSONValue] = [:]
+            if let promptTokenCount { usage["promptTokenCount"] = .int(promptTokenCount) }
+            if let candidatesTokenCount { usage["candidatesTokenCount"] = .int(candidatesTokenCount) }
+            if let cachedContentTokenCount { usage["cachedContentTokenCount"] = .int(cachedContentTokenCount) }
+            if !usage.isEmpty { result["usageMetadata"] = .object(usage) }
+            return result
         }
-        let onOutput = ExecutionContext.onOutput
-        let state = Mutex(StreamState(acc: GeminiSSEAccumulator(provider: provider)))
-        let stream = try await executeLineStream(
-            session: session, configuration: configuration, request: request, provider: provider, host: host,
-            onResponse: { http in
-                let sse = (http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? "").contains("text/event-stream")
-                state.withLock { $0.isSSE = sse }
-            },
-            onLine: { line in
-                let delta: String? = state.withLock { s in
-                    if !s.isSSE && s.rawLines.isEmpty && !s.acc.sawChunk {
-                        if line.hasPrefix("data:") || line.hasPrefix(": ") { s.isSSE = true }
-                    }
-                    if s.isSSE { return s.acc.consumeLine(line) }
-                    s.rawLines.append(line)
-                    return nil
-                }
-                if let delta { onOutput?(delta) }
-            })
-        let snapshot = state.withLock { $0 }
-        var accumulator = snapshot.acc
-        let rawLines = snapshot.rawLines
-        let isSSE = snapshot.isSSE
-        if stream.oversized { accumulator.streamError = "\(provider) returned an oversized stream buffer" }
-
-        let rawNonSSE = Data(rawLines.joined(separator: "\n").utf8)
-        if retryableStatusCodes.contains(stream.statusCode) {
-            let detail =
-                accumulator.streamError ?? (try? JSONValue.decodeObject(from: rawNonSSE)).flatMap(errorDetail(in:))
-                ?? "transient HTTP error"
-            throw RetryableError(message: "\(provider) HTTP \(stream.statusCode): \(detail)", retryAfter: stream.retryAfter)
-        }
-        if !isSSE {
-            guard let object = try? JSONValue.decodeObject(from: rawNonSSE) else {
-                throw AgentError.message("\(provider) returned invalid JSON at \(endpoint); verify the server base URL")
-            }
-            let apiError = errorDetail(in: object)
-            guard (200..<300).contains(stream.statusCode), apiError == nil else {
-                throw AgentError.message("\(provider) HTTP \(stream.statusCode): \(apiError ?? "request failed")")
-            }
-            return object
-        }
-        if let streamError = accumulator.streamError {
-            throw AgentError.message("\(provider) HTTP \(stream.statusCode): \(streamError)")
-        }
-        guard (200..<300).contains(stream.statusCode) else {
-            throw AgentError.message("\(provider) HTTP \(stream.statusCode): request failed")
-        }
-        guard accumulator.sawChunk else {
-            throw AgentError.message("\(provider) returned an incomplete or invalid SSE stream at \(endpoint)")
-        }
-        var result: [String: JSONValue] = [
-            "candidates": .array([.object(["content": .object(["role": "model", "parts": .array(accumulator.parts)])])])
-        ]
-        var usage: [String: JSONValue] = [:]
-        if let input = accumulator.promptTokenCount { usage["promptTokenCount"] = .int(input) }
-        if let output = accumulator.candidatesTokenCount { usage["candidatesTokenCount"] = .int(output) }
-        if let cached = accumulator.cachedContentTokenCount { usage["cachedContentTokenCount"] = .int(cached) }
-        if !usage.isEmpty { result["usageMetadata"] = .object(usage) }
-        return result
     }
 }

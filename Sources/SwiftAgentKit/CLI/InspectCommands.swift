@@ -24,6 +24,9 @@ extension AgentCLI {
     struct DoctorReport: Codable, Sendable {
         let workspace: String
         let isGit: Bool
+        let missionConfigured: Bool
+        let missionWarning: String?
+        let workspaceConfigWarnings: [WorkspaceConfigRisk]
         let harnesses: [String]
         let reviewer: String?
         let baseline: [String]
@@ -126,7 +129,13 @@ extension AgentCLI {
         let diagnostics = try await runner.diagnose(at: directory)
         let workspaceRoot = diagnostics.workspaceRoot
         let configuration = diagnostics.configuration
-        if format == .text { warnIfVerificationIsUnset(configuration, directory: workspaceRoot, agent: agent) }
+        if format == .text {
+            if let missionWarning = diagnostics.missionWarning {
+                FileHandle.standardError.write(Data("Warning: \(missionWarning)\n".utf8))
+            }
+            warnIfWorkspaceConfigHasRisks(diagnostics.workspaceConfigWarnings, agent: agent)
+            warnIfVerificationIsUnset(configuration, directory: workspaceRoot, agent: agent)
+        }
         let verificationCommands = configuration.verificationCommands(at: workspaceRoot)
         let baselineCommands = configuration.baseline ?? verificationCommands
         var baselineResults: [DiagnosticCheckResult]?
@@ -140,8 +149,10 @@ extension AgentCLI {
         }
         if format == .json {
             let report = DoctorReport(
-                workspace: workspaceRoot.path, isGit: diagnostics.isGit, harnesses: diagnostics.harnesses,
-                reviewer: diagnostics.reviewer, baseline: baselineCommands, verification: verificationCommands,
+                workspace: workspaceRoot.path, isGit: diagnostics.isGit, missionConfigured: diagnostics.missionConfigured,
+                missionWarning: diagnostics.missionWarning, workspaceConfigWarnings: diagnostics.workspaceConfigWarnings,
+                harnesses: diagnostics.harnesses, reviewer: diagnostics.reviewer, baseline: baselineCommands,
+                verification: verificationCommands,
                 baselineResults: baselineResults?.map {
                     DiagnosticCheckReport(command: $0.command, status: $0.status, output: $0.output)
                 },
@@ -153,8 +164,12 @@ extension AgentCLI {
             func describe(_ commands: [String]?) -> String? {
                 commands.map { $0.isEmpty ? "skipped" : $0.joined(separator: "; ") }
             }
+            let workspaceKind = diagnostics.isGit ? "Git" : "ordinary directory"
+            let statusHeader =
+                diagnostics.missionConfigured
+                ? "Workspace (\(workspaceKind)) and mission OK." : "Workspace (\(workspaceKind)) OK (no mission configured)."
             print(
-                "Workspace (\(diagnostics.isGit ? "Git" : "ordinary directory")) and mission OK. Harnesses: \(diagnostics.harnesses.joined(separator: ", ")). Baseline: \(describe(configuration.baseline) ?? "same as verification"). Verification: \(describe(configuration.verification) ?? (!verificationCommands.isEmpty ? "swift test (automatic)" : "skipped"))"
+                "\(statusHeader) Harnesses: \(diagnostics.harnesses.joined(separator: ", ")). Baseline: \(describe(configuration.baseline) ?? "same as verification"). Verification: \(describe(configuration.verification) ?? (!verificationCommands.isEmpty ? "swift test (automatic)" : "skipped"))"
             )
             if let baselineResults, let verificationResults {
                 for item in baselineResults { print("[baseline] \(item.command): exit \(item.status)") }
@@ -210,6 +225,7 @@ extension AgentCLI {
             print(try CLIOptions.encodeJSON(record))
             return
         }
+        let flow = try? await runner.flowStatusAsync(at: directory)
         if let record {
             print(
                 "Session: \(record.sessionID)\nBranch: \(record.branch)\nOutcome: \(record.outcome)\nHarness: \(record.harness)"
@@ -227,8 +243,20 @@ extension AgentCLI {
             if let logPath = record.logPath { print("Log: \(logPath)") }
             for archive in record.archivedFiles { print("Archived: \(archive)") }
             if let detail = record.detail { print(detail) }
-        } else {
+        } else if flow == nil {
             print("No \(agent.name) sessions recorded for this repository.")
+        }
+        if let flow, flow.status != .completed || record == nil || flow.updated >= (record?.started ?? .distantPast) {
+            let completed = flow.stages.filter { $0.status == .completed }.count
+            let stageNote = flow.currentStageName.map { " — stage: \($0)" } ?? ""
+            print(
+                "Flow: \(flow.flowName) (\(flow.status.rawValue), \(completed)/\(flow.stages.count) stage(s) completed\(stageNote))"
+            )
+            if let branch = flow.branch {
+                print("Flow branch: \(branch)\(flow.base.map { " -> \($0)" } ?? "") (onComplete: \(flow.finalAction.rawValue))")
+            }
+            if let detail = flow.detail { print("Flow detail: \(detail)") }
+            if flow.status != .completed { print("Resume flow: \(agent.executableName) run --flow \(flow.flowName) --resume") }
         }
     }
 

@@ -1,3 +1,4 @@
+import Synchronization
 import XCTest
 @testable import SwiftAgentKit
 
@@ -140,5 +141,94 @@ final class HarnessTests: XCTestCase {
             XCTAssertTrue(
                 fallback.arguments.contains("test-\(adapter.name)"), "Missing harnessArgs in fallback for \(adapter.name)")
         }
+    }
+
+    func testPromptFileAndFinalMessageUsePrivatePerInvocationDirectory() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let adapter = CommandAdapter(
+            name: "private-fixture",
+            arguments: [
+                "/bin/sh", "-c",
+                """
+                ls -ld "$(dirname "$1")" > dir-mode
+                ls -ld "$1" > file-mode
+                printf '%s' "$1" > prompt-path
+                printf '%s' "$2" > output-path
+                cat "$1" > "$2"
+                """, "private-fixture", "{prompt_file}", "{output}",
+            ], capturesFinalMessage: true, isCustom: true)
+        let prompt = "Private staged prompt content"
+        let result = try await adapter.run(prompt: prompt, cwd: directory, timeout: 5)
+        XCTAssertEqual(result.status, 0)
+        XCTAssertEqual(result.output, prompt)
+
+        let dirMode = try String(contentsOf: directory.appendingPathComponent("dir-mode"), encoding: .utf8)
+        let fileMode = try String(contentsOf: directory.appendingPathComponent("file-mode"), encoding: .utf8)
+        XCTAssertTrue(dirMode.hasPrefix("drwx------"), "Expected 0700 stage directory, got: \(dirMode)")
+        XCTAssertTrue(fileMode.hasPrefix("-rw-------"), "Expected 0600 prompt file, got: \(fileMode)")
+
+        let promptURL = URL(
+            fileURLWithPath: try String(contentsOf: directory.appendingPathComponent("prompt-path"), encoding: .utf8))
+        let outputURL = URL(
+            fileURLWithPath: try String(contentsOf: directory.appendingPathComponent("output-path"), encoding: .utf8))
+        let stageDir = promptURL.deletingLastPathComponent()
+        XCTAssertEqual(stageDir.path, outputURL.deletingLastPathComponent().path)
+        XCTAssertTrue(stageDir.lastPathComponent.hasPrefix("swag-harness-"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: promptURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outputURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stageDir.path))
+
+        #if os(macOS)
+            let sandboxed = try await ExecutionContext.$sandboxMode.withValue(.workspace) {
+                try await adapter.run(prompt: prompt, cwd: directory, timeout: 5)
+            }
+            XCTAssertEqual(sandboxed.status, 0, sandboxed.output)
+            XCTAssertEqual(sandboxed.output, prompt)
+        #endif
+    }
+
+    func testStreamJSONExtractsFinalAgentStepTranscriptUsageAndLiveText() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let ndjson = """
+            {"event":"init","conversation_id":"c1"}
+            {"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Running tests..."}}
+            {"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"\\n"}}
+            {"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"run_command"}}
+            {"event":"step_update","step_update":{"step_index":3,"state":"ACTIVE","step_type":"agent_response","text_delta":"Fix parser edge case"}}
+            {"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"agent_response","text_delta":"\\n\\n- Handle empty keys\\n"}}
+            {"event":"result","result":{"status":"SUCCESS","response":"Running tests...\\nFix parser edge case\\n\\n- Handle empty keys\\n","num_turns":2,"usage":{"input_tokens":14044,"output_tokens":273,"cache_read_tokens":9318}}}
+            """
+        let fixture = directory.appendingPathComponent("stream.jsonl")
+        try ndjson.write(to: fixture, atomically: true, encoding: .utf8)
+
+        let adapter = CommandAdapter(name: "agy", arguments: ["/bin/cat", fixture.path], parsesStreamJSON: true)
+        let streamed = Mutex("")
+        let result = try await ExecutionContext.$onOutput.withValue({ chunk in streamed.withLock { $0.append(chunk) } }) {
+            try await adapter.run(prompt: "ignored", cwd: directory, timeout: 5)
+        }
+        XCTAssertEqual(result.status, 0)
+        XCTAssertEqual(result.stdout, "Fix parser edge case\n\n- Handle empty keys\n")
+        XCTAssertEqual(result.output, result.stdout)
+        XCTAssertEqual(result.transcript, "Running tests...\nFix parser edge case\n\n- Handle empty keys\n")
+        XCTAssertEqual(result.usage, TokenUsage(inputTokens: 14044, outputTokens: 273, turns: 2, cachedInputTokens: 9318))
+        let live = streamed.withLock { $0 }
+        XCTAssertEqual(live, "Running tests...\nFix parser edge case\n\n- Handle empty keys\n")
+        XCTAssertFalse(live.contains("\"event\""))
+
+        // Non-zero exit preserves raw error output (including stderr) instead of hiding it behind an earlier step.
+        let failingAdapter = CommandAdapter(
+            name: "agy",
+            arguments: [
+                "/bin/sh", "-c", "cat \"$1\"; printf 'AGY_ERROR: connection reset\\n' >&2; exit 3", "agy", fixture.path,
+            ], parsesStreamJSON: true)
+        let failed = try await failingAdapter.run(prompt: "ignored", cwd: directory, timeout: 5)
+        XCTAssertEqual(failed.status, 3)
+        XCTAssertTrue(failed.output.contains("AGY_ERROR: connection reset"))
     }
 }

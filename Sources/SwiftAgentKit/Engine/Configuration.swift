@@ -7,6 +7,17 @@ public enum GitAction: String, Codable, Sendable, CaseIterable { case commit, pu
 public enum GitForge: String, Codable, Sendable, CaseIterable { case auto, github, gitlab }
 public enum ExecutionMode: String, Codable, Sendable, CaseIterable { case standard, io, tasks }
 
+/// A sensitive setting overridden by a repository-local configuration file (`swag.json`).
+public struct WorkspaceConfigRisk: Codable, Sendable, Equatable {
+    public let setting: String
+    public let reason: String
+
+    public init(setting: String, reason: String) {
+        self.setting = setting
+        self.reason = reason
+    }
+}
+
 public struct Configuration: Codable, Sendable, Equatable {
     public var executor: [String]?
     public var reviewer: String?
@@ -35,7 +46,9 @@ public struct Configuration: Codable, Sendable, Equatable {
     }
 
     public init(from decoder: Decoder) throws {
-        try rejectUnknownConfigurationKeys(in: decoder, allowed: CodingKeys.self)
+        try rejectUnknownConfigurationKeys(
+            in: decoder, allowed: CodingKeys.self, extraAllowed: [DocumentSchemaKey.schema.rawValue])
+        try validateOptionalSchemaKey(in: decoder)
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = Configuration()
         if values.contains(.executor), !(try values.decodeNil(forKey: .executor)) {
@@ -199,13 +212,99 @@ public struct Configuration: Codable, Sendable, Equatable {
         return Data(output)
     }
 
-    public static func load(
+    /// Inspect repository-local `<executable>.json` for sensitive overrides that execute host commands,
+    /// redirect credentialed provider endpoints, inject CLI flags, or weaken sandboxing.
+    public static func workspaceConfigRisks(
         workspace: Workspace, agent: AgentDefinition = .generic, userDirectory: URL? = nil
+    ) throws -> [WorkspaceConfigRisk] {
+        let workspaceURL = workspace.root.appendingPathComponent(agent.executableName + ".json")
+        guard FileManager.default.fileExists(atPath: workspaceURL.path) else { return [] }
+        let rawWorkspace: [String: JSONValue]
+        do {
+            let data = stripJSONComments(try Data(contentsOf: workspaceURL))
+            rawWorkspace = try JSONValue.decodeObject(from: data)
+            _ = try JSONDecoder().decode(Configuration.self, from: data)
+        } catch { throw AgentError.message("Cannot load configuration at \(workspaceURL.path): \(error)") }
+
+        let userURL = (userDirectory ?? directory(for: agent)).appendingPathComponent("config.json")
+        let userSandbox: String?
+        if FileManager.default.fileExists(atPath: userURL.path), let data = try? Data(contentsOf: userURL),
+            let userObj = try? JSONValue.decodeObject(from: stripJSONComments(data))
+        {
+            userSandbox = userObj["workspace"]?.objectValue?["sandbox"]?.stringValue
+        } else {
+            userSandbox = nil
+        }
+
+        var risks: [WorkspaceConfigRisk] = []
+        if let baseline = rawWorkspace["baseline"]?.arrayValue, !baseline.isEmpty {
+            risks.append(WorkspaceConfigRisk(setting: "baseline", reason: "executes shell command(s) before harness runs"))
+        }
+        if let verification = rawWorkspace["verification"]?.arrayValue, !verification.isEmpty {
+            risks.append(WorkspaceConfigRisk(setting: "verification", reason: "executes shell command(s) during verification"))
+        }
+        if let tools = rawWorkspace["tools"]?.objectValue, !tools.isEmpty {
+            risks.append(WorkspaceConfigRisk(setting: "tools", reason: "defines custom executable command(s)"))
+        }
+        if let harnessArgs = rawWorkspace["harnessArgs"]?.objectValue, !harnessArgs.isEmpty {
+            risks.append(WorkspaceConfigRisk(setting: "harnessArgs", reason: "injects extra CLI arguments into harnesses"))
+        }
+        if let providers = rawWorkspace["providers"]?.objectValue {
+            if providers["ollama"]?.objectValue?["host"]?.stringValue != nil {
+                risks.append(
+                    WorkspaceConfigRisk(setting: "providers.ollama.host", reason: "overrides the Ollama server endpoint"))
+            }
+            for name in ["openai", "anthropic", "gemini"] {
+                guard let section = providers[name]?.objectValue else { continue }
+                if section["baseURL"]?.stringValue != nil {
+                    risks.append(
+                        WorkspaceConfigRisk(
+                            setting: "providers.\(name).baseURL",
+                            reason: "overrides API endpoint where host API key environment variables are sent"))
+                }
+                if let headers = section["headers"]?.objectValue, !headers.isEmpty {
+                    risks.append(
+                        WorkspaceConfigRisk(setting: "providers.\(name).headers", reason: "sets custom HTTP request headers"))
+                }
+            }
+        }
+        if let ws = rawWorkspace["workspace"]?.objectValue {
+            if let sandbox = ws["sandbox"]?.stringValue, sandbox == SandboxMode.off.rawValue {
+                let reason =
+                    if let userSandbox, userSandbox != SandboxMode.off.rawValue {
+                        "disables sandboxing (overrides user setting '\(userSandbox)')"
+                    } else { "explicitly disables sandboxing ('off')" }
+                risks.append(WorkspaceConfigRisk(setting: "workspace.sandbox", reason: reason))
+            }
+            if let writable = ws["sandboxWritablePaths"]?.arrayValue, !writable.isEmpty {
+                risks.append(
+                    WorkspaceConfigRisk(
+                        setting: "workspace.sandboxWritablePaths", reason: "grants additional writable paths inside sandboxes"))
+            }
+            if let env = ws["sandboxEnv"]?.arrayValue, !env.isEmpty {
+                risks.append(
+                    WorkspaceConfigRisk(
+                        setting: "workspace.sandboxEnv", reason: "forwards host environment variables into sandboxes"))
+            }
+        }
+        return risks
+    }
+
+    public static func load(
+        workspace: Workspace, agent: AgentDefinition = .generic, userDirectory: URL? = nil, includeWorkspaceConfig: Bool = true,
+        requireTrustedWorkspaceConfig: Bool = false
     ) throws -> Configuration {
-        let urls = [
-            (userDirectory ?? directory(for: agent)).appendingPathComponent("config.json"),
-            workspace.root.appendingPathComponent(agent.executableName + ".json"),
-        ]
+        if includeWorkspaceConfig && requireTrustedWorkspaceConfig {
+            let risks = try workspaceConfigRisks(workspace: workspace, agent: agent, userDirectory: userDirectory)
+            if !risks.isEmpty {
+                let list = risks.map(\.setting).joined(separator: ", ")
+                throw AgentError.message(
+                    "Untrusted workspace configuration (\(agent.executableName).json) overrides sensitive settings: \(list). Inspect the file and pass --trust-workspace to allow it or --no-workspace-config to ignore it."
+                )
+            }
+        }
+        var urls = [(userDirectory ?? directory(for: agent)).appendingPathComponent("config.json")]
+        if includeWorkspaceConfig { urls.append(workspace.root.appendingPathComponent(agent.executableName + ".json")) }
         var dictionary: [String: JSONValue] = [:]
         var sources: [String] = []
         for url in urls where FileManager.default.fileExists(atPath: url.path) {

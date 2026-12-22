@@ -78,6 +78,9 @@ final class PromptCompositionTests: XCTestCase {
         config.mission.completionCriteria = "Done"
         let output = "\n  \n  Fix edge case in parser  \n\nSWIFT_AGENT_MISSION_COMPLETE\n  \n"
         XCTAssertTrue(Planner.claimsCompletion(output, configuration: config))
+        XCTAssertTrue(Planner.claimsCompletion("Done.\n\n`SWIFT_AGENT_MISSION_COMPLETE`.\n", configuration: config))
+        XCTAssertTrue(Planner.claimsCompletion("Done.\n\n**SWIFT_AGENT_MISSION_COMPLETE**\n", configuration: config))
+        XCTAssertFalse(Planner.claimsCompletion("Do not emit SWIFT_AGENT_MISSION_COMPLETE\n", configuration: config))
         XCTAssertEqual(Planner.summary(from: output), "Fix edge case in parser")
         XCTAssertEqual(Planner.summary(from: "SWIFT_AGENT_MISSION_COMPLETE\n"), "Improve workspace")
     }
@@ -213,6 +216,41 @@ final class PromptTests: RepositoryTestCase {
         let longLine = String(repeating: "a", count: 140)
         let summary = Planner.summary(from: longLine, prefix: "swag")
         XCTAssertEqual(summary.count, 100)
+    }
+
+    func testCommitMessageSkipsMultiTurnNarrationAndStripsFileURILinks() {
+        let multiTurn = """
+            Formatting and `swift format lint --strict` passed; building and running `OllamaHTTPTests` now.
+            Formatting and `swift format lint --strict` passed; running the full parallel test suite now.
+            Isolate MockURLProtocol routing per session
+
+            - Updated [OllamaHTTPTests.swift](file:///Users/me/.local/share/swag/worktree-123/Tests/OllamaHTTPTests.swift#L10-L20) with per-session routing.
+            - Followed [RFC 7231](https://httpwg.org/specs/rfc7231.html) for dates.
+            root agent idle; waiting for 1 background task(s) to finish
+            """
+        XCTAssertEqual(
+            Planner.commitMessage(from: multiTurn, prefix: "swag", harness: "agy"),
+            """
+            swag: Isolate MockURLProtocol routing per session [agy]
+
+            - Updated OllamaHTTPTests.swift with per-session routing.
+            - Followed [RFC 7231](https://httpwg.org/specs/rfc7231.html) for dates.
+            """)
+        XCTAssertEqual(Planner.summary(from: multiTurn, prefix: "swag"), "Isolate MockURLProtocol routing per session")
+
+        // Narration followed by a blank line and final subject without bullets still picks the final subject.
+        let narrationOnly = "Waiting for the full Swift test suite to finish.\n\nHarden temp file creation\n"
+        XCTAssertEqual(Planner.commitMessage(from: narrationOnly, prefix: "swag"), "swag: Harden temp file creation")
+
+        // Normal single-turn subject followed by prose and bullets keeps the original subject.
+        let normalWithProse = "Fix parser edge case\n\nUpdated decoder handling for empty keys.\n\n- Add unit tests\n"
+        XCTAssertEqual(
+            Planner.commitMessage(from: normalWithProse, prefix: "swag"), "swag: Fix parser edge case\n\n- Add unit tests")
+
+        // Squash message sanitizer strips local file:// links too.
+        let squashRaw = "Harden sandbox\n\nChanges:\n- Updated [Sandbox.swift](file:///tmp/worktree/Sandbox.swift)\n"
+        XCTAssertEqual(
+            SquashMessageBuilder.sanitizeGeneratedMessage(squashRaw), "Harden sandbox\n\nChanges:\n- Updated Sandbox.swift")
     }
 
     func testNextIterationReceivesBoundedVerificationAndReviewFailureFeedback() async throws {

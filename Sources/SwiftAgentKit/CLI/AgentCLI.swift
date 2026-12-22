@@ -14,7 +14,7 @@ public enum AgentCLI {
         let name = agent.executableName
         let examples =
             help.examples ?? [
-                "\(name) run --mission documentation --count 3", "\(name) run --prompt mission.md --harness codex",
+                "\(name) run --mission documentation --count 3", "\(name) run --mission review.md --harness codex",
                 "\(name) run --mission documentation --delivery git --action pr",
             ]
         let commandLines = CLICommandSpec.specs(
@@ -34,7 +34,7 @@ public enum AgentCLI {
             Examples:
             \(examples.map { "  " + $0 }.joined(separator: "\n"))
 
-            Run '\(name) <command> --help' for command options and defaults.
+            Run '\(name) <command> --help' for options. Use '-C DIR' / '--workspace DIR' to target another directory.
             Version: \(name) --version · Docs: \(help.documentationURL)
             """
     }
@@ -52,15 +52,18 @@ public enum AgentCLI {
                 Run a mission in the current workspace.
 
                 Mission & iterations:
-                  --mission NAME                    Select a workspace, user, or bundled mission
-                  --prompt PATH                     Use custom mission Markdown (instead of --mission)
-                  --flow NAME|PATH                  Run a multi-stage flow by name or JSON path (see '\(name) flow list')
+                  --mission NAME|PATH               Select a workspace, user, or bundled mission, or a Markdown file
                   --instructions TEXT               Override configured project guidance
-                  --count N                         Maximum iterations (default: 1)
+                  --count N                         Maximum iterations (default: 1; overrides flow stage limit with --flow)
                   --duration DURATION               Execution window, e.g. 4h
                   --until HH:MM                     Local stop time (24-hour HH:MM)
-                  --completion-criteria TEXT        Define successful completion for this run
+                  --completion TEXT                 Define completion criteria for this run
                   --mode MODE                       standard, io, or tasks (default: \(agent.mode.rawValue))
+
+                Flows:
+                  --flow NAME|PATH                  Run a multi-stage flow by name or JSON path (see '\(name) flow list')
+                  --stage NAME                      Start a flow at this stage, skipping earlier stages
+                  --resume                          Resume an interrupted or stopped flow from its checkpoint
 
                 Harness & review:
                   --harness NAMES                   Built-in, provider, or tool name (comma-separated to rotate; see '\(name) harness')
@@ -88,7 +91,10 @@ public enum AgentCLI {
                   --identity VALUE                  "Name <email>" or git for configured Git identity
 
                 Execution & output:
+                  -C, --workspace DIR               Target workspace directory (default: current directory)
                   --sandbox MODE                    off (default), workspace, strict, or container sandbox
+                  --trust-workspace                 Acknowledge sensitive overrides in workspace config and silence trust warnings
+                  --no-workspace-config             Ignore repository-local \(name).json (use user config, defaults, and CLI flags only)
                   --skip-checks                     Skip both baseline and verification commands
                   --verbose                         Print full commit messages or local summaries per iteration
                   --stream                          Stream live harness and model output to stderr
@@ -102,13 +108,15 @@ public enum AgentCLI {
         case "flow":
             return """
                 Usage: \(name) flow list [--format text|json]
+                       \(name) flow status [--format text|json]
                        \(name) flow NAME
 
-                List discovered multi-stage flows with origins, or print a flow's JSON definition.
-                Run a flow with '\(name) run --flow NAME [options]' (or '--flow PATH').
+                List discovered multi-stage flows with origins, inspect the latest flow checkpoint, or print a flow's JSON definition.
+                Run a flow with '\(name) run --flow NAME [options]' (or '--flow PATH'), and resume an interrupted flow with '--resume'.
 
                 Options:
-                  --format FORMAT                   text (default) or json (for 'flow list')
+                  -C, --workspace DIR               Target workspace directory (default: current directory)
+                  --format FORMAT                   text (default) or json (for 'flow list' and 'flow status')
                 """
         case "squash":
             return """
@@ -117,6 +125,7 @@ public enum AgentCLI {
                 Atomically squash-merge a topic branch onto a base branch with a structured commit message.
 
                 Options:
+                  -C, --workspace DIR               Target workspace directory (default: current directory)
                   --branch NAME                     Source topic branch to squash (required)
                   --into NAME                       Target base branch (alias: --base; defaults to current branch)
                   --message TEXT                    Explicit commit message (alias: -m; skips AI generation)
@@ -132,6 +141,7 @@ public enum AgentCLI {
                 Print effective runtime configuration, or the full prompt sent to the next iteration.
 
                 Options:
+                  -C, --workspace DIR               Target workspace directory (default: current directory)
                   --prompt                          Print the full prompt with instructions and recent history
                 """
         case "status":
@@ -141,6 +151,7 @@ public enum AgentCLI {
                 Show the latest recorded session and active phase for the current workspace.
 
                 Options:
+                  -C, --workspace DIR               Target workspace directory (default: current directory)
                   --format FORMAT                   text (default) or json
                 """
         case "history":
@@ -150,6 +161,7 @@ public enum AgentCLI {
                 List or prune recorded workspace iterations.
 
                 Options:
+                  -C, --workspace DIR               Target workspace directory (default: current directory)
                   --limit N                         Show only the newest N recorded iterations
                   --prune N                         Delete older records beyond the newest N
                   --format FORMAT                   text (default) or json
@@ -162,22 +174,25 @@ public enum AgentCLI {
                 Defaults to the latest iteration; accepts a full or prefix iteration ID.
 
                 Options:
+                  -C, --workspace DIR               Target workspace directory (default: current directory)
                   --tail N                          Show only the last N lines
                   --checks                          Show baseline and verification check outputs instead of the transcript
                 """
         case "stop":
             return """
-                Usage: \(name) stop
+                Usage: \(name) stop [-C DIR | --workspace DIR]
 
-                Request cancellation of the active session in the current workspace.
+                Request cancellation of the active session in the target workspace.
                 """
         case "doctor":
             return """
                 Usage: \(name) doctor [--check] [--format text|json]
 
                 Check workspace, mission, harness, and verification configuration.
+                Reports workspace, harness, and check readiness even when no mission is configured.
 
                 Options:
+                  -C, --workspace DIR               Target workspace directory (default: current directory)
                   --check                           Run baseline and verification checks in the workspace
                   --format FORMAT                   text (default) or json
                 """
@@ -189,6 +204,7 @@ public enum AgentCLI {
                 List discovered missions with origins, or print a mission's Markdown.
 
                 Options:
+                  -C, --workspace DIR               Target workspace directory (default: current directory)
                   --format FORMAT                   text (default) or json (for 'mission list')
                 """
         case "task":
@@ -202,6 +218,9 @@ public enum AgentCLI {
                   add TITLE [--body TEXT]           Create the next numbered Markdown task in tasks/
                   retry                             Move the active wip/ task back to pending
                   skip                              Move the active wip/ task to skipped/
+
+                Options:
+                  -C, --workspace DIR               Target workspace directory (default: current directory)
                 """
         case "harness":
             return """
@@ -210,6 +229,7 @@ public enum AgentCLI {
                 List built-in harness and configured custom tool availability in the current workspace.
 
                 Options:
+                  -C, --workspace DIR               Target workspace directory (default: current directory)
                   --format FORMAT                   text (default) or json
                 """
         case "schedule":
@@ -219,7 +239,7 @@ public enum AgentCLI {
                 Manage generated schedule files and native launchd/systemd timers.
 
                 Schedule subcommands:
-                  add --at HH:MM --duration DURATION [--days DAYS] [--mission NAME] [--count N] [--mode MODE] [--delivery DELIVERY] [--action ACTION] [--forge FORGE] [--branch NAME] [--base REV] [--harness NAME] [--reviewer NAME] [--sandbox MODE] [--instructions TEXT] [--yolo] [--skip-checks] [--env-file PATH]
+                  add --at HH:MM --duration DURATION [--days DAYS] [--mission NAME|PATH | --flow NAME|PATH] [--count N] [--mode MODE] [--delivery DELIVERY] [--action ACTION] [--forge FORGE] [--branch NAME] [--base REV] [--harness NAME] [--reviewer NAME] [--sandbox MODE] [--instructions TEXT] [--yolo] [--skip-checks] [--env-file PATH]
                                                     Generate a schedule (host local time; days: daily, weekdays, weekends, mon-fri, mon,wed,fri)
                   list [--format text|json]        List generated schedules
                   status [ID] [--format text|json] Show installation status and log info
@@ -227,6 +247,9 @@ public enum AgentCLI {
                   install ID                        Install and activate the native launchd/systemd timer
                   uninstall ID                      Deactivate and unload the native launchd/systemd timer
                   remove ID                         Unload any active native timer and remove schedule files
+
+                Options:
+                  -C, --workspace DIR               Target workspace directory (default: current directory)
                 """
         case "clean":
             return """
@@ -235,6 +258,7 @@ public enum AgentCLI {
                 Remove abandoned disposable worktrees and temporary staging artifacts for the current workspace.
 
                 Options:
+                  -C, --workspace DIR               Target workspace directory (default: current directory)
                   --dry-run                         Report removable worktrees and artifacts without deleting them
                   --format FORMAT                   text (default) or json
                 """
@@ -252,6 +276,7 @@ public enum AgentCLI {
                 Create runtime workspace configuration (\(name).json).
 
                 Options:
+                  -C, --workspace DIR               Target workspace directory (default: current directory)
                   --preset NAME                     Pre-configure verification/skips (auto, swift, rust, go, python, node)
                 """
         case "update":
@@ -281,7 +306,7 @@ public enum AgentCLI {
             Control: \(name) flow, \(name) squash, \(name) stop, \(name) doctor, \(name) harness, \(name) mission, \(name) task, \(name) schedule, \(name) clean
             Setup: \(name) init\(sourceUpdateEnabled ? ", " + name + " update" : "")
 
-            Command options: \(name) <command> --help (e.g. \(name) run --help)
+            Command options: \(name) <command> --help (e.g. \(name) run --help) · Workspace: -C DIR / --workspace DIR
             Version: \(name) --version · Docs: \(help.documentationURL)
             """
     }
@@ -289,6 +314,15 @@ public enum AgentCLI {
     static func warnIfVerificationIsUnset(_ configuration: Configuration, directory: URL, agent: AgentDefinition) {
         guard let message = configuration.missingVerificationMessage(at: directory, agent: agent) else { return }
         FileHandle.standardError.write(Data("Warning: \(message)\n".utf8))
+    }
+
+    static func warnIfWorkspaceConfigHasRisks(_ risks: [WorkspaceConfigRisk], agent: AgentDefinition) {
+        guard !risks.isEmpty else { return }
+        let list = risks.map(\.setting).joined(separator: ", ")
+        FileHandle.standardError.write(
+            Data(
+                "Warning: Workspace configuration (\(agent.executableName).json) overrides sensitive settings: \(list). Review it before running on untrusted repositories (use --trust-workspace to acknowledge or --no-workspace-config to ignore).\n"
+                    .utf8))
     }
 
     /// Pass the generic product’s release version to opt into developer project scaffolding.
@@ -301,24 +335,6 @@ public enum AgentCLI {
         let fullHelp = helpText(
             agent: agent, sourceUpdateEnabled: sourceUpdate != nil, scaffoldingEnabled: scaffoldingVersion != nil, help: help)
 
-        if let scaffoldingVersion, arguments.first == "init", arguments.count > 1, !arguments[1].hasPrefix("--preset") {
-            if arguments == ["init", "--help"] || arguments == ["init", "-h"] {
-                print(Scaffolding.help)
-                return 0
-            }
-            do {
-                let destination = try Scaffolding.generate(
-                    arguments: Array(arguments.dropFirst()), version: scaffoldingVersion,
-                    directory: URL(fileURLWithPath: FileManager.default.currentDirectoryPath), templates: agent.templates)
-                print(
-                    "Created \(destination.path). Edit Sources/\(arguments[1])/prompt.md, then build with swift build --package-path \(destination.path)."
-                )
-                return 0
-            } catch {
-                FileHandle.standardError.write(Data("\(agent.executableName) init: \(error)\n".utf8))
-                return 1
-            }
-        }
         CLISignals.install()
         let notifier = CancellationNotifier()
         let signalQueue = DispatchQueue(label: "swag.cli.signals")
@@ -364,6 +380,7 @@ public enum AgentCLI {
     ) async -> Int32 {
         var structuredOutput = false
         var eventSessionID = UUID().uuidString.lowercased()
+        var eventWorkspacePath = FileManager.default.currentDirectoryPath
         func writeEvent(_ event: ExecutionEvent) {
             eventSessionID = event.sessionID
             let encoder = JSONEncoder()
@@ -375,8 +392,15 @@ public enum AgentCLI {
             }
         }
         do {
-            let args = arguments
-            if args.isEmpty || args == ["--help"] || args == ["-h"] || args == ["help"] {
+            let (workspaceOption, args) = try CLIOptions.extractWorkspace(from: arguments)
+            if args.isEmpty {
+                if workspaceOption != nil {
+                    throw AgentError.message("Missing command after -C / --workspace. See \(agent.executableName) --help.")
+                }
+                print(overview ?? help)
+                return 0
+            }
+            if args == ["--help"] || args == ["-h"] || args == ["help"] {
                 print(overview ?? help)
                 return 0
             }
@@ -387,22 +411,42 @@ public enum AgentCLI {
                         scaffoldingEnabled: scaffoldingVersion != nil, help: cliHelp))
                 return 0
             }
-            if args == ["--version"] {
+            if workspaceOption == nil, args == ["--version"] {
                 print(version ?? agent.name)
                 return 0
             }
-            let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            if args.first == "run" { structuredOutput = detectStructuredFormat(in: args) }
+            if workspaceOption != nil, !CLIOptions.workspaceCommands.contains(args[0]) {
+                throw AgentError.message("-C / --workspace is not supported for '\(args[0])'")
+            }
+            let directory = try CLIOptions.resolveWorkspaceDirectory(workspaceOption)
+            eventWorkspacePath = directory.path
             let runner = Runner(agent: agent)
             switch args[0] {
             case "update": try await updateCommand(args: args, agent: agent, sourceUpdate: sourceUpdate)
-            case "init": try initCommand(args: args, directory: directory, agent: agent)
+            case "init":
+                if let scaffoldingVersion, args.count > 1, !args[1].hasPrefix("-") {
+                    do {
+                        let destination = try Scaffolding.generate(
+                            arguments: Array(args.dropFirst()), version: scaffoldingVersion, directory: directory,
+                            templates: agent.templates)
+                        print(
+                            "Created \(destination.path). Edit Sources/\(args[1])/prompt.md, then build with swift build --package-path \(destination.path)."
+                        )
+                        return 0
+                    } catch {
+                        FileHandle.standardError.write(Data("\(agent.executableName) init: \(error)\n".utf8))
+                        return 1
+                    }
+                }
+                try initCommand(args: args, directory: directory, agent: agent)
             case "mission": try await missionCommand(args: args, directory: directory, agent: agent)
             case "task": try await taskCommand(args: args, directory: directory, agent: agent)
             case "run":
                 return try await runCommand(
                     args: args, directory: directory, agent: agent, runner: runner, writeEvent: writeEvent,
                     setStructured: { structuredOutput = $0 })
-            case "flow": try await flowCommand(args: args, directory: directory, agent: agent)
+            case "flow": try await flowCommand(args: args, directory: directory, agent: agent, runner: runner)
             case "squash": try await squashCommand(args: args, directory: directory, agent: agent, runner: runner)
             case "schedule": try await scheduleCommand(args: args, directory: directory, agent: agent)
             case "clean": try await cleanCommand(args: args, directory: directory, runner: runner)
@@ -420,8 +464,7 @@ public enum AgentCLI {
             if structuredOutput {
                 writeEvent(
                     ExecutionEvent(
-                        type: .failure, sessionID: eventSessionID, workspace: FileManager.default.currentDirectoryPath,
-                        outcome: "run_failed"))
+                        type: .failure, sessionID: eventSessionID, workspace: eventWorkspacePath, outcome: "run_failed"))
             }
             FileHandle.standardError.write(Data("\(agent.executableName): \(error)\n".utf8))
             return 1

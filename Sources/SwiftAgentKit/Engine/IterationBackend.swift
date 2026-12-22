@@ -123,8 +123,8 @@ final class GitIterationBackend: IterationBackend {
         record = initialRecord
         initialTree =
             try await config.workspace.delivery == .local
-            ? Runner.snapshotAsync(
-                repository: repo, at: resolvedDestination!, baseline: baseline, index: snapshotIndex,
+            ? repo.snapshotTreeAsync(
+                at: resolvedDestination!, baseline: baseline, index: snapshotIndex,
                 outputPath: config.workspace.mode == .io ? config.modes.io.outputDir : nil)
             : repo.gitAsync(["rev-parse", baseline + "^{tree}"])
     }
@@ -252,8 +252,8 @@ final class GitIterationBackend: IterationBackend {
                 if config.workspace.delivery == .local {
                     guard let destination,
                         try await repo.gitAsync(["symbolic-ref", "--quiet", "HEAD"], at: destination) == target,
-                        try await Runner.snapshotAsync(
-                            repository: repo, at: destination, baseline: baseline, index: snapshotIndex,
+                        try await repo.snapshotTreeAsync(
+                            at: destination, baseline: baseline, index: snapshotIndex,
                             outputPath: config.workspace.mode == .io ? config.modes.io.outputDir : nil) == initialTree
                     else {
                         throw AgentError.message("Destination checkout changed during the run; completion was not accepted")
@@ -262,8 +262,8 @@ final class GitIterationBackend: IterationBackend {
                 record.outcome = .noCandidate
             } else if config.workspace.delivery == .local {
                 guard let destination, try await repo.gitAsync(["symbolic-ref", "--quiet", "HEAD"], at: destination) == target,
-                    try await Runner.snapshotAsync(
-                        repository: repo, at: destination, baseline: baseline, index: snapshotIndex,
+                    try await repo.snapshotTreeAsync(
+                        at: destination, baseline: baseline, index: snapshotIndex,
                         outputPath: config.workspace.mode == .io ? config.modes.io.outputDir : nil) == initialTree
                 else {
                     throw AgentError.message("Destination checkout changed during the run; proposed changes were not applied")

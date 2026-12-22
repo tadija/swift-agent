@@ -2,7 +2,7 @@
 
 ## Inspect a run
 
-Use `swag status` for the latest outcome, branch, commit candidate, token usage, archived audit snapshots, and diagnostic log path, and `swag logs [ITERATION_ID] [--tail N] [--checks]` to read per-iteration transcripts directly from the CLI (accepting full IDs or unique prefixes, and defaulting to the latest record). Root-level `AUDIT.md` files created or removed during a session are automatically archived outside Git under `$XDG_DATA_HOME/swag/<repo-id>/archives/` (capturing initial, latest, and final pre-deletion copies). Use `swag squash --branch NAME [--into BASE]` to atomically squash-merge a completed topic branch onto its base branch at any time. Per-iteration JSON records and full per-iteration `.log` transcripts (`Record.logPath`) live under `$XDG_DATA_HOME/swag` (default `~/.local/share/swag`). Pass `--format json` to `status`, `history`, `doctor`, `harness`, `clean`, `squash`, `flow list`, `mission list`, `task list`, `schedule list`, or `schedule status` for machine-readable output. Pass `--verbose` to `swag run` to print each iteration's full commit message or local-delivery summary instead of only its subject, or `--stream` to stream live harness and native-provider output to stderr. After an interrupted publication, inspect the record and Git branch before attempting recovery.
+Use `swag status` for the latest outcome, branch, commit candidate, token usage, archived audit snapshots, and diagnostic log path, and `swag logs [ITERATION_ID] [--tail N] [--checks]` to read per-iteration transcripts directly from the CLI (accepting full IDs or unique prefixes, and defaulting to the latest record). Pass `-C DIR` or `--workspace DIR` (before or after the command name) on any workspace command to target another directory without `cd`. Root-level `AUDIT.md` files created or removed during a session are automatically archived outside Git under `$XDG_DATA_HOME/swag/<repo-id>/archives/` (capturing initial, latest, and final pre-deletion copies). Use `swag squash --branch NAME [--into BASE]` to atomically squash-merge a completed topic branch onto its base branch at any time. Per-iteration JSON records and full per-iteration `.log` transcripts (`Record.logPath`) live under `$XDG_DATA_HOME/swag` (default `~/.local/share/swag`). Pass `--format json` to `status`, `history`, `doctor`, `harness`, `clean`, `squash`, `flow list`, `mission list`, `task list`, `schedule list`, or `schedule status` for machine-readable output. Pass `--verbose` to `swag run` to print each iteration's full commit message or local-delivery summary instead of only its subject, or `--stream` to stream live harness and native-provider output to stderr. After an interrupted publication, inspect the record and Git branch before attempting recovery.
 
 Worktrees isolate proposed edits. Harnesses and verification commands run with your account's permissions by default; pass `--sandbox workspace`, `--sandbox strict`, or `--sandbox container` (or configure `workspace.sandbox`, `workspace.sandboxImage`, `workspace.sandboxWritablePaths`, `workspace.sandboxMemory`, and `workspace.sandboxCPUs`) for opt-in sandboxing: `workspace` confines writes to the active worktree, temp directories, and any configured `sandboxWritablePaths` (`sandbox-exec` on macOS, `bwrap` on Linux), `strict` adds a credential read denylist (e.g. `~/.ssh`, `~/.aws`, `~/.gnupg`), scrubs sensitive credential/token environment variables from checks and `run_command`, and denies network access on checks and native `run_command`, and `container` runs commands inside Docker, Podman, or Apple `container` using `workspace.sandboxImage` with `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--pids-limit 256`, optional `--memory`/`--cpus` limits, read-only linked `.git` mounts, and `--network none` on checks.
 
@@ -11,8 +11,9 @@ Each iteration starts a fresh agent with recent tasks, failures and changed path
 `swag doctor` checks that the workspace, resolved mission, verification configuration,
 and selected harness are usable. Pass `swag doctor --check` to execute the resolved
 baseline and verification commands against the workspace. Without `--check`, it does
-not run project checks or verify harness authentication. Configure a persistent mission
-before using it with the generic CLI.
+not run project checks or verify harness authentication. When no mission is configured,
+`swag doctor` still reports workspace, harness, and check readiness alongside a
+missing-mission warning (invalid configured missions still fail).
 
 ## Overnight operation
 
@@ -46,6 +47,7 @@ Normalized monetary cost budgets remain unavailable because adapters do not expo
 ```sh
 swag schedule add --at 00:00 --duration 4h
 swag schedule add --at 02:00 --days weekdays --duration 2h --mission documentation --count 5 --delivery git
+swag schedule add --at 03:00 --days sun --duration 4h --flow audit --delivery git
 swag schedule list
 swag schedule install ID
 swag schedule status [ID]
@@ -55,8 +57,8 @@ swag schedule uninstall ID
 
 Definitions and executable wrappers live in `$XDG_DATA_HOME/swag/schedules`.
 Creation prepares files without enabling a service. `schedule add` accepts optional
-`--days` (e.g. `weekdays`, `weekends`, `mon-fri`, `mon,wed,fri`), `--mission`, `--count`,
-`--mode`, `--delivery`, `--action`, `--forge`, `--branch`, `--base`, `--harness`,
+`--days` (e.g. `weekdays`, `weekends`, `mon-fri`, `mon,wed,fri`), `--mission`, `--flow`,
+`--count`, `--mode`, `--delivery`, `--action`, `--forge`, `--branch`, `--base`, `--harness`,
 `--reviewer`, `--sandbox`, `--instructions`, `--yolo`, `--skip-checks`, and `--env-file` flags.
 API keys are never embedded in generated wrapper scripts; instead, wrappers source `--env-file`
 (or `$XDG_CONFIG_HOME/swag/env` if present) at execution time. The wrapper captures the

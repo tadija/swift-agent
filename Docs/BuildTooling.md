@@ -91,7 +91,7 @@ swift build -c release --product doc-agent
 doc-agent --version                         # Documentation Agent 1.0.0 (<build>)
 cd /path/to/project
 doc-agent run --harness codex
-doc-agent run --prompt /path/to/other.md     # replaces the embedded default
+doc-agent run --mission /path/to/other.md    # replaces the embedded default
 ```
 
 Harness selection, schedules, checks, runtime mission paths and iteration settings

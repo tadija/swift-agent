@@ -149,7 +149,9 @@ public struct Flow: Codable, Sendable, Equatable {
     }
 
     public init(from decoder: Decoder) throws {
-        try rejectUnknownConfigurationKeys(in: decoder, allowed: CodingKeys.self)
+        try rejectUnknownConfigurationKeys(
+            in: decoder, allowed: CodingKeys.self, extraAllowed: [DocumentSchemaKey.schema.rawValue])
+        try validateOptionalSchemaKey(in: decoder)
         let values = try decoder.container(keyedBy: CodingKeys.self)
         name = try values.decodeIfPresent(String.self, forKey: .name) ?? ""
         summary = try values.decodeIfPresent(String.self, forKey: .summary) ?? ""
@@ -186,42 +188,50 @@ public struct Flow: Codable, Sendable, Equatable {
 
 /// Discovery and bundled definitions for multi-stage flows.
 public enum Flows {
+    /// Default iteration budget for the primary implementation/build stage in bundled flows.
+    public static let defaultWorkStageMaxIterations = 25
+
     public static var bundled: [Flow] { [auditFlow, planAndBuildFlow] }
+
+    static func effectiveMaxIterations(for stage: FlowStage, override: Int?) -> Int {
+        guard let override else { return stage.maxIterations }
+        return stage.allowIncomplete ? min(stage.maxIterations, override) : override
+    }
 
     private static var auditFlow: Flow {
         Flow(
             name: "audit", summary: "Audit project in AUDIT.md, execute roadmap, refine weak points, clean up, and squash",
             stages: [
-                FlowStage(name: "assess", mission: "audit", mode: .standard, maxIterations: 1),
+                FlowStage(name: "assess", mission: "audit", mode: .standard, maxIterations: 1, allowIncomplete: true),
                 FlowStage(
                     name: "implement",
                     prompt: """
                         # Implement audit roadmap
                         Read `AUDIT.md` in the repository root and implement its unchecked `- [ ]` roadmap items step by step.
                         On each iteration, pick the next unchecked `- [ ]` item (or tightly cohesive group), implement it cleanly with tests and docs as needed, verify everything passes, and mark completed items `- [x]` in `AUDIT.md` with brief notes.
-                        Only once every roadmap item in `AUDIT.md` is checked `- [x]`, end your final response with `SWIFT_AGENT_MISSION_COMPLETE`.
+                        Only once every roadmap item in `AUDIT.md` is checked `- [x]`, end your final response with the standalone line SWIFT_AGENT_MISSION_COMPLETE.
                         """, completionCriteria: "Every roadmap item in AUDIT.md is implemented, verified, and marked [x].",
-                    maxIterations: 20),
+                    maxIterations: defaultWorkStageMaxIterations),
                 FlowStage(
                     name: "refine",
                     prompt: """
                         # Refinement pass and weak-point audit
                         Perform a thorough refinement pass across the repository and double-check that every weak point listed in `AUDIT.md` has been resolved.
                         Fix any remaining rough edges, missing tests, or documentation/schema drift, and append a `## Refinement Pass` section to `AUDIT.md` with `- [x]` items confirming resolution.
-                        Once all weak points are verified resolved, end your final response with `SWIFT_AGENT_MISSION_COMPLETE`.
+                        Once all weak points are verified resolved, end your final response with the standalone line SWIFT_AGENT_MISSION_COMPLETE.
                         """,
                     completionCriteria:
                         "All weak points in AUDIT.md have been verified as resolved and recorded under ## Refinement Pass.",
-                    maxIterations: 3),
+                    maxIterations: 3, allowIncomplete: true),
                 FlowStage(
                     name: "finalize",
                     prompt: """
                         # Confirm audit and clean up
                         Confirm that formatting, tests, and documentation are clean and every weak point in `AUDIT.md` is resolved.
                         Remove `AUDIT.md` from the repository root (SwiftAgent automatically archives the final copy outside Git before deletion).
-                        Summarize the finished work concisely and end your final response with `SWIFT_AGENT_MISSION_COMPLETE`.
+                        Summarize the finished work concisely and end your final response with the standalone line SWIFT_AGENT_MISSION_COMPLETE.
                         """, completionCriteria: "AUDIT.md has been removed from the repository root and verification passes.",
-                    maxIterations: 1),
+                    maxIterations: 2),
             ], delivery: .git, onComplete: .squash, origin: "bundled")
     }
 
@@ -231,7 +241,7 @@ public enum Flows {
             summary: "Turn an idea (--instructions) into ordered tasks, execute the queue, and squash onto base",
             stages: [
                 FlowStage(name: "plan", mission: "planning", mode: .standard, maxIterations: 2),
-                FlowStage(name: "build", mission: "tasks", mode: .tasks, maxIterations: 20),
+                FlowStage(name: "build", mission: "tasks", mode: .tasks, maxIterations: defaultWorkStageMaxIterations),
             ], delivery: .git, onComplete: .squash, origin: "bundled")
     }
 
@@ -296,6 +306,94 @@ public enum Flows {
     }
 }
 
+/// Persisted progress for one stage inside a `FlowCheckpoint`.
+public struct FlowStageCheckpoint: Codable, Sendable, Equatable {
+    public enum Status: String, Codable, Sendable, Equatable {
+        case pending
+        case running
+        case completed
+        case failed
+    }
+
+    public let name: String
+    public var status: Status
+    public var iterations: Int
+    public var stopReason: RunStopReason?
+    public var lastRecordID: String?
+    public var started: Date?
+    public var finished: Date?
+
+    public init(
+        name: String, status: Status = .pending, iterations: Int = 0, stopReason: RunStopReason? = nil,
+        lastRecordID: String? = nil, started: Date? = nil, finished: Date? = nil
+    ) {
+        self.name = name
+        self.status = status
+        self.iterations = iterations
+        self.stopReason = stopReason
+        self.lastRecordID = lastRecordID
+        self.started = started
+        self.finished = finished
+    }
+}
+
+/// Persisted lightweight checkpoint for a multi-stage `Flow` execution.
+public struct FlowCheckpoint: Codable, Sendable, Equatable {
+    public enum Status: String, Codable, Sendable, Equatable {
+        case running
+        case stopped
+        case completed
+    }
+
+    public let id: String
+    public let flowName: String
+    public let sourcePath: String?
+    public let delivery: Delivery
+    public var finalAction: FlowFinalAction
+    public let branch: String?
+    public let base: String?
+    public var status: Status
+    public var currentStageIndex: Int?
+    public var currentStageName: String?
+    public var stages: [FlowStageCheckpoint]
+    public var finalActionCompleted: Bool
+    public var squashCommit: String?
+    public var pullRequest: String?
+    public var archivedFiles: [String]
+    public var detail: String?
+    public let started: Date
+    public var updated: Date
+    public var finished: Date?
+
+    public init(
+        id: String, flowName: String, sourcePath: String? = nil, delivery: Delivery, finalAction: FlowFinalAction,
+        branch: String? = nil, base: String? = nil, status: Status = .running, currentStageIndex: Int? = nil,
+        currentStageName: String? = nil, stages: [FlowStageCheckpoint], finalActionCompleted: Bool = false,
+        squashCommit: String? = nil, pullRequest: String? = nil, archivedFiles: [String] = [], detail: String? = nil,
+        started: Date = Date(), updated: Date = Date(), finished: Date? = nil
+    ) {
+        self.id = id
+        self.flowName = flowName
+        self.sourcePath = sourcePath
+        self.delivery = delivery
+        self.finalAction = finalAction
+        self.branch = branch
+        self.base = base
+        self.status = status
+        self.currentStageIndex = currentStageIndex
+        self.currentStageName = currentStageName
+        self.stages = stages
+        self.finalActionCompleted = finalActionCompleted
+        self.squashCommit = squashCommit
+        self.pullRequest = pullRequest
+        self.archivedFiles = archivedFiles
+        self.detail = detail
+        self.started = started
+        self.updated = updated
+        self.finished = finished
+    }
+}
+
 /// Outcome of one executed stage inside a `FlowRunResult`.
 public struct FlowStageResult: Sendable {
     public let name: String
@@ -322,11 +420,14 @@ public struct FlowRunRequest: Sendable {
     public var verbose: Bool
     public var finalActionOverride: FlowFinalAction?
     public var deleteBranchOnSquash: Bool?
+    public var resume: Bool
+    public var stage: String?
 
     public init(
         directory: URL, flow: Flow, configuration: Configuration? = nil, dataDirectory: URL? = nil, deadline: Date? = nil,
         force: Bool = false, skipChecks: Bool = false, yolo: Bool = false, verbose: Bool = false,
-        finalActionOverride: FlowFinalAction? = nil, deleteBranchOnSquash: Bool? = nil
+        finalActionOverride: FlowFinalAction? = nil, deleteBranchOnSquash: Bool? = nil, resume: Bool = false,
+        stage: String? = nil
     ) {
         self.directory = directory
         self.flow = flow
@@ -339,6 +440,8 @@ public struct FlowRunRequest: Sendable {
         self.verbose = verbose
         self.finalActionOverride = finalActionOverride
         self.deleteBranchOnSquash = deleteBranchOnSquash
+        self.resume = resume
+        self.stage = stage
     }
 }
 
@@ -350,10 +453,11 @@ public struct FlowRunResult: Sendable {
     public let pullRequest: String?
     public let archivedFiles: [String]
     public let succeeded: Bool
+    public let checkpoint: FlowCheckpoint?
 
     public init(
         flowName: String, stages: [FlowStageResult], squashResult: SquashResult? = nil, pullRequest: String? = nil,
-        archivedFiles: [String] = [], succeeded: Bool
+        archivedFiles: [String] = [], succeeded: Bool, checkpoint: FlowCheckpoint? = nil
     ) {
         self.flowName = flowName
         self.stages = stages
@@ -361,12 +465,13 @@ public struct FlowRunResult: Sendable {
         self.pullRequest = pullRequest
         self.archivedFiles = archivedFiles
         self.succeeded = succeeded
+        self.checkpoint = checkpoint
     }
 }
 
 extension Runner {
-    /// Execute a multi-stage `Flow` sequentially, sharing branch/base context across stages and optionally
-    /// finalizing with squash, push, or PR delivery once every stage succeeds.
+    /// Execute a multi-stage `Flow` sequentially while holding a single continuous repository lock across every
+    /// stage and final delivery action, persisting lightweight stage checkpoints for status reporting and `--resume`.
     public func executeFlow(
         _ request: FlowRunRequest, harnesses: [any HarnessAdapter]? = nil, reviewer: (any HarnessAdapter)? = nil,
         onEvent: @escaping (ExecutionEvent) -> Void = { _ in }, onStageStart: (FlowStage, Int, Int) -> Void = { _, _, _ in },
@@ -374,177 +479,420 @@ extension Runner {
         onIteration: (Record) -> Void = { _ in }
     ) async throws -> FlowRunResult {
         try request.flow.validate()
+        if request.resume && request.stage != nil { throw AgentError.message("Choose either --resume or --stage, not both") }
         let repo = try await Workspace.open(at: request.directory)
         var baseConfig = try request.configuration ?? Configuration.load(workspace: repo, agent: agent)
-        if let flowDelivery = request.flow.delivery, request.configuration == nil {
-            baseConfig.workspace.delivery = flowDelivery
-        }
-        let finalAction = request.finalActionOverride ?? request.flow.onComplete
-        if finalAction != .none && repo.isGit { baseConfig.workspace.delivery = .git }
-        if finalAction != .none && !repo.isGit {
-            throw AgentError.message("Flow final action '\(finalAction.rawValue)' requires a Git repository")
-        }
 
-        // Resolve shared working branch & base branch up front so all stages commit to one branch.
-        var sharedBranch = baseConfig.git.branch
-        var sharedBase = baseConfig.git.base
-        if baseConfig.workspace.delivery == .git && repo.isGit {
-            if [.squash, .pr].contains(finalAction) {
-                let resolvedBase: String
-                if let configuredBase = sharedBase {
-                    resolvedBase = configuredBase
-                } else {
-                    resolvedBase = try await repo.currentBranchAsync()
-                }
-                _ = try await repo.gitAsync(["check-ref-format", "--branch", resolvedBase])
-                sharedBase = resolvedBase
-                if sharedBranch == nil {
-                    let prefix = (agent.gitBranch ?? agent.executableName).replacingOccurrences(of: "/", with: "-")
-                    let safeFlow = AuditArchive.sanitizedBranch(request.flow.name)
-                    sharedBranch = "\(prefix)-\(safeFlow)-\(UUID().uuidString.lowercased().prefix(8))"
-                }
-                guard sharedBranch != resolvedBase else {
-                    throw AgentError.message(
-                        "Flow working branch (\(sharedBranch ?? "")) must differ from base (\(resolvedBase))")
-                }
-                if finalAction == .pr {
-                    try await pullRequests.check(
-                        repository: repo, forge: baseConfig.git.forge, timeout: baseConfig.limits.timeoutSeconds)
-                }
-            } else if sharedBranch == nil {
-                if let branch = agent.gitBranch {
-                    sharedBranch = branch
-                } else {
-                    sharedBranch = try await repo.currentBranchAsync()
-                }
-            }
-        }
-        baseConfig.git.branch = sharedBranch
-        baseConfig.git.base = sharedBase
+        let flowLock = try RepositoryLock(at: repo.commonDirectory.appendingPathComponent(agent.executableName + ".lock"))
+        defer { flowLock.release() }
+        let store = try await StateStore.openAsync(repository: repo, dataDirectory: request.dataDirectory, agent: agent)
 
-        var stageResults: [FlowStageResult] = []
+        let finalAction: FlowFinalAction
+        var sharedBranch: String?
+        var sharedBase: String?
+        var checkpoint: FlowCheckpoint
         var archivedFiles: [String] = []
-        var allSucceeded = true
-        let totalStages = request.flow.stages.count
 
-        for (index, stage) in request.flow.stages.enumerated() {
-            if ExecutionContext.isCancellationRequested {
-                allSucceeded = false
-                break
+        if request.resume {
+            guard var saved = try store.flowCheckpoint else {
+                throw AgentError.message("No flow checkpoint found to resume for '\(request.flow.name)'")
             }
-            if let deadline = request.deadline, Date() >= deadline {
-                allSucceeded = false
-                break
+            guard saved.flowName == request.flow.name else {
+                throw AgentError.message(
+                    "Saved flow checkpoint is for '\(saved.flowName)', not '\(request.flow.name)'. Resume '\(saved.flowName)' or start '\(request.flow.name)' without --resume."
+                )
             }
-            onStageStart(stage, index + 1, totalStages)
-            onProgress("Stage \(index + 1)/\(totalStages): \(stage.name)")
-
-            var stageConfig = baseConfig
-            stageConfig.limits.maxIterations = stage.maxIterations
-            if baseConfig.workspace.delivery == .git { stageConfig.git.action = .commit }
-            if let mode = stage.mode { stageConfig.workspace.mode = mode }
-            if let stageHarness = stage.harness { stageConfig.executor = stageHarness }
-            if let stageReviewer = stage.reviewer { stageConfig.reviewer = stageReviewer }
-            if let stageInstructions = stage.instructions {
-                if stageConfig.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    stageConfig.instructions = stageInstructions
-                } else {
-                    stageConfig.instructions += "\n\n" + stageInstructions
+            guard saved.status != .completed else {
+                throw AgentError.message(
+                    "Flow '\(request.flow.name)' already completed; run without --resume to start a new run")
+            }
+            guard saved.stages.map(\.name) == request.flow.stages.map(\.name) else {
+                throw AgentError.message(
+                    "Flow '\(request.flow.name)' stages changed since checkpoint was saved; run without --resume to start a fresh run"
+                )
+            }
+            finalAction = request.finalActionOverride ?? saved.finalAction
+            if finalAction != .none && !repo.isGit {
+                throw AgentError.message("Flow final action '\(finalAction.rawValue)' requires a Git repository")
+            }
+            if finalAction != .none && saved.delivery != .git {
+                throw AgentError.message(
+                    "Cannot apply Git final action '\(finalAction.rawValue)' when resuming a local-delivery flow")
+            }
+            baseConfig.workspace.delivery = saved.delivery
+            if let savedBranch = saved.branch {
+                if let requestedBranch = baseConfig.git.branch, requestedBranch != savedBranch {
+                    throw AgentError.message(
+                        "Flow checkpoint uses branch '\(savedBranch)', which conflicts with requested branch '\(requestedBranch)'"
+                    )
                 }
-            }
-
-            let missionOverride: Mission?
-            if let inlinePrompt = stage.prompt {
-                stageConfig.mission.name = nil
-                stageConfig.mission.prompt = nil
-                stageConfig.mission.completionCriteria = stage.completionCriteria
-                missionOverride = Mission(
-                    name: "\(request.flow.name):\(stage.name)", summary: stage.name, markdown: inlinePrompt,
-                    completionCriteria: stage.completionCriteria, origin: request.flow.origin,
-                    sourcePath: request.flow.sourcePath, mode: stage.mode)
+                sharedBranch = savedBranch
             } else {
-                if let stageMission = stage.mission {
-                    stageConfig.mission.name = stageMission
+                sharedBranch = baseConfig.git.branch
+            }
+            if let savedBase = saved.base {
+                if let requestedBase = baseConfig.git.base, requestedBase != savedBase {
+                    throw AgentError.message(
+                        "Flow checkpoint uses base '\(savedBase)', which conflicts with requested base '\(requestedBase)'")
+                }
+                sharedBase = savedBase
+            } else {
+                sharedBase = baseConfig.git.base
+            }
+            if baseConfig.workspace.delivery == .git && repo.isGit {
+                if [.squash, .pr].contains(finalAction) {
+                    let resolvedBase: String
+                    if let configuredBase = sharedBase {
+                        resolvedBase = configuredBase
+                    } else {
+                        resolvedBase = try await repo.currentBranchAsync()
+                    }
+                    _ = try await repo.gitAsync(["check-ref-format", "--branch", resolvedBase])
+                    sharedBase = resolvedBase
+                    guard let workingBranch = sharedBranch, workingBranch != resolvedBase else {
+                        throw AgentError.message(
+                            "Flow working branch (\(sharedBranch ?? "")) must differ from base (\(resolvedBase))")
+                    }
+                    if finalAction == .pr {
+                        try await pullRequests.check(
+                            repository: repo, forge: baseConfig.git.forge, timeout: baseConfig.limits.timeoutSeconds)
+                    }
+                }
+            }
+            baseConfig.git.branch = sharedBranch
+            baseConfig.git.base = sharedBase
+            try baseConfig.validate(workspace: repo)
+
+            saved.finalAction = finalAction
+            saved.status = .running
+            saved.detail = nil
+            saved.finished = nil
+            saved.updated = Date()
+            checkpoint = saved
+            archivedFiles = saved.archivedFiles
+        } else {
+            if let flowDelivery = request.flow.delivery, request.configuration == nil {
+                baseConfig.workspace.delivery = flowDelivery
+            }
+            finalAction = request.finalActionOverride ?? request.flow.onComplete
+            if finalAction != .none && repo.isGit { baseConfig.workspace.delivery = .git }
+            if finalAction != .none && !repo.isGit {
+                throw AgentError.message("Flow final action '\(finalAction.rawValue)' requires a Git repository")
+            }
+
+            // Resolve shared working branch & base branch up front so all stages commit to one branch.
+            sharedBranch = baseConfig.git.branch
+            sharedBase = baseConfig.git.base
+            if baseConfig.workspace.delivery == .git && repo.isGit {
+                if [.squash, .pr].contains(finalAction) {
+                    let resolvedBase: String
+                    if let configuredBase = sharedBase {
+                        resolvedBase = configuredBase
+                    } else {
+                        resolvedBase = try await repo.currentBranchAsync()
+                    }
+                    _ = try await repo.gitAsync(["check-ref-format", "--branch", resolvedBase])
+                    sharedBase = resolvedBase
+                    if sharedBranch == nil {
+                        let prefix = (agent.gitBranch ?? agent.executableName).replacingOccurrences(of: "/", with: "-")
+                        let safeFlow = AuditArchive.sanitizedBranch(request.flow.name)
+                        sharedBranch = "\(prefix)-\(safeFlow)-\(UUID().uuidString.lowercased().prefix(8))"
+                    }
+                    guard sharedBranch != resolvedBase else {
+                        throw AgentError.message(
+                            "Flow working branch (\(sharedBranch ?? "")) must differ from base (\(resolvedBase))")
+                    }
+                    if finalAction == .pr {
+                        try await pullRequests.check(
+                            repository: repo, forge: baseConfig.git.forge, timeout: baseConfig.limits.timeoutSeconds)
+                    }
+                } else if sharedBranch == nil {
+                    if let branch = agent.gitBranch {
+                        sharedBranch = branch
+                    } else {
+                        sharedBranch = try await repo.currentBranchAsync()
+                    }
+                }
+            }
+            baseConfig.git.branch = sharedBranch
+            baseConfig.git.base = sharedBase
+            try baseConfig.validate(workspace: repo)
+
+            let startStageIndex: Int
+            if let stage = request.stage {
+                guard let idx = request.flow.stages.firstIndex(where: { $0.name == stage }) else {
+                    let available = request.flow.stages.map(\.name).joined(separator: ", ")
+                    throw AgentError.message(
+                        "Unknown stage '\(stage)' in flow '\(request.flow.name)'. Available stages: \(available)")
+                }
+                startStageIndex = idx
+            } else {
+                startStageIndex = 0
+            }
+
+            let now = Date()
+            let stageCheckpoints = request.flow.stages.enumerated().map { index, stage in
+                FlowStageCheckpoint(name: stage.name, status: index < startStageIndex ? .completed : .pending)
+            }
+            checkpoint = FlowCheckpoint(
+                id: UUID().uuidString.lowercased(), flowName: request.flow.name, sourcePath: request.flow.sourcePath,
+                delivery: baseConfig.workspace.delivery, finalAction: finalAction, branch: sharedBranch, base: sharedBase,
+                status: .running, stages: stageCheckpoints, started: now, updated: now)
+        }
+
+        let stop = repo.commonDirectory.appendingPathComponent(agent.executableName + ".stop")
+        try? FileManager.default.removeItem(at: stop)
+        defer { try? FileManager.default.removeItem(at: stop) }
+        try store.saveFlowCheckpoint(checkpoint)
+
+        return try await ExecutionContext.withRuntimeContext(
+            stopFile: stop, workspace: baseConfig.workspace, onOutput: onOutput
+        ) {
+            var stageResults: [FlowStageResult] = []
+            var allSucceeded = true
+            let totalStages = request.flow.stages.count
+
+            for (index, stage) in request.flow.stages.enumerated() {
+                if checkpoint.stages[index].status == .completed {
+                    onProgress("Skipping completed stage \(index + 1)/\(totalStages): \(stage.name)")
+                    continue
+                }
+                if ExecutionContext.isCancellationRequested {
+                    allSucceeded = false
+                    checkpoint.status = .stopped
+                    checkpoint.detail = "Cancelled before stage '\(stage.name)'"
+                    checkpoint.finished = Date()
+                    checkpoint.updated = Date()
+                    try? store.saveFlowCheckpoint(checkpoint)
+                    break
+                }
+                if let deadline = request.deadline, Date() >= deadline {
+                    allSucceeded = false
+                    checkpoint.status = .stopped
+                    checkpoint.detail = "Execution window ended before stage '\(stage.name)'"
+                    checkpoint.finished = Date()
+                    checkpoint.updated = Date()
+                    try? store.saveFlowCheckpoint(checkpoint)
+                    break
+                }
+
+                let stageNow = Date()
+                checkpoint.currentStageIndex = index
+                checkpoint.currentStageName = stage.name
+                checkpoint.stages[index].status = .running
+                if checkpoint.stages[index].started == nil { checkpoint.stages[index].started = stageNow }
+                checkpoint.stages[index].finished = nil
+                checkpoint.updated = stageNow
+                try store.saveFlowCheckpoint(checkpoint)
+
+                let effectiveMaxIterations = Flows.effectiveMaxIterations(
+                    for: stage, override: baseConfig.limits.maxFlowStageIterations)
+                var effectiveStage = stage
+                effectiveStage.maxIterations = effectiveMaxIterations
+                onStageStart(effectiveStage, index + 1, totalStages)
+
+                var stageConfig = baseConfig
+                stageConfig.limits.maxIterations = effectiveMaxIterations
+                if baseConfig.workspace.delivery == .git { stageConfig.git.action = .commit }
+                if let mode = stage.mode { stageConfig.workspace.mode = mode }
+                if let stageHarness = stage.harness { stageConfig.executor = stageHarness }
+                if let stageReviewer = stage.reviewer { stageConfig.reviewer = stageReviewer }
+                if let stageInstructions = stage.instructions {
+                    if stageConfig.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        stageConfig.instructions = stageInstructions
+                    } else {
+                        stageConfig.instructions += "\n\n" + stageInstructions
+                    }
+                }
+
+                let missionOverride: Mission?
+                if let inlinePrompt = stage.prompt {
+                    stageConfig.mission.name = nil
                     stageConfig.mission.prompt = nil
+                    stageConfig.mission.completionCriteria = stage.completionCriteria
+                    missionOverride = Mission(
+                        name: "\(request.flow.name):\(stage.name)", summary: stage.name, markdown: inlinePrompt,
+                        completionCriteria: stage.completionCriteria, origin: request.flow.origin,
+                        sourcePath: request.flow.sourcePath, mode: stage.mode)
+                } else {
+                    if let stageMission = stage.mission {
+                        stageConfig.mission.name = stageMission
+                        stageConfig.mission.prompt = nil
+                    }
+                    if let criteria = stage.completionCriteria { stageConfig.mission.completionCriteria = criteria }
+                    missionOverride = nil
                 }
-                if let criteria = stage.completionCriteria { stageConfig.mission.completionCriteria = criteria }
-                missionOverride = nil
+
+                let stageRequest = RunRequest(
+                    directory: request.directory, configuration: stageConfig, dataDirectory: request.dataDirectory,
+                    deadline: request.deadline, force: request.force || index > 0 || request.resume || request.stage != nil,
+                    skipChecks: request.skipChecks || (stage.skipChecks ?? false), yolo: request.yolo, verbose: request.verbose)
+                let result: RunResult
+                do {
+                    result = try await executeInternal(
+                        stageRequest, harnesses: stage.harness == nil ? harnesses : nil,
+                        reviewer: stage.reviewer == nil ? reviewer : nil, missionOverride: missionOverride, acquireLock: false,
+                        existingStore: store, existingStopFile: stop, onEvent: onEvent, onProgress: onProgress,
+                        onOutput: onOutput, onIteration: onIteration)
+                } catch {
+                    let failedAt = Date()
+                    checkpoint.stages[index].status = .failed
+                    checkpoint.stages[index].finished = failedAt
+                    checkpoint.status = .stopped
+                    checkpoint.detail = String(describing: error)
+                    checkpoint.finished = failedAt
+                    checkpoint.updated = failedAt
+                    try? store.saveFlowCheckpoint(checkpoint)
+                    throw error
+                }
+                for archived in result.archivedFiles where !archivedFiles.contains(archived) { archivedFiles.append(archived) }
+
+                let stageSucceeded: Bool
+                switch result.stopReason {
+                case .missionCompleted, .queueEmpty: stageSucceeded = true
+                case .iterationLimit, .saturationLimit:
+                    stageSucceeded = stage.allowIncomplete && (result.records.last?.succeeded ?? true)
+                default: stageSucceeded = false
+                }
+                stageResults.append(FlowStageResult(name: stage.name, result: result, succeeded: stageSucceeded))
+
+                let finishedAt = Date()
+                checkpoint.stages[index].iterations += result.records.count
+                checkpoint.stages[index].stopReason = result.stopReason
+                if let lastID = result.records.last?.id { checkpoint.stages[index].lastRecordID = lastID }
+                checkpoint.stages[index].finished = finishedAt
+                checkpoint.stages[index].status = stageSucceeded ? .completed : .failed
+                checkpoint.archivedFiles = archivedFiles
+                checkpoint.updated = finishedAt
+                if !stageSucceeded {
+                    checkpoint.status = .stopped
+                    checkpoint.detail = "Stage '\(stage.name)' stopped (\(result.stopReason.rawValue))"
+                    checkpoint.finished = finishedAt
+                    try store.saveFlowCheckpoint(checkpoint)
+                    allSucceeded = false
+                    break
+                }
+                try store.saveFlowCheckpoint(checkpoint)
             }
 
-            let stageRequest = RunRequest(
-                directory: request.directory, configuration: stageConfig, dataDirectory: request.dataDirectory,
-                deadline: request.deadline, force: request.force || index > 0,
-                skipChecks: request.skipChecks || (stage.skipChecks ?? false), yolo: request.yolo, verbose: request.verbose)
-            let result = try await executeInternal(
-                stageRequest, harnesses: stage.harness == nil ? harnesses : nil,
-                reviewer: stage.reviewer == nil ? reviewer : nil, missionOverride: missionOverride, onEvent: onEvent,
-                onProgress: onProgress, onOutput: onOutput, onIteration: onIteration)
-            archivedFiles.append(contentsOf: result.archivedFiles)
-
-            let stageSucceeded: Bool
-            switch result.stopReason {
-            case .missionCompleted, .queueEmpty: stageSucceeded = true
-            case .iterationLimit, .saturationLimit:
-                stageSucceeded = stage.allowIncomplete && (result.records.last?.succeeded ?? true)
-            default: stageSucceeded = false
-            }
-            stageResults.append(FlowStageResult(name: stage.name, result: result, succeeded: stageSucceeded))
-            if !stageSucceeded {
-                allSucceeded = false
-                break
-            }
-        }
-
-        var squashResult: SquashResult?
-        var pullRequestURL: String?
-        if allSucceeded, baseConfig.workspace.delivery == .git, repo.isGit, let workingBranch = sharedBranch {
-            switch finalAction {
-            case .none: break
-            case .squash:
-                if let targetBase = sharedBase, let sourceSHA = await repo.refAsync("refs/heads/" + workingBranch),
-                    let targetSHA = await repo.refAsync("refs/heads/" + targetBase),
-                    (try? await repo.gitAsync(["rev-parse", sourceSHA + "^{tree}"]))
-                        != (try? await repo.gitAsync(["rev-parse", targetSHA + "^{tree}"]))
-                {
-                    let deleteBranch = request.deleteBranchOnSquash ?? request.flow.deleteBranchOnSquash
-                    squashResult = try await squash(
-                        at: request.directory, branch: workingBranch, into: targetBase, configuration: baseConfig,
-                        harness: harnesses?.first, useHarness: true, deleteBranch: deleteBranch,
-                        dataDirectory: request.dataDirectory, onProgress: onProgress)
-                    if let squashResult {
-                        onProgress("Squashed \(workingBranch) into \(targetBase) (\(squashResult.commit.prefix(12)))")
+            var squashResult: SquashResult?
+            var pullRequestURL: String?
+            if allSucceeded {
+                checkpoint.currentStageIndex = nil
+                checkpoint.currentStageName = nil
+                if !checkpoint.finalActionCompleted && finalAction != .none {
+                    if ExecutionContext.isCancellationRequested {
+                        allSucceeded = false
+                        let stoppedAt = Date()
+                        checkpoint.status = .stopped
+                        checkpoint.detail = "Cancelled before final action '\(finalAction.rawValue)'"
+                        checkpoint.finished = stoppedAt
+                        checkpoint.updated = stoppedAt
+                        try store.saveFlowCheckpoint(checkpoint)
+                    } else if let deadline = request.deadline, Date() >= deadline {
+                        allSucceeded = false
+                        let stoppedAt = Date()
+                        checkpoint.status = .stopped
+                        checkpoint.detail = "Execution window ended before final action '\(finalAction.rawValue)'"
+                        checkpoint.finished = stoppedAt
+                        checkpoint.updated = stoppedAt
+                        try store.saveFlowCheckpoint(checkpoint)
+                    } else if baseConfig.workspace.delivery == .git, repo.isGit, let workingBranch = sharedBranch {
+                        checkpoint.updated = Date()
+                        try store.saveFlowCheckpoint(checkpoint)
+                        do {
+                            switch finalAction {
+                            case .none: break
+                            case .squash:
+                                if let targetBase = sharedBase,
+                                    let sourceSHA = await repo.refAsync("refs/heads/" + workingBranch),
+                                    let targetSHA = await repo.refAsync("refs/heads/" + targetBase),
+                                    (try? await repo.gitAsync(["rev-parse", sourceSHA + "^{tree}"]))
+                                        != (try? await repo.gitAsync(["rev-parse", targetSHA + "^{tree}"]))
+                                {
+                                    let deleteBranch = request.deleteBranchOnSquash ?? request.flow.deleteBranchOnSquash
+                                    var squashHarness = harnesses?.first
+                                    if squashHarness == nil {
+                                        squashHarness =
+                                            (try? await Harnesses.selectAll(
+                                                configuration: baseConfig, directory: repo.root, yolo: false))?.first
+                                    }
+                                    let squashBudget = min(
+                                        baseConfig.limits.timeoutSeconds, request.deadline?.timeIntervalSinceNow ?? .infinity)
+                                    squashResult = try await squashLocked(
+                                        repo: repo, configuration: baseConfig, sourceBranch: workingBranch,
+                                        targetBranch: targetBase, harness: squashHarness, useHarness: true,
+                                        deleteBranch: deleteBranch, store: store,
+                                        deadline: ProcessInfo.processInfo.systemUptime + max(30, squashBudget),
+                                        onProgress: onProgress)
+                                    if let squashResult {
+                                        onProgress(
+                                            "Squashed \(workingBranch) into \(targetBase) (\(squashResult.commit.prefix(12)))")
+                                        let lastRecord = stageResults.last?.result.records.last
+                                        onEvent(
+                                            ExecutionEvent(
+                                                type: .squashed, sessionID: lastRecord?.sessionID ?? checkpoint.id,
+                                                workspace: repo.root.path, record: lastRecord, outcome: "squashed"))
+                                    }
+                                }
+                            case .push, .pr:
+                                let targetRef = "refs/heads/" + workingBranch
+                                if let commit = await repo.refAsync(targetRef) {
+                                    let timeout = min(
+                                        baseConfig.limits.timeoutSeconds, request.deadline?.timeIntervalSinceNow ?? .infinity)
+                                    let pushed = try await CommandRunner().runAsync(
+                                        "/usr/bin/env",
+                                        [
+                                            "git", "-c", "core.hooksPath=/dev/null", "push", "--", "origin",
+                                            targetRef + ":" + targetRef,
+                                        ], cwd: repo.root, timeout: max(30, timeout), environment: ["GIT_TERMINAL_PROMPT": "0"])
+                                    guard pushed.status == 0 else { throw AgentError.message("Push failed: \(pushed.output)") }
+                                    onProgress("Pushed \(workingBranch) (\(commit.prefix(12)))")
+                                    if finalAction == .pr, let targetBase = sharedBase {
+                                        let body = store.directory.appendingPathComponent(
+                                            "flow-pr-\(UUID().uuidString.lowercased()).md")
+                                        defer { try? FileManager.default.removeItem(at: body) }
+                                        let stageLines = checkpoint.stages.map { "- \($0.name): \($0.iterations) iteration(s)" }
+                                            .joined(separator: "\n")
+                                        try PrivateFiles.writeFile(
+                                            Data(
+                                                "Automated flow `\(request.flow.name)` by \(agent.name).\n\nStages:\n\(stageLines)\n"
+                                                    .utf8), to: body)
+                                        pullRequestURL = try await pullRequests.publish(
+                                            repository: repo, branch: workingBranch, base: targetBase,
+                                            title: "\(agent.name): \(request.flow.name)", bodyFile: body,
+                                            forge: baseConfig.git.forge, timeout: max(30, timeout))
+                                        if let pullRequestURL { onProgress("Pull request: \(pullRequestURL)") }
+                                    }
+                                }
+                            }
+                        } catch {
+                            let failedAt = Date()
+                            checkpoint.status = .stopped
+                            checkpoint.detail = "Final action '\(finalAction.rawValue)' failed: \(error)"
+                            checkpoint.finished = failedAt
+                            checkpoint.updated = failedAt
+                            try? store.saveFlowCheckpoint(checkpoint)
+                            throw error
+                        }
                     }
                 }
-            case .push, .pr:
-                let targetRef = "refs/heads/" + workingBranch
-                if let commit = await repo.refAsync(targetRef) {
-                    let timeout = min(baseConfig.limits.timeoutSeconds, request.deadline?.timeIntervalSinceNow ?? .infinity)
-                    let pushed = try await CommandRunner().runAsync(
-                        "/usr/bin/env",
-                        ["git", "-c", "core.hooksPath=/dev/null", "push", "--", "origin", targetRef + ":" + targetRef],
-                        cwd: repo.root, timeout: max(30, timeout), environment: ["GIT_TERMINAL_PROMPT": "0"])
-                    guard pushed.status == 0 else { throw AgentError.message("Push failed: \(pushed.output)") }
-                    onProgress("Pushed \(workingBranch) (\(commit.prefix(12)))")
-                    if finalAction == .pr, let targetBase = sharedBase {
-                        let body = FileManager.default.temporaryDirectory.appendingPathComponent(
-                            "swag-flow-pr-\(UUID().uuidString.lowercased()).md")
-                        defer { try? FileManager.default.removeItem(at: body) }
-                        let stageLines = stageResults.map { "- \($0.name): \($0.result.records.count) iteration(s)" }.joined(
-                            separator: "\n")
-                        try Data("Automated flow `\(request.flow.name)` by \(agent.name).\n\nStages:\n\(stageLines)\n".utf8)
-                            .write(to: body, options: .atomic)
-                        pullRequestURL = try await pullRequests.publish(
-                            repository: repo, branch: workingBranch, base: targetBase,
-                            title: "\(agent.name): \(request.flow.name)", bodyFile: body, forge: baseConfig.git.forge,
-                            timeout: max(30, timeout))
-                        if let pullRequestURL { onProgress("Pull request: \(pullRequestURL)") }
-                    }
+                if allSucceeded {
+                    let completedAt = Date()
+                    checkpoint.finalActionCompleted = true
+                    if let commit = squashResult?.commit { checkpoint.squashCommit = commit }
+                    if let pullRequestURL { checkpoint.pullRequest = pullRequestURL }
+                    checkpoint.status = .completed
+                    checkpoint.detail = nil
+                    checkpoint.finished = completedAt
+                    checkpoint.updated = completedAt
+                    try store.saveFlowCheckpoint(checkpoint)
                 }
             }
-        }
 
-        return FlowRunResult(
-            flowName: request.flow.name, stages: stageResults, squashResult: squashResult, pullRequest: pullRequestURL,
-            archivedFiles: archivedFiles, succeeded: allSucceeded)
+            return FlowRunResult(
+                flowName: request.flow.name, stages: stageResults, squashResult: squashResult, pullRequest: pullRequestURL,
+                archivedFiles: archivedFiles, succeeded: allSucceeded, checkpoint: checkpoint)
+        }
     }
 }

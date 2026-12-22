@@ -26,6 +26,9 @@ extension AgentCLI {
             configuration = Configuration(agent: agent)
         } else if args.count == 3 && args[1] == "--preset" {
             configuration = try Configuration.preset(args[2], at: directory, agent: agent)
+        } else if args.count > 1 && args[1].hasPrefix("-") && args[1] != "--preset" {
+            throw AgentError.message(
+                "Unknown init option: \(args[1]). Use init or init --preset NAME (auto, swift, rust, go, python, node)")
         } else {
             throw AgentError.message("Use init or init --preset NAME (auto, swift, rust, go, python, node)")
         }
@@ -205,6 +208,7 @@ extension AgentCLI {
             var duration: String?
             var days: String?
             var mission: String?
+            var flow: String?
             var count: Int?
             var mode: ExecutionMode?
             var delivery: Delivery?
@@ -233,7 +237,7 @@ extension AgentCLI {
                 }
                 guard index < args.count else {
                     throw AgentError.message(
-                        "Use schedule add --at HH:MM --duration 4h [--days DAYS] [--mission NAME] [--count N] [--mode MODE] [--delivery DELIVERY] [--action ACTION] [--forge FORGE] [--branch NAME] [--base REV] [--harness NAME] [--reviewer NAME] [--sandbox MODE] [--instructions TEXT] [--yolo] [--skip-checks] [--env-file PATH]"
+                        "Use schedule add --at HH:MM --duration 4h [--days DAYS] [--mission NAME|PATH | --flow NAME|PATH] [--count N] [--mode MODE] [--delivery DELIVERY] [--action ACTION] [--forge FORGE] [--branch NAME] [--base REV] [--harness NAME] [--reviewer NAME] [--sandbox MODE] [--instructions TEXT] [--yolo] [--skip-checks] [--env-file PATH]"
                     )
                 }
                 let value = args[index]
@@ -243,6 +247,7 @@ extension AgentCLI {
                 case "--duration": duration = value
                 case "--days": days = value
                 case "--mission": mission = value
+                case "--flow": flow = value
                 case "--count":
                     guard let parsed = Int(value), parsed > 0 else {
                         throw AgentError.message("--count requires a positive integer")
@@ -289,9 +294,9 @@ extension AgentCLI {
             }
             let schedule = try await scheduler.addAsync(
                 repository: directory, executable: executable, at: at, duration: duration, days: days, mission: mission,
-                count: count, mode: mode, delivery: delivery, harness: harness, envFile: envFile, reviewer: reviewer,
-                sandbox: sandbox, action: action, forge: forge, branch: branch, base: base, instructions: instructions,
-                yolo: yolo, skipChecks: skipChecks)
+                flow: flow, count: count, mode: mode, delivery: delivery, harness: harness, envFile: envFile,
+                reviewer: reviewer, sandbox: sandbox, action: action, forge: forge, branch: branch, base: base,
+                instructions: instructions, yolo: yolo, skipChecks: skipChecks)
             print(
                 "Created \(schedule.id) in \(scheduler.directory.path). Run '\(agent.executableName) schedule install \(schedule.id)' to activate it, or invoke its .sh manually."
             )

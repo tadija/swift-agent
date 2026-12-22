@@ -104,7 +104,7 @@ Every event has `schemaVersion: 2`, `type`, ISO-8601 `timestamp`, `sessionID`, a
 `workspace`. Iteration events also have `iterationID`, `branch`, `harness`, `delivery`,
 `mode`, optional `gitAction`, `outcome`, `terminal`, `checkCount`, `failedCheckCount`, `baselineCheckCount`, and `failedBaselineCheckCount`; `phase`, `taskPath`, and `usage` (for native providers and CLI harnesses reporting token counts)
 appear when applicable. Optional fields are omitted rather than encoded as null.
-Inspection commands (`status`, `history`, `doctor`, `harness`, `mission list`, `task list`, `schedule list`, `schedule status`) also accept `--format json` for scriptable JSON output.
+Inspection and operational commands (`status`, `history`, `doctor`, `harness`, `mission list`, `flow list`, `task list`, `schedule list`, `schedule status`, `clean`, `squash`) also accept `--format json` for scriptable JSON output.
 Consumers should ignore unknown fields and event types.
 
 | Event | Meaning |
@@ -117,6 +117,7 @@ Consumers should ignore unknown fields and event types.
 | `verification_started`, `verification_finished` | Final deterministic checks |
 | `review_started`, `review_finished` | Optional independent evaluation; verdict in outcome |
 | `delivery_finished` | Local or Git delivery succeeded, including accepted unchanged results |
+| `squashed` | Topic branch atomically squashed onto `git.base` on mission completion |
 | `mission_completed` | Verified finite completion, after required delivery |
 | `task_claimed`, `task_resumed`, `task_completed` | Engine-owned queue transitions |
 | `failure` | Failed iteration or run setup; details remain on stderr/in history |
@@ -251,20 +252,31 @@ swag task skip
 
 ## Multi-stage flows
 
-Flows chain multiple bounded stages into one repeatable pipeline, sharing a single working branch across stages and optionally finishing with atomic squash, push, or PR delivery once every stage succeeds:
+Flows chain multiple bounded stages into one repeatable pipeline, holding a single continuous repository lock across every stage and final Git delivery (`squash`, `push`, or `pr`) while persisting lightweight stage checkpoints (`flow.json`) for inspection and `--resume` recovery:
 
 ```sh
 swag flow list
+swag flow status
 swag flow audit > flows/my-audit.json
 swag run --flow audit --branch feature/next --base main
+swag run --flow audit --branch feature/next --base main --count 40
+swag run --flow audit --stage refine --branch feature/next --base main
+swag run --flow audit --resume
+swag run --resume
 swag run --flow plan-and-build --branch feature/csv --base main --instructions "Add CSV export with tests."
 swag run --flow flows/my-audit.json --branch feature/next --base main
 ```
 
+### Flow checkpoints, `--resume`, and `--stage`
+
+Each flow run writes its checkpoint (`flow.json` inside the repository state directory) as stages start, complete, fail, or finalize. Use `swag flow status` (or `swag flow status --format json`, plus the summary shown by `swag status`) to inspect completed, failed, and pending stages, active branch/base, and final delivery state. If a flow stops on a late stage or fails during final `squash`/`push`/`pr` delivery, pass `--resume` (`swag run --flow NAME --resume`, or `swag run --resume` to automatically pick up the saved incomplete flow) to skip already-completed stages, reuse the recorded working branch/base, and finish remaining stages and delivery. Completed flows or flows whose stage list changed must be started fresh without `--resume`. To jump directly into a specific stage without a saved checkpoint (for example, continuing an existing branch at `implement` or `refine`), pass `--stage NAME` alongside `--flow`.
+
 ### Bundled flows
 
-- **`audit`** (`assess` → `implement` → `refine` → `finalize`, `onComplete: "squash"`): runs the `audit` mission to write `AUDIT.md` (automatically archived as `*-initial-AUDIT.md`), implements and checks off every roadmap item in verified commits on the working branch, performs a weak-point refinement pass, deletes `AUDIT.md` (automatically archiving `*-final-AUDIT.md` outside Git), and atomically squashes the clean final diff onto `base` with a structured commit message.
-- **`plan-and-build`** (`plan` → `build`, `onComplete: "squash"`): turns `--instructions` into ordered tasks in `tasks/`, executes the queue in `tasks` mode, and squashes the completed changes onto `base`.
+- **`audit`** (`assess` → `implement` → `refine` → `finalize`, `onComplete: "squash"`): runs the `audit` mission to write `AUDIT.md` (automatically archived as `*-initial-AUDIT.md`), implements and checks off every roadmap item in verified commits on the working branch (default up to 25 iterations), performs a weak-point refinement pass, deletes `AUDIT.md` (automatically archiving `*-final-AUDIT.md` outside Git), and atomically squashes the clean final diff onto `base` with a structured commit message.
+- **`plan-and-build`** (`plan` → `build`, `onComplete: "squash"`): turns `--instructions` into ordered tasks in `tasks/`, executes the queue in `tasks` mode (default up to 25 iterations), and squashes the completed changes onto `base`.
+
+Override stage iteration budgets for any flow via `limits.maxFlowStageIterations` (`1`–`200`) in `swag.json` / `~/.config/swag/config.json` or `--count N` on `swag run --flow` (bounded `allowIncomplete` stages remain capped at their configured `maxIterations`).
 
 ### Custom flows
 

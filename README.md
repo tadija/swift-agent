@@ -40,19 +40,18 @@ workflow mode (`standard`, `io`, `tasks`), multi-stage flow, and delivery target
 (`local` or `git`):
 
 ```sh
-# Missions — inspect, customize, preview, or scaffold workspace config.
+# Setup & missions — scaffold workspace config, inspect/customize missions, or preview the prompt.
+swag init --preset auto
 swag mission list
 swag mission audit
-swag mission code-review > mission.md
-swag run --prompt mission.md --instructions "Focus on error handling." --count 3
+swag mission code-review > review.md
+swag run --mission review.md --instructions "Focus on error handling." --count 3
 swag config --prompt
-swag init --preset auto
 
 # Delivery & Git — commit on a branch, open a PR, or squash onto base.
 swag run --mission boy-scout --delivery git --branch improvements/core --identity git --count 3 --yolo
 swag run --mission code-review --delivery git --action pr --forge auto --count 3
-swag run --mission boy-scout --delivery git --action squash --branch feature/cleanup --base main --count 5
-swag squash --branch feature/cleanup --into main
+swag run --mission audit --delivery git --action squash --branch feature/audit --base main
 
 # Tasks mode — plan an idea into Markdown tasks and work through the queue.
 swag run --mission planning --instructions "Add CSV export with tests."
@@ -66,11 +65,12 @@ swag flow audit > flows/my-audit.json
 swag run --flow audit --branch feature/next --base main
 swag run --flow plan-and-build --branch feature/csv --base main --instructions "Add CSV export with tests."
 
-# IO mode, rotation with review, sandboxing, JSONL events, and schedules.
+# IO mode, native providers, harness rotation, review, sandboxing, and schedules.
 swag run --mission release-notes --mode io --count 5
-swag run --mission code-review --count 6 --harness codex,claude --reviewer agy
-swag run --mission boy-scout --sandbox workspace --format jsonl
-swag schedule add --at 02:00 --days weekdays --duration 2h --mission boy-scout --count 5
+swag run --mission translation --mode io --harness gemini --gemini-model gemini-2.5-pro
+swag run --mission data-extraction --mode io --harness codex,claude --reviewer agy --format jsonl
+swag run --mission boy-scout --sandbox strict --stream --verbose --count 5
+swag schedule add --at 02:00 --days weekdays --duration 2h --mission boy-scout --count 5 --sandbox workspace
 swag schedule install <schedule-id>
 ```
 
@@ -96,7 +96,7 @@ See [build tooling](Docs/BuildTooling.md), [templates](Docs/Templates.md), and
 [Boy Scout Agent](https://github.com/tadija/boy-scout-agent) for a complete product,
 or check the [API guide](Docs/API.md) to embed `SwiftAgentKit` directly in your Swift app.
 
-[Documentation](Docs/README.md) · [Configuration](Docs/Configuration.md) · [Specification](Docs/Specs.md) · [Testing](Docs/Tests.md)
+[Documentation](Docs/README.md) · [Configuration](Docs/Configuration.md) · [Specification](Docs/Specs.md) · [Testing](Docs/Tests.md) · [Onboarding](Docs/Onboarding.md) · [Security](Docs/Security.md)
 
 ---
 

@@ -5,6 +5,11 @@ enum NativeToolLoop {
     static let systemPrompt =
         "You are a workspace agent in a tool-calling loop. Follow the supplied execution contract and mission. Use the supplied tools to inspect and edit the workspace. Tool errors are recoverable: correct the arguments and retry. Finish with a concise explanation after completing your work. Use run_command for Git inspection, builds, and tests. The orchestrator also runs baseline and final verification independently."
 
+    static let toolFreeSystemPrompt =
+        "Follow the supplied instructions directly and output only the requested response. Do not attempt to invoke tools or run commands."
+
+    static func systemPrompt(allowTools: Bool) -> String { allowTools ? systemPrompt : toolFreeSystemPrompt }
+
     static let readOnlyTools: Set<String> = ["list_files", "read_file", "search"]
 
     struct ToolCall: Sendable {
@@ -297,7 +302,7 @@ enum NativeToolLoop {
     static func run(
         provider: String, prompt: String, cwd: URL, timeout: TimeInterval, maxTurns: Int, contextLength: Int,
         configuration: Configuration, includeSystemMessageInHistory: Bool = true,
-        initialUserMessage: [String: JSONValue]? = nil,
+        initialUserMessage: [String: JSONValue]? = nil, allowTools: Bool = ExecutionContext.allowNativeTools,
         sendTurn: (_ messages: [[String: JSONValue]], _ tools: [WorkspaceToolSchema], _ remaining: TimeInterval) async throws ->
             TurnResponse, formatToolResults: (_ results: [(call: ToolCall, output: String)]) -> [[String: JSONValue]]
     ) async throws -> CommandResult {
@@ -305,9 +310,13 @@ enum NativeToolLoop {
         let tools = WorkspaceTools(
             root: cwd, protectedPaths: configuration.workspace.protectedPaths, deadline: deadline,
             mode: configuration.workspace.mode)
+        let activeTools = allowTools ? tools.schemas : []
+        let activeMaxTurns = allowTools ? maxTurns : 1
+        let activeSystemPrompt = systemPrompt(allowTools: allowTools)
         let firstUser = initialUserMessage ?? ["role": "user", "content": .string(prompt)]
         var messages: [[String: JSONValue]] =
-            includeSystemMessageInHistory ? [["role": "system", "content": .string(systemPrompt)], firstUser] : [firstUser]
+            includeSystemMessageInHistory
+            ? [["role": "system", "content": .string(activeSystemPrompt)], firstUser] : [firstUser]
         var totalInputTokens = 0
         var totalOutputTokens = 0
         var totalCachedInputTokens = 0
@@ -319,11 +328,11 @@ enum NativeToolLoop {
                 cachedInputTokens: totalCachedInputTokens > 0 ? totalCachedInputTokens : nil)
         }
         do {
-            for _ in 0..<maxTurns {
+            for _ in 0..<activeMaxTurns {
                 try tools.checkBudget()
                 let payloadMessages = compactMessages(messages, contextLength: contextLength)
                 let turn = try await sendTurn(
-                    payloadMessages, tools.schemas, max(0.001, deadline - ProcessInfo.processInfo.systemUptime))
+                    payloadMessages, activeTools, max(0.001, deadline - ProcessInfo.processInfo.systemUptime))
                 try tools.checkBudget()
                 turns += 1
                 totalInputTokens += turn.inputTokens ?? 0
@@ -334,6 +343,9 @@ enum NativeToolLoop {
                 if let text = turn.content, !text.isEmpty {
                     transcriptLines.append("Assistant: \(text)")
                     if !text.hasSuffix("\n") { ExecutionContext.onOutput?("\n") }
+                }
+                if !allowTools && !turn.toolCalls.isEmpty {
+                    throw AgentError.message("\(provider) attempted a tool call while tools are disabled")
                 }
                 if turn.toolCalls.isEmpty {
                     guard let content = turn.content, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {

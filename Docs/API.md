@@ -45,15 +45,15 @@ print(result.stopReason, result.records.count)
 
 Use `Configuration(agent: agent)` for defaults without loading files. Create or
 load configuration with the same agent to apply its identity and stop defaults.
-`Runner.run` executes one iteration; `execute` executes a bounded sequence.
-`Runner.prompt`, `status`, `history`, `pruneHistory`, `clean` / `cleanAsync`, and `stop` provide repository operations.
+`Runner.run` executes one iteration; `execute` executes a bounded sequence; `executeFlow` runs a multi-stage `Flow`.
+`Runner.prompt`, `status`, `history`, `record` / `recordAsync`, `log` / `logAsync`, `pruneHistory`, `clean` / `cleanAsync`, `squash`, and `stop` provide repository operations.
 `Workspace.open(at:)` and `Scheduler` (`statusAsync`, `installAsync`, `uninstallAsync`, `removeAsync`) provide non-blocking async alternatives for Swift Concurrency callers.
 `Record` and `Check` report results, including session identity, harness, delivery,
 outcome, phase timings, destination checkout, and pull-request URL.
 `Record.succeeded` recognizes local changes, commits, pushes, PRs, and no-op results.
 
 Implement `HarnessAdapter` for a custom harness, or use `Harnesses` for built-in
-CLI integrations and Ollama. `CommandRunner` and `CommandResult` provide bounded
+CLI integrations and native providers (`Ollama`, `OpenAI`, `Anthropic`, `Gemini`). `CommandRunner` and `CommandResult` provide bounded
 subprocess execution. Errors use `AgentError`.
 
 `Runner` is `Sendable` and its execution methods (`run`, `execute`) are `async throws`. Call `start(_:)` for a `Sendable` `RunSession` handle that can be shared for observation and cancellation (preserving custom `pullRequestProvider` injections).
@@ -121,7 +121,9 @@ See [source updater lifecycle and trust boundary](SourceUpdates.md).
 ## Workspace APIs
 
 `Workspace(at:)` accepts ordinary directories and Git checkouts; `isGit` reports
-capabilities. Load configuration with `Configuration.load(workspace:)` and resolve
+capabilities. Load configuration with `Configuration.load(workspace:)` (pass `includeWorkspaceConfig: false`
+to ignore repository-local `swag.json`, or `requireTrustedWorkspaceConfig: true` to fail closed on sensitive
+workspace overrides), inspect sensitive repository-local settings with `Configuration.workspaceConfigRisks(workspace:agent:)` (`[WorkspaceConfigRisk]`), and resolve
 mission text, completion criteria, and provenance together with
 `configuration.resolvedMission(workspace:agent:)`. The text-only `mission` method
 uses this same resolver.
@@ -145,8 +147,8 @@ Set `configuration.mission.name`, `configuration.mission.completionCriteria`, or
 `Runner.execute(_:)` selects configured adapters;
 supply `harnesses:` for an explicit, ordered collection of adapters.
 `Record.outcome` is a typed `Record.Outcome` enum; `Record.succeeded`
-includes `.completed`, and `Record.usage` reports `TokenUsage` (`inputTokens`, `outputTokens`, `turns`) for native providers (`Ollama`, `OpenAI`, `Anthropic`) and CLI harnesses that emit token usage.
-Completion does not set `terminal`, which continues to indicate an operational stop. `Scheduler.status(id:)` returns typed `ScheduleStatus` snapshots and `Scheduler.logs(id:tail:)` reads bounded schedule logs.
+includes `.completed`, and `Record.usage` reports `TokenUsage` (`inputTokens`, `outputTokens`, `turns`, and optional `cachedInputTokens`) for native providers (`Ollama`, `OpenAI`, `Anthropic`, `Gemini`) and CLI harnesses that emit token usage.
+Completion does not set `terminal`, which continues to indicate an operational stop. `Runner.record(id:at:dataDirectory:)` / `recordAsync` and `Runner.log(for:at:dataDirectory:)` / `logAsync` inspect saved iteration records and transcripts (`swag logs`), `Runner.clean(at:dataDirectory:dryRun:)` / `cleanAsync` returns a `CleanupReport` (`swag clean`), and `Scheduler.status(id:)` returns typed `ScheduleStatus` snapshots while `Scheduler.logs(id:tail:)` reads bounded schedule logs.
 
 ## Product CLI help
 
@@ -207,6 +209,21 @@ continues to display the full shared reference. Without an overview, top-level h
 continues to display that full reference. The update command is shown only when
 source updates are configured.
 
+
+## Flows and atomic squash
+
+`Flows.bundled`, `Flows.load(at:origin:)`, `Flows.discover(workspace:agent:userDirectory:)`, and `Flows.named(_:workspace:agent:userDirectory:)` resolve `Flow` pipelines (composed of `FlowStage` entries and a `FlowFinalAction`: `.none`, `.squash`, `.push`, or `.pr`) using `workspace > user > bundled` precedence.
+Run a flow programmatically with `Runner.executeFlow(_:harnesses:reviewer:onEvent:onStageStart:onProgress:onOutput:onIteration:)`, passing a `FlowRunRequest` (with optional `resume: true` to continue from a saved checkpoint) and receiving a `FlowRunResult` containing per-stage `FlowStageResult` values, optional `SquashResult`, optional PR URL, archived `AUDIT.md` paths, and the persisted `FlowCheckpoint`.
+`Runner.executeFlow` holds a single continuous repository lock across all stages and final delivery (`squash`/`push`/`pr`), and `Runner.flowStatus(at:dataDirectory:)` / `flowStatusAsync` inspect the saved `FlowCheckpoint` (including per-stage `FlowStageCheckpoint` progress).
+
+```swift
+let workspace = try await Workspace.open(at: directory)
+let flow = try Flows.named("audit", workspace: workspace)
+let flowResult = try await Runner().executeFlow(FlowRunRequest(directory: directory, flow: flow))
+print(flowResult.succeeded, flowResult.squashResult?.commit ?? "none")
+```
+
+To squash a topic branch onto a base branch directly (matching `swag squash` and `GitAction.squash`), call `Runner.squash(at:branch:into:message:configuration:harness:useHarness:deleteBranch:dataDirectory:onProgress:)`, which returns a `SquashResult` with the resulting commit SHA, message, and branch status.
 
 ## Product template catalogs
 

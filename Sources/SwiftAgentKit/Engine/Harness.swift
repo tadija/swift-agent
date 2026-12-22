@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public protocol HarnessAdapter: Sendable {
     var name: String { get }
@@ -29,19 +30,21 @@ struct CommandAdapter: HarnessAdapter {
     let helpArguments: [String]?
     let requiredFlags: [String]?
     let capturesFinalMessage: Bool
+    let parsesStreamJSON: Bool
     let isCustom: Bool
     let largePromptFallback: LargePromptFallback?
     let argvPromptByteLimit: Int
     init(
         name: String, arguments: [String], helpArguments: [String]? = nil, requiredFlags: [String]? = nil,
-        capturesFinalMessage: Bool = false, isCustom: Bool = false, largePromptFallback: LargePromptFallback? = nil,
-        argvPromptByteLimit: Int = CommandAdapter.defaultArgvPromptByteLimit
+        capturesFinalMessage: Bool = false, parsesStreamJSON: Bool = false, isCustom: Bool = false,
+        largePromptFallback: LargePromptFallback? = nil, argvPromptByteLimit: Int = CommandAdapter.defaultArgvPromptByteLimit
     ) {
         self.name = name
         self.arguments = arguments
         self.helpArguments = helpArguments
         self.requiredFlags = requiredFlags
         self.capturesFinalMessage = capturesFinalMessage
+        self.parsesStreamJSON = parsesStreamJSON
         self.isCustom = isCustom
         self.largePromptFallback = largePromptFallback
         self.argvPromptByteLimit = argvPromptByteLimit
@@ -75,40 +78,29 @@ struct CommandAdapter: HarnessAdapter {
         let usesPromptFile = activeArguments.contains { $0.contains("{prompt_file}") }
         let usesStdinSentinel = activeArguments.contains("{stdin}")
 
-        let containerStage: URL?
-        if isContainer && (capturesFinalMessage || usesPromptFile) {
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("swag-container-" + UUID().uuidString)
-            try FileManager.default.createDirectory(
-                at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            containerStage = dir
+        let invocationStage: URL?
+        if capturesFinalMessage || usesPromptFile {
+            invocationStage = try PrivateFiles.createDirectory(prefix: "swag-harness")
         } else {
-            containerStage = nil
+            invocationStage = nil
         }
-        defer { if let containerStage { try? FileManager.default.removeItem(at: containerStage) } }
+        defer { if let invocationStage { try? FileManager.default.removeItem(at: invocationStage) } }
 
         let message: URL?
-        if capturesFinalMessage {
-            let base = containerStage ?? FileManager.default.temporaryDirectory
-            message = base.appendingPathComponent("swag-" + name + "-" + UUID().uuidString)
+        if capturesFinalMessage, let invocationStage {
+            message = invocationStage.appendingPathComponent("swag-" + name + "-" + UUID().uuidString)
         } else {
             message = nil
         }
-        defer { if let message { try? FileManager.default.removeItem(at: message) } }
 
         let promptFile: URL?
-        if usesPromptFile {
-            let base = containerStage ?? FileManager.default.temporaryDirectory
-            let url = base.appendingPathComponent("swag-prompt-" + UUID().uuidString + ".md")
-            guard FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
-                throw AgentError.message("Cannot create temporary prompt file")
-            }
-            try Data(prompt.utf8).write(to: url, options: .atomic)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        if usesPromptFile, let invocationStage {
+            let url = invocationStage.appendingPathComponent("swag-prompt-" + UUID().uuidString + ".md")
+            try PrivateFiles.writeFile(Data(prompt.utf8), to: url)
             promptFile = url
         } else {
             promptFile = nil
         }
-        defer { if let promptFile { try? FileManager.default.removeItem(at: promptFile) } }
 
         let stdinData: Data?
         switch activeFallback {
@@ -130,18 +122,33 @@ struct CommandAdapter: HarnessAdapter {
                 return value
             }.joined(separator: prompt)
         }
-        let extraWritable = message.map { [$0.deletingLastPathComponent()] } ?? []
-        let containerMounts = containerStage.map { [($0, "/swag-io")] } ?? []
+        let extraWritable: [URL] = (capturesFinalMessage ? invocationStage.map { [$0] } : nil) ?? []
+        let extraReadable: [URL] = (!capturesFinalMessage && usesPromptFile ? invocationStage.map { [$0] } : nil) ?? []
+        let containerMounts: [(host: URL, container: String)] =
+            (isContainer ? invocationStage.map { [($0, "/swag-io")] } : nil) ?? []
+        let usesStreamJSON: Bool
+        if case .streamJSON = activeFallback { usesStreamJSON = true } else { usesStreamJSON = parsesStreamJSON }
         let wrapped = try Sandbox.wrap(
             executable: "/usr/bin/env", arguments: expanded, mode: ExecutionContext.sandboxMode, workspace: cwd,
-            extraWritablePaths: extraWritable, containerMounts: containerMounts)
-        let result = try await CommandRunner().runAsync(
-            wrapped.executable, wrapped.arguments, cwd: cwd, timeout: timeout, streamOutput: true, stdinData: stdinData)
+            extraWritablePaths: extraWritable, extraReadablePaths: extraReadable, containerMounts: containerMounts)
+        let result: CommandResult
+        if usesStreamJSON, let upstreamOutput = ExecutionContext.onOutput {
+            let filter = Self.makeStreamJSONOutputFilter(forwardingTo: upstreamOutput)
+            result = try await ExecutionContext.$onOutput.withValue(filter.receive) {
+                try await CommandRunner().runAsync(
+                    wrapped.executable, wrapped.arguments, cwd: cwd, timeout: timeout, streamOutput: true, stdinData: stdinData)
+            }
+            filter.flush()
+        } else {
+            result = try await CommandRunner().runAsync(
+                wrapped.executable, wrapped.arguments, cwd: cwd, timeout: timeout, streamOutput: true, stdinData: stdinData)
+        }
         let usage = result.usage ?? Self.parseUsage(from: result.stdout, stderr: result.stderr)
-        if case .streamJSON = activeFallback, let decoded = Self.parseStreamJSONResponse(from: result.stdout) {
+        if result.status == 0, usesStreamJSON, let decoded = Self.parseStreamJSON(from: result.stdout) {
             return CommandResult(
-                status: result.status, output: decoded, stdout: decoded, stderr: result.stderr, timedOut: result.timedOut,
-                outputTruncated: result.outputTruncated, outputIsUTF8: result.outputIsUTF8, usage: usage)
+                status: result.status, output: decoded.finalResponse, stdout: decoded.finalResponse, stderr: result.stderr,
+                timedOut: result.timedOut, outputTruncated: result.outputTruncated, outputIsUTF8: result.outputIsUTF8,
+                usage: usage, transcript: decoded.transcript)
         }
         guard let message, let final = try? String(contentsOf: message, encoding: .utf8) else {
             return CommandResult(
@@ -160,19 +167,95 @@ struct CommandAdapter: HarnessAdapter {
         return data
     }
 
-    /// Extract the final response text from `agy --output-format stream-json` NDJSON output.
-    static func parseStreamJSONResponse(from stdout: String) -> String? {
-        for line in stdout.split(separator: "\n").reversed() {
+    private final class StreamJSONOutputFilter: Sendable {
+        private let buffer = Mutex("")
+        private let upstream: @Sendable (String) -> Void
+
+        init(upstream: @escaping @Sendable (String) -> Void) { self.upstream = upstream }
+
+        func receive(_ chunk: String) {
+            let lines: [String] = buffer.withLock { pending in
+                pending.append(chunk)
+                var completed: [String] = []
+                while let newline = pending.firstIndex(of: "\n") {
+                    completed.append(String(pending[..<newline]))
+                    pending.removeSubrange(...newline)
+                }
+                return completed
+            }
+            for line in lines { emit(line: line, trailingNewline: true) }
+        }
+
+        func flush() {
+            let remaining = buffer.withLock { pending -> String in
+                let value = pending
+                pending.removeAll(keepingCapacity: false)
+                return value
+            }
+            if !remaining.isEmpty { emit(line: remaining, trailingNewline: false) }
+        }
+
+        private func emit(line: String, trailingNewline: Bool) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("{"), let obj = try? JSONValue.decodeObject(from: Data(trimmed.utf8)),
+                let event = obj["event"]?.stringValue
+            {
+                if event == "step_update", let step = obj["step_update"]?.objectValue,
+                    step["step_type"]?.stringValue == "agent_response", let delta = step["text_delta"]?.stringValue,
+                    !delta.isEmpty
+                {
+                    upstream(delta)
+                }
+                return
+            }
+            if !line.isEmpty { upstream(trailingNewline ? line + "\n" : line) }
+        }
+    }
+
+    private static func makeStreamJSONOutputFilter(
+        forwardingTo upstream: @escaping @Sendable (String) -> Void
+    ) -> StreamJSONOutputFilter { StreamJSONOutputFilter(upstream: upstream) }
+
+    /// Extract the final response and full readable transcript from `agy --output-format stream-json` NDJSON output.
+    /// When multiple `agent_response` steps are present, returns the last non-empty step as `finalResponse` so
+    /// intermediate tool-turn narration does not pollute commit subjects or completion detection.
+    static func parseStreamJSON(from stdout: String) -> (finalResponse: String, transcript: String)? {
+        var stepOrder: [Int] = []
+        var stepTexts: [Int: String] = [:]
+        var resultResponse: String?
+        for line in stdout.split(separator: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed.hasPrefix("{"), let obj = try? JSONValue.decodeObject(from: Data(trimmed.utf8)) else { continue }
-            if obj["event"]?.stringValue == "result", let result = obj["result"]?.objectValue,
-                let response = result["response"]?.stringValue
-            {
-                return response
+            switch obj["event"]?.stringValue {
+            case "step_update":
+                guard let step = obj["step_update"]?.objectValue, step["step_type"]?.stringValue == "agent_response",
+                    let stepIndex = step["step_index"]?.intValue, let delta = step["text_delta"]?.stringValue
+                else { continue }
+                if stepTexts[stepIndex] == nil { stepOrder.append(stepIndex) }
+                stepTexts[stepIndex, default: ""].append(delta)
+            case "result":
+                if let result = obj["result"]?.objectValue, let response = result["response"]?.stringValue {
+                    resultResponse = response
+                }
+            default: break
             }
         }
+        let nonEmptySteps = stepOrder.sorted().compactMap { index -> String? in
+            guard let text = stepTexts[index], !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return text
+        }
+        if let lastStep = nonEmptySteps.last {
+            let transcript =
+                (resultResponse.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 })
+                ?? nonEmptySteps.joined(separator: "\n")
+            return (finalResponse: lastStep, transcript: transcript)
+        }
+        if let resultResponse { return (finalResponse: resultResponse, transcript: resultResponse) }
         return nil
     }
+
+    /// Extract the final response text from `agy --output-format stream-json` NDJSON output.
+    static func parseStreamJSONResponse(from stdout: String) -> String? { parseStreamJSON(from: stdout)?.finalResponse }
 
     /// Best-effort extraction of token usage from JSON or summary lines emitted by CLI harnesses.
     static func parseUsage(from stdout: String, stderr: String = "") -> TokenUsage? {
@@ -183,8 +266,8 @@ struct CommandAdapter: HarnessAdapter {
             let output = source["output_tokens"]?.intValue ?? source["completion_tokens"]?.intValue
             guard input != nil || output != nil else { return nil }
             let cached =
-                source["cache_read_input_tokens"]?.intValue ?? source["cached_input_tokens"]?.intValue
-                ?? source["prompt_tokens_details"]?["cached_tokens"]?.intValue
+                source["cache_read_input_tokens"]?.intValue ?? source["cached_input_tokens"]?.intValue ?? source[
+                    "cache_read_tokens"]?.intValue ?? source["prompt_tokens_details"]?["cached_tokens"]?.intValue
             let turns = container["num_turns"]?.intValue ?? container["turns"]?.intValue ?? 1
             return TokenUsage(
                 inputTokens: input ?? 0, outputTokens: output ?? 0, turns: max(1, turns), cachedInputTokens: cached)
@@ -279,8 +362,10 @@ public enum Harnesses {
                         "--file", "{prompt_file}", "Follow all instructions in the attached prompt file.",
                     ])),
             CommandAdapter(
-                name: "agy", arguments: ["agy"] + agyModeFlags + extra("agy") + ["--print", "{prompt}"],
-                requiredFlags: agyModeFlags.filter { $0.hasPrefix("--") } + ["--print"],
+                name: "agy",
+                arguments: ["agy"] + agyModeFlags + extra("agy") + ["--output-format", "stream-json", "--print", "{prompt}"],
+                requiredFlags: agyModeFlags.filter { $0.hasPrefix("--") } + ["--output-format", "--print"],
+                parsesStreamJSON: true,
                 largePromptFallback: .streamJSON(
                     ["agy"] + agyModeFlags + extra("agy") + ["--input-format", "stream-json", "--output-format", "stream-json"])
             ),
@@ -295,6 +380,10 @@ public enum Harnesses {
     /// Preferred built-in CLI harnesses rotated automatically when `executor` is unset.
     static let defaultAutoDetectOrder = ["codex", "claude", "agy"]
 
+    /// Error reported when automatic harness discovery finds no installed CLI or configured provider.
+    static let unavailableHarnessMessage =
+        "Install Codex, Claude Code, Pi, OpenCode, Antigravity or Copilot, or configure Ollama, OpenAI, Anthropic, Gemini or a custom harness"
+
     /// Ordered selection; detection of every adapter occurs before session execution.
     public static func selectAll(
         configuration: Configuration, directory: URL, yolo: Bool = false
@@ -303,11 +392,7 @@ public enum Harnesses {
         guard let names = configuration.executor else {
             let adapters = builtins(yolo: yolo, configuration: configuration)
             let selected = await selectDefaultAvailable(from: adapters, directory: directory)
-            guard !selected.isEmpty else {
-                throw AgentError.message(
-                    "Install Codex, Claude Code, Pi, OpenCode, Antigravity or Copilot, or configure Ollama, OpenAI, Anthropic, Gemini or a custom harness"
-                )
-            }
+            guard !selected.isEmpty else { throw AgentError.message(unavailableHarnessMessage) }
             return selected
         }
         var selected: [any HarnessAdapter] = []
@@ -358,9 +443,7 @@ public enum Harnesses {
         }
         let ordered = prioritizedAdapters(from: adapters)
         if let adapter = await selectFirstAvailable(from: ordered, directory: directory) { return adapter }
-        throw AgentError.message(
-            "Install Codex, Claude Code, Pi, OpenCode, Antigravity or Copilot, or configure Ollama, OpenAI, Anthropic or a custom harness"
-        )
+        throw AgentError.message(unavailableHarnessMessage)
     }
 
     private static func prioritizedAdapters(

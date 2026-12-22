@@ -181,4 +181,46 @@ final class ProcessTests: XCTestCase {
         XCTAssertEqual(result.status, 0)
         XCTAssertEqual(streamed.withLock { $0 }, chunk)
     }
+
+    func testPrivateFilesEnforcesStrictPermissionsAndRejectsExistingOrSymlinkTargets() throws {
+        let nestedParent = directory.appendingPathComponent("missing-parent/sub")
+        let privateDir = try PrivateFiles.createDirectory(prefix: "swag-private", in: nestedParent)
+        let dirAttrs = try FileManager.default.attributesOfItem(atPath: privateDir.path)
+        XCTAssertEqual((dirAttrs[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+
+        let payload = Data("sensitive prompt payload\n".utf8)
+        let file = privateDir.appendingPathComponent("prompt.md")
+        try PrivateFiles.writeFile(payload, to: file)
+        XCTAssertEqual(try Data(contentsOf: file), payload)
+        let fileAttrs = try FileManager.default.attributesOfItem(atPath: file.path)
+        XCTAssertEqual((fileAttrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+
+        let emptyFile = privateDir.appendingPathComponent("empty")
+        try PrivateFiles.writeFile(Data(), to: emptyFile)
+        XCTAssertEqual(try Data(contentsOf: emptyFile), Data())
+        let emptyAttrs = try FileManager.default.attributesOfItem(atPath: emptyFile.path)
+        XCTAssertEqual((emptyAttrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+
+        XCTAssertThrowsError(try PrivateFiles.writeFile(Data("overwrite".utf8), to: file))
+
+        let linkTarget = privateDir.appendingPathComponent("dangling-target")
+        let symlink = privateDir.appendingPathComponent("symlink-file")
+        try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: linkTarget)
+        XCTAssertThrowsError(try PrivateFiles.writeFile(Data("through-link".utf8), to: symlink))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: linkTarget.path))
+    }
+
+    func testCommandRunnerUnlinksStdinFileBeforeChildExecutes() async throws {
+        let payload = Data("ephemeral stdin bytes".utf8)
+        let script = "cat"
+        let syncResult = try commands.run("/bin/sh", ["-c", script], cwd: directory, stdinData: payload)
+        XCTAssertEqual(syncResult.status, 0)
+        XCTAssertEqual(syncResult.stdout, "ephemeral stdin bytes")
+
+        let emptyResult = try await commands.runAsync("/bin/sh", ["-c", script], cwd: directory, stdinData: Data())
+        XCTAssertEqual(emptyResult.status, 0)
+        XCTAssertEqual(emptyResult.stdout, "")
+
+        XCTAssertThrowsError(try commands.run("/nonexistent-swag-binary-check", [], cwd: directory, stdinData: payload))
+    }
 }

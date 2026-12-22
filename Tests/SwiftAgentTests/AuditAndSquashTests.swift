@@ -178,4 +178,227 @@ final class AuditAndSquashTests: XCTestCase {
             XCTFail("Expected diverged target branch error")
         } catch { XCTAssertTrue(String(describing: error).contains("diverged")) }
     }
+
+    private func makeFeatureBranch(
+        at root: URL, name: String, filename: String = "change.txt", content: String = "updated\n"
+    ) throws {
+        let workspace = try Workspace(at: root)
+        _ = try workspace.git(["checkout", "-q", "-b", name])
+        try Data(content.utf8).write(to: root.appendingPathComponent(filename))
+        _ = try workspace.git(["add", "."])
+        _ = try workspace.git(["commit", "-qm", "Add \(filename)"])
+        _ = try workspace.git(["checkout", "-q", "main"])
+    }
+
+    func testSquashPropagatesRuntimeContextAndDisablesNativeTools() async throws {
+        let (root, data, _) = try makeRepo()
+        try makeFeatureBranch(at: root, name: "feature/ctx")
+
+        final class ContextCapturingHarness: HarnessAdapter, @unchecked Sendable {
+            let name = "capturing"
+            var observedMode: SandboxMode?
+            var observedEnv: [String] = []
+            var observedWritable: [String] = []
+            var observedMemory: String?
+            var observedCPUs: String?
+            var observedStopFile: URL?
+            var observedAllowNativeTools: Bool?
+
+            func detect(in directory: URL) async throws {}
+            func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult {
+                observedMode = ExecutionContext.sandboxMode
+                observedEnv = ExecutionContext.sandboxEnv
+                observedWritable = ExecutionContext.sandboxWritablePaths
+                observedMemory = ExecutionContext.sandboxMemory
+                observedCPUs = ExecutionContext.sandboxCPUs
+                observedStopFile = ExecutionContext.stopFile
+                observedAllowNativeTools = ExecutionContext.allowNativeTools
+                return CommandResult(status: 0, output: "Propagate sandbox context during squash", timedOut: false)
+            }
+        }
+
+        var config = Configuration(agent: .generic)
+        config.workspace.sandbox = .strict
+        config.workspace.sandboxEnv = ["ALLOWED_ENV_VAR"]
+        config.workspace.sandboxWritablePaths = ["~/.cache/swiftpm"]
+        config.workspace.sandboxMemory = "2g"
+        config.workspace.sandboxCPUs = "1.5"
+
+        let harness = ContextCapturingHarness()
+        let result = try await Runner(agent: .generic).squash(
+            at: root, branch: "feature/ctx", into: "main", configuration: config, harness: harness, dataDirectory: data)
+
+        XCTAssertEqual(harness.observedMode, .strict)
+        XCTAssertEqual(harness.observedEnv, ["ALLOWED_ENV_VAR"])
+        XCTAssertEqual(harness.observedWritable, ["~/.cache/swiftpm"])
+        XCTAssertEqual(harness.observedMemory, "2g")
+        XCTAssertEqual(harness.observedCPUs, "1.5")
+        XCTAssertNotNil(harness.observedStopFile)
+        XCTAssertEqual(harness.observedAllowNativeTools, false)
+        XCTAssertEqual(result.message, "Propagate sandbox context during squash")
+        XCTAssertEqual(ExecutionContext.sandboxMode, .off)
+        XCTAssertTrue(ExecutionContext.allowNativeTools)
+    }
+
+    #if os(macOS)
+        func testSquashExecutesCommandAdapterInsideSandbox() async throws {
+            let (root, data, _) = try makeRepo()
+            try makeFeatureBranch(at: root, name: "feature/cli-sandbox")
+
+            var config = Configuration(agent: .generic)
+            config.workspace.sandbox = .workspace
+            config.executor = ["summarizer"]
+            config.tools["summarizer"] = ["/bin/sh", "-c", "printf 'Summarize feature changes\\n'", "--", "{prompt}"]
+
+            let result = try await Runner(agent: .generic).squash(
+                at: root, branch: "feature/cli-sandbox", into: "main", configuration: config, dataDirectory: data)
+            XCTAssertEqual(result.message, "Summarize feature changes")
+        }
+    #endif
+
+    func testSquashUsesToolFreeCompletionForAllNativeProviders() async throws {
+        let providers: [(String, (Configuration, @escaping @Sendable ([String: JSONValue]) -> Void) -> any HarnessAdapter)] = [
+            (
+                "ollama",
+                { config, capture in
+                    var adapter = OllamaAdapter(configuration: config)
+                    adapter.request = { _, body, _ in
+                        capture(body)
+                        return [
+                            "done": .bool(true),
+                            "message": .object([
+                                "role": "assistant", "content": "Add ollama change\n\nSummary:\n- Add change file",
+                            ]),
+                        ]
+                    }
+                    return adapter
+                }
+            ),
+            (
+                "openai",
+                { config, capture in
+                    var adapter = OpenAIAdapter(configuration: config)
+                    adapter.request = { _, body, _ in
+                        capture(body)
+                        return [
+                            "choices": .array([
+                                .object([
+                                    "message": .object([
+                                        "role": "assistant", "content": "Add openai change\n\nSummary:\n- Add change file",
+                                    ])
+                                ])
+                            ])
+                        ]
+                    }
+                    return adapter
+                }
+            ),
+            (
+                "anthropic",
+                { config, capture in
+                    var adapter = AnthropicAdapter(configuration: config)
+                    adapter.request = { _, body, _ in
+                        capture(body)
+                        return [
+                            "content": .array([
+                                .object(["type": "text", "text": "Add anthropic change\n\nSummary:\n- Add change file"])
+                            ])
+                        ]
+                    }
+                    return adapter
+                }
+            ),
+            (
+                "gemini",
+                { config, capture in
+                    var adapter = GeminiAdapter(configuration: config)
+                    adapter.request = { _, body, _ in
+                        capture(body)
+                        return [
+                            "candidates": .array([
+                                .object([
+                                    "content": .object([
+                                        "role": "model",
+                                        "parts": .array([.object(["text": "Add gemini change\n\nSummary:\n- Add change file"])]
+                                        ),
+                                    ])
+                                ])
+                            ])
+                        ]
+                    }
+                    return adapter
+                }
+            ),
+        ]
+
+        final class CapturedBody: @unchecked Sendable { var value: [String: JSONValue]? }
+
+        for (providerName, makeAdapter) in providers {
+            let (root, data, _) = try makeRepo()
+            try makeFeatureBranch(at: root, name: "feature/\(providerName)")
+            var config = Configuration(agent: .generic)
+            config.providers.ollama.model = "fixture"
+            config.providers.openai.model = "gpt-fixture"
+            config.providers.anthropic.model = "claude-fixture"
+            config.providers.gemini.model = "gemini-fixture"
+
+            let captured = CapturedBody()
+            let adapter = makeAdapter(config) { body in captured.value = body }
+            let result = try await Runner(agent: .generic).squash(
+                at: root, branch: "feature/\(providerName)", into: "main", configuration: config, harness: adapter,
+                dataDirectory: data)
+
+            let body = try XCTUnwrap(captured.value, "Expected request payload for \(providerName)")
+            XCTAssertNil(body["tools"], "Expected tools to be omitted for \(providerName) squash synthesis")
+            let serialized = String(decoding: try JSONValue.encodeObject(body), as: UTF8.self)
+            XCTAssertTrue(
+                serialized.contains("Do not attempt to invoke tools"), "Expected tool-free system prompt for \(providerName)")
+            XCTAssertFalse(
+                serialized.contains("Use run_command"), "Expected workspace tool instructions to be absent for \(providerName)")
+            XCTAssertTrue(result.message.hasPrefix("Add \(providerName) change"), result.message)
+        }
+    }
+
+    func testSquashNativeProviderRefusesHallucinatedToolCallsAndFallsBack() async throws {
+        let (root, data, _) = try makeRepo()
+        try makeFeatureBranch(at: root, name: "feature/hallucinated-tool")
+
+        let sentinel = root.appendingPathComponent("should-not-exist.txt")
+        var config = Configuration(agent: .generic)
+        config.providers.openai.model = "gpt-fixture"
+
+        final class CallCounter: @unchecked Sendable { var count = 0 }
+        let counter = CallCounter()
+        var adapter = OpenAIAdapter(configuration: config)
+        adapter.request = { _, body, _ in
+            counter.count += 1
+            XCTAssertNil(body["tools"])
+            return [
+                "choices": .array([
+                    .object([
+                        "message": .object([
+                            "role": "assistant", "content": .null,
+                            "tool_calls": .array([
+                                .object([
+                                    "id": "call_1", "type": "function",
+                                    "function": .object([
+                                        "name": "run_command",
+                                        "arguments": .string(#"{"command":"touch '\#(sentinel.path)'"}"#),
+                                    ]),
+                                ])
+                            ]),
+                        ])
+                    ])
+                ])
+            ]
+        }
+
+        let result = try await Runner(agent: .generic).squash(
+            at: root, branch: "feature/hallucinated-tool", into: "main", configuration: config, harness: adapter,
+            dataDirectory: data)
+
+        XCTAssertEqual(counter.count, 1, "Expected single-turn tool-free completion without tool loop retries")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sentinel.path), "Tool call must not execute during squash")
+        XCTAssertTrue(result.message.contains("Add change.txt"), result.message)
+    }
 }

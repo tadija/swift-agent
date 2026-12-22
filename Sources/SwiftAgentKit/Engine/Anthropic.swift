@@ -28,14 +28,10 @@ struct AnthropicAdapter: HarnessAdapter {
         guard let model = configuration.providers.anthropic.model,
             !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { throw AgentError.message("Set providers.anthropic.model in configuration or pass --anthropic-model NAME") }
-        let host = URLComponents(string: configuration.providers.anthropic.baseURL)?.host?.lowercased() ?? ""
-        let isLoopback = ["127.0.0.1", "localhost", "::1"].contains(host)
-        let key = ProcessInfo.processInfo.environment[configuration.providers.anthropic.apiKeyEnv]?.trimmingCharacters(
-            in: .whitespacesAndNewlines)
-        if !isLoopback && (key == nil || key!.isEmpty) {
-            throw AgentError.message(
-                "Set \(configuration.providers.anthropic.apiKeyEnv) in the environment for Anthropic harness")
-        }
+        try HTTPTransport.validateAuthenticatedProvider(
+            provider: "Anthropic", baseURL: configuration.providers.anthropic.baseURL,
+            apiKeyEnv: configuration.providers.anthropic.apiKeyEnv, headers: configuration.providers.anthropic.headers,
+            apiKeyHeader: "x-api-key")
     }
 
     func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult {
@@ -50,18 +46,22 @@ struct AnthropicAdapter: HarnessAdapter {
             sendTurn: { payloadMessages, toolSchemas, remaining in
                 let maxOutputTokens = min(16_384, max(4096, configuration.providers.anthropic.contextLength / 4))
                 let cacheControl: JSONValue = .object(["type": "ephemeral"])
+                let systemPrompt = NativeToolLoop.systemPrompt(allowTools: !toolSchemas.isEmpty)
                 let cachedSystem: JSONValue = .array([
-                    .object(["type": "text", "text": .string(NativeToolLoop.systemPrompt), "cache_control": cacheControl])
+                    .object(["type": "text", "text": .string(systemPrompt), "cache_control": cacheControl])
                 ])
-                var encodedTools = toolSchemas.map(\.anthropicSchema)
-                if var lastTool = encodedTools.last?.objectValue {
-                    lastTool["cache_control"] = cacheControl
-                    encodedTools[encodedTools.count - 1] = .object(lastTool)
-                }
                 var body: [String: JSONValue] = [
                     "model": .string(model), "max_tokens": .int(maxOutputTokens), "system": cachedSystem,
-                    "messages": .array(payloadMessages.map { .object($0) }), "tools": .array(encodedTools),
+                    "messages": .array(payloadMessages.map { .object($0) }),
                 ]
+                if !toolSchemas.isEmpty {
+                    var encodedTools = toolSchemas.map(\.anthropicSchema)
+                    if var lastTool = encodedTools.last?.objectValue {
+                        lastTool["cache_control"] = cacheControl
+                        encodedTools[encodedTools.count - 1] = .object(lastTool)
+                    }
+                    body["tools"] = .array(encodedTools)
+                }
                 if let temperature = configuration.providers.anthropic.temperature {
                     body["temperature"] = .double(temperature)
                 }

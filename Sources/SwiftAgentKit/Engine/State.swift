@@ -238,9 +238,28 @@ struct StateStore {
         let filename: String
     }
 
-    private static let metadataFilenames: Set<String> = ["latest.json", "branches.json", "index.json"]
+    private static let metadataFilenames: Set<String> = ["latest.json", "branches.json", "index.json", "flow.json"]
 
     private var indexURL: URL { directory.appendingPathComponent("index.json") }
+    private var flowCheckpointURL: URL { directory.appendingPathComponent("flow.json") }
+
+    var flowCheckpoint: FlowCheckpoint? {
+        get throws {
+            guard FileManager.default.fileExists(atPath: flowCheckpointURL.path) else { return nil }
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            return try decoder.decode(FlowCheckpoint.self, from: Data(contentsOf: flowCheckpointURL))
+        }
+    }
+
+    func saveFlowCheckpoint(_ checkpoint: FlowCheckpoint) throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(checkpoint)
+        try data.write(to: flowCheckpointURL, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: flowCheckpointURL.path)
+    }
 
     private func loadAndReconcileIndex(persist: Bool = false) throws -> [String: HistoryIndexEntry] {
         let decoder = JSONDecoder()

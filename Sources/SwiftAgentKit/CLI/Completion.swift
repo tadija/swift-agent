@@ -41,48 +41,53 @@ struct CLICommandSpec: Sendable {
         return [
             CLICommandSpec(
                 name: "run", summary: "Run a mission in the current workspace",
-                options: Array(AgentCLI.runFlags.union(AgentCLI.runValueOptions)).sorted(), optionValues: runValues),
+                options: Array(AgentCLI.runFlags.union(AgentCLI.runValueOptions).union(["--workspace"])).sorted(),
+                optionValues: runValues),
             CLICommandSpec(
-                name: "flow", summary: "List discovered flows or print JSON definition", subcommands: ["list"],
-                options: ["--format"], optionValues: ["--format": ["text", "json"]]),
+                name: "flow", summary: "List flows, inspect flow checkpoint status, or print JSON",
+                subcommands: ["list", "status"], options: ["--format", "--workspace"],
+                optionValues: ["--format": ["text", "json"]]),
             CLICommandSpec(
                 name: "squash", summary: "Squash a topic branch onto its base branch",
-                options: ["--branch", "--into", "--base", "--message", "--harness", "--no-ai", "--delete-branch", "--format"],
-                optionValues: ["--harness": sharedRunOptionValues["--harness"] ?? [], "--format": ["text", "json"]]),
+                options: [
+                    "--branch", "--into", "--base", "--message", "--harness", "--no-ai", "--delete-branch", "--format",
+                    "--workspace",
+                ], optionValues: ["--harness": sharedRunOptionValues["--harness"] ?? [], "--format": ["text", "json"]]),
             CLICommandSpec(
-                name: "status", summary: "Show the latest session and active phase", options: ["--format"],
+                name: "status", summary: "Show the latest session and active phase", options: ["--format", "--workspace"],
                 optionValues: ["--format": ["text", "json"]]),
             CLICommandSpec(
                 name: "history", summary: "List or prune recorded workspace iterations",
-                options: ["--limit", "--prune", "--format"], optionValues: ["--format": ["text", "json"]]),
+                options: ["--limit", "--prune", "--format", "--workspace"], optionValues: ["--format": ["text", "json"]]),
             CLICommandSpec(
                 name: "logs", summary: "Print saved transcript or check output for an iteration",
-                options: ["--tail", "--checks"]),
-            CLICommandSpec(name: "stop", summary: "Request cancellation of the active session"),
-            CLICommandSpec(name: "config", summary: "Print effective configuration or next prompt", options: ["--prompt"]),
+                options: ["--tail", "--checks", "--workspace"]),
+            CLICommandSpec(name: "stop", summary: "Request cancellation of the active session", options: ["--workspace"]),
             CLICommandSpec(
-                name: "doctor", summary: "Check workspace, mission, harness, and checks", options: ["--check", "--format"],
-                optionValues: ["--format": ["text", "json"]]),
+                name: "config", summary: "Print effective configuration or next prompt", options: ["--prompt", "--workspace"]),
+            CLICommandSpec(
+                name: "doctor", summary: "Check workspace, mission, harness, and checks",
+                options: ["--check", "--format", "--workspace"], optionValues: ["--format": ["text", "json"]]),
             CLICommandSpec(
                 name: "mission", summary: "List discovered missions or print Markdown", subcommands: ["list"],
-                options: ["--format"], optionValues: ["--format": ["text", "json"]]),
+                options: ["--format", "--workspace"], optionValues: ["--format": ["text", "json"]]),
             CLICommandSpec(
                 name: "task", summary: "Manage the workspace task queue", subcommands: ["list", "add", "retry", "skip"],
-                options: ["--body", "--format"], optionValues: ["--format": ["text", "json"]]),
+                options: ["--body", "--format", "--workspace"], optionValues: ["--format": ["text", "json"]]),
             CLICommandSpec(
-                name: "harness", summary: "List built-in harness availability", options: ["--format"],
+                name: "harness", summary: "List built-in harness availability", options: ["--format", "--workspace"],
                 optionValues: ["--format": ["text", "json"]]),
             CLICommandSpec(
                 name: "schedule", summary: "Manage schedules and launchd/systemd timers",
                 subcommands: ["add", "list", "status", "logs", "install", "uninstall", "remove"],
                 options: [
-                    "--at", "--duration", "--days", "--mission", "--count", "--mode", "--delivery", "--action", "--forge",
-                    "--branch", "--base", "--harness", "--reviewer", "--sandbox", "--instructions", "--yolo", "--skip-checks",
-                    "--env-file", "--tail", "--format",
+                    "--at", "--duration", "--days", "--mission", "--flow", "--count", "--mode", "--delivery", "--action",
+                    "--forge", "--branch", "--base", "--harness", "--reviewer", "--sandbox", "--instructions", "--yolo",
+                    "--skip-checks", "--env-file", "--tail", "--format", "--workspace",
                 ], optionValues: scheduleValues),
             CLICommandSpec(
-                name: "clean", summary: "Remove abandoned worktrees and staging artifacts", options: ["--dry-run", "--format"],
-                optionValues: ["--format": ["text", "json"]]),
+                name: "clean", summary: "Remove abandoned worktrees and staging artifacts",
+                options: ["--dry-run", "--format", "--workspace"], optionValues: ["--format": ["text", "json"]]),
             CLICommandSpec(
                 name: "completion", summary: "Print zsh, bash, or fish completion script",
                 subcommands: ShellCompletion.Shell.allCases.map(\.rawValue)),
@@ -90,7 +95,7 @@ struct CLICommandSpec: Sendable {
                 name: "init",
                 summary: scaffoldingEnabled
                     ? "Create runtime config (--preset), or scaffold an agent package (init NAME)"
-                    : "Create runtime configuration (--preset)", options: ["--preset"],
+                    : "Create runtime configuration (--preset)", options: ["--preset", "--workspace"],
                 optionValues: ["--preset": ["auto", "swift", "rust", "go", "python", "node"]]),
             CLICommandSpec(
                 name: "update", summary: "Update this executable from configured source", requiresSourceUpdate: true),
@@ -167,7 +172,7 @@ enum ShellCompletion {
                     prev="${COMP_WORDS[COMP_CWORD-1]}"
                     cmd="${COMP_WORDS[1]}"
                     if [[ ${COMP_CWORD} -eq 1 ]]; then
-                        COMPREPLY=( $(compgen -W "\(commands.joined(separator: " ")) --help --version" -- "${cur}") )
+                        COMPREPLY=( $(compgen -W "\(commands.joined(separator: " ")) -C --workspace --help --version" -- "${cur}") )
                         return 0
                     fi
                     case "${cmd}" in
@@ -234,7 +239,9 @@ enum ShellCompletion {
                 compdef \(fnName) \(executable)
                 """
         case .fish:
-            var lines: [String] = []
+            var lines: [String] = [
+                "complete -c \(executable) -n '__fish_use_subcommand' -s C -l 'workspace' -r -d 'Target workspace directory'"
+            ]
             for spec in specs {
                 let desc = spec.summary.replacingOccurrences(of: "'", with: "")
                 lines.append("complete -c \(executable) -n '__fish_use_subcommand' -a '\(spec.name)' -d '\(desc)'")

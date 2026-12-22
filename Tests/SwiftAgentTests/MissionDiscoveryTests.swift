@@ -121,7 +121,7 @@ final class MissionDiscoveryTests: RepositoryTestCase {
         XCTAssertEqual(mission.mode, .standard)
         XCTAssertEqual(mission.markdown, "# Audit\n\nInspect error paths and add missing unit tests.")
 
-        // Explicit --prompt also parses frontmatter and allows runtime criteria override.
+        // Explicit mission prompt paths also parse frontmatter and allow runtime criteria override.
         try write("custom-frontmatter.md", validFrontmatter)
         var config = Configuration()
         config.mission.prompt = "custom-frontmatter.md"

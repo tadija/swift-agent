@@ -108,7 +108,22 @@ final class GenerationTests: XCTestCase {
         for update: Any in [
             false, [:], ["repository": "relative"], ["repository": "https://example.com/source", "reference": "-bad"],
             ["repository": "https://example.com/source", "branch": "main"],
+            ["repository": "https://example.com/source", "$schema": "./Docs/Schemas/agent.schema.json"],
         ] { XCTAssertThrowsError(try metadata(["update": update])) }
+    }
+
+    func testOptionalTopLevelSchemaAcceptedAndValidated() throws {
+        let baseline = try metadata()
+        for schema in [
+            "https://raw.githubusercontent.com/tadija/swift-agent/main/Docs/Schemas/agent.schema.json",
+            "../../Docs/Schemas/agent.schema.json",
+        ] {
+            let withSchema = try metadata(["$schema": schema])
+            XCTAssertEqual(withSchema.source, baseline.source)
+        }
+        for invalid: Any in [NSNull(), 42, true, [], [:], "", "   ", "https://example.com/\nbad"] {
+            XCTAssertThrowsError(try metadata(["$schema": invalid]), "\(invalid)")
+        }
     }
 
     func testMissionRejectsEmptyWhitespaceAndInvalidUTF8() {

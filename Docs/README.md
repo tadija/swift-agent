@@ -14,6 +14,8 @@ an agent product, or integrate the engine.
 | [API](API.md) | Swift package integration, public contracts, and process lifecycle |
 | [Source updates](SourceUpdates.md) | Trusted source selection, installation policy, and update guarantees |
 | [Testing](Tests.md) | Unit tests, consumer fixtures, and end-to-end checks |
+| [Onboarding](Onboarding.md) | Local dev setup, formatting hooks, test commands, and checklist |
+| [Security](Security.md) | Workspace trust gates, sandboxing, network/Git guards, and reporting |
 | [Specification](Specs.md) | Execution behavior and compatibility guarantees |
 
 ## Which file do I edit?
@@ -28,7 +30,7 @@ an agent product, or integrate the engine.
 | `$XDG_CONFIG_HOME/my-agent/missions/NAME.md` | Runtime | Personal missions in the product namespace |
 | `flows/NAME.json` | Runtime | Multi-stage workspace flow, shared by products |
 | `$XDG_CONFIG_HOME/my-agent/flows/NAME.json` | Runtime | Personal multi-stage flows in the product namespace |
-| Markdown selected by `--prompt` or runtime `prompt` | Runtime | Replacement mission; no product rebuild required |
+| Markdown selected by `--mission PATH` or `mission.prompt` | Runtime | Replacement mission; no product rebuild required |
 
 Build-time changes require rebuilding the product. Runtime CLI options override
 repository settings, user settings, and application defaults. Generic SwiftAgent

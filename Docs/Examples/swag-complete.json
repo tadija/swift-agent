@@ -14,7 +14,7 @@
     "swift test"
   ],
   "mission": {
-    // Workspace, user, or bundled mission: boy-scout, code-review, data-extraction, documentation, planning, release-notes, tasks, translation.
+    // Workspace, user, or bundled mission: audit, boy-scout, code-review, data-extraction, documentation, planning, release-notes, tasks, translation.
     "name": "documentation",
     // Path to a custom mission Markdown file (takes precedence over mission.name when non-null).
     "prompt": "mission.md",
@@ -69,7 +69,7 @@
     }
   },
   "git": {
-    // Git delivery action: "commit" | "push" | "pr".
+    // Git delivery action: "commit" | "push" | "pr" | "squash".
     "action": "pr",
     // Pull/merge request forge: "auto" | "github" (gh) | "gitlab" (glab).
     "forge": "auto",
@@ -132,6 +132,8 @@
   },
   "limits": {
     "maxIterations": 10,
+    // Optional override for flow stage iteration budgets (1-200; null = use each stage's maxIterations).
+    "maxFlowStageIterations": 25,
     "failureLimit": 3,
     "saturationLimit": 2,
     "timeoutSeconds": 1800,

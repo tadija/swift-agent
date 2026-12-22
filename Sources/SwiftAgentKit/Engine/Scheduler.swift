@@ -15,6 +15,7 @@ public struct LocalSchedule: Codable, Sendable {
     public let timezone: String
     public let days: [String]?
     public let mission: String?
+    public let flow: String?
     public let count: Int?
     public let mode: ExecutionMode?
     public let delivery: Delivery?
@@ -32,10 +33,10 @@ public struct LocalSchedule: Codable, Sendable {
 
     public init(
         id: String, repository: String, executable: String, at: String, duration: String, timezone: String,
-        days: [String]? = nil, mission: String? = nil, count: Int? = nil, mode: ExecutionMode? = nil, delivery: Delivery? = nil,
-        harness: String? = nil, envFile: String? = nil, reviewer: String? = nil, sandbox: SandboxMode? = nil,
-        action: GitAction? = nil, forge: GitForge? = nil, branch: String? = nil, base: String? = nil,
-        instructions: String? = nil, yolo: Bool? = nil, skipChecks: Bool? = nil
+        days: [String]? = nil, mission: String? = nil, flow: String? = nil, count: Int? = nil, mode: ExecutionMode? = nil,
+        delivery: Delivery? = nil, harness: String? = nil, envFile: String? = nil, reviewer: String? = nil,
+        sandbox: SandboxMode? = nil, action: GitAction? = nil, forge: GitForge? = nil, branch: String? = nil,
+        base: String? = nil, instructions: String? = nil, yolo: Bool? = nil, skipChecks: Bool? = nil
     ) {
         self.id = id
         self.repository = repository
@@ -45,6 +46,7 @@ public struct LocalSchedule: Codable, Sendable {
         self.timezone = timezone
         self.days = days
         self.mission = mission
+        self.flow = flow
         self.count = count
         self.mode = mode
         self.delivery = delivery
@@ -127,42 +129,58 @@ public struct Scheduler {
 
     public func add(
         repository: URL, executable: String, at: String, duration: String, days: String? = nil, mission: String? = nil,
-        count: Int? = nil, mode: ExecutionMode? = nil, delivery: Delivery? = nil, harness: String? = nil,
+        flow: String? = nil, count: Int? = nil, mode: ExecutionMode? = nil, delivery: Delivery? = nil, harness: String? = nil,
         envFile: String? = nil, reviewer: String? = nil, sandbox: SandboxMode? = nil, action: GitAction? = nil,
         forge: GitForge? = nil, branch: String? = nil, base: String? = nil, instructions: String? = nil, yolo: Bool = false,
         skipChecks: Bool = false
     ) throws -> LocalSchedule {
         try add(
             workspace: try Workspace(at: repository), executable: executable, at: at, duration: duration, days: days,
-            mission: mission, count: count, mode: mode, delivery: delivery, harness: harness, envFile: envFile,
+            mission: mission, flow: flow, count: count, mode: mode, delivery: delivery, harness: harness, envFile: envFile,
             reviewer: reviewer, sandbox: sandbox, action: action, forge: forge, branch: branch, base: base,
             instructions: instructions, yolo: yolo, skipChecks: skipChecks)
     }
 
     public func addAsync(
         repository: URL, executable: String, at: String, duration: String, days: String? = nil, mission: String? = nil,
-        count: Int? = nil, mode: ExecutionMode? = nil, delivery: Delivery? = nil, harness: String? = nil,
+        flow: String? = nil, count: Int? = nil, mode: ExecutionMode? = nil, delivery: Delivery? = nil, harness: String? = nil,
         envFile: String? = nil, reviewer: String? = nil, sandbox: SandboxMode? = nil, action: GitAction? = nil,
         forge: GitForge? = nil, branch: String? = nil, base: String? = nil, instructions: String? = nil, yolo: Bool = false,
         skipChecks: Bool = false
     ) async throws -> LocalSchedule {
         try add(
             workspace: try await Workspace.open(at: repository), executable: executable, at: at, duration: duration, days: days,
-            mission: mission, count: count, mode: mode, delivery: delivery, harness: harness, envFile: envFile,
+            mission: mission, flow: flow, count: count, mode: mode, delivery: delivery, harness: harness, envFile: envFile,
             reviewer: reviewer, sandbox: sandbox, action: action, forge: forge, branch: branch, base: base,
             instructions: instructions, yolo: yolo, skipChecks: skipChecks)
     }
 
     private func add(
         workspace repo: Workspace, executable: String, at: String, duration: String, days: String?, mission: String?,
-        count: Int?, mode: ExecutionMode?, delivery: Delivery?, harness: String?, envFile: String?, reviewer: String?,
-        sandbox: SandboxMode?, action: GitAction?, forge: GitForge?, branch: String?, base: String?, instructions: String?,
-        yolo: Bool, skipChecks: Bool
+        flow: String?, count: Int?, mode: ExecutionMode?, delivery: Delivery?, harness: String?, envFile: String?,
+        reviewer: String?, sandbox: SandboxMode?, action: GitAction?, forge: GitForge?, branch: String?, base: String?,
+        instructions: String?, yolo: Bool, skipChecks: Bool
     ) throws -> LocalSchedule {
         _ = try ExecutionWindow.until(at)
         _ = try ExecutionWindow.duration(duration)
         let parsedDays = try days.flatMap { try Self.parseDays($0) }
+        if mission != nil, flow != nil { throw AgentError.message("Choose only one of --mission or --flow") }
         if let mission { try Missions.validateName(mission) }
+        let resolvedFlow: String?
+        if let flow {
+            let trimmed = flow.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !trimmed.hasPrefix("-"),
+                !trimmed.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+            else { throw AgentError.message("--flow requires a nonempty flow name or JSON path") }
+            if trimmed.hasSuffix(".json") || trimmed.contains("/") {
+                resolvedFlow = URL(fileURLWithPath: trimmed, relativeTo: repo.root).standardizedFileURL.path
+            } else {
+                try Flows.validateName(trimmed)
+                resolvedFlow = trimmed
+            }
+        } else {
+            resolvedFlow = nil
+        }
         if let count, count <= 0 { throw AgentError.message("--count requires a positive integer") }
         // Reject values `run --harness` would split into an empty name, so the failure surfaces now, not at run time.
         if let harness,
@@ -191,8 +209,8 @@ public struct Scheduler {
         }
         let schedule = LocalSchedule(
             id: UUID().uuidString.lowercased(), repository: repo.root.path, executable: executable, at: at, duration: duration,
-            timezone: TimeZone.current.identifier, days: parsedDays, mission: mission, count: count, mode: mode,
-            delivery: delivery, harness: harness, envFile: resolvedEnvFile, reviewer: reviewer, sandbox: sandbox,
+            timezone: TimeZone.current.identifier, days: parsedDays, mission: mission, flow: resolvedFlow, count: count,
+            mode: mode, delivery: delivery, harness: harness, envFile: resolvedEnvFile, reviewer: reviewer, sandbox: sandbox,
             action: action, forge: forge, branch: branch, base: base, instructions: instructions, yolo: yolo ? true : nil,
             skipChecks: skipChecks ? true : nil)
         let stem = directory.appendingPathComponent(schedule.id)
@@ -216,6 +234,7 @@ public struct Scheduler {
         }
         var arguments = ["run", "--duration", quote(duration)]
         if let mission { arguments += ["--mission", quote(mission)] }
+        if let resolvedFlow { arguments += ["--flow", quote(resolvedFlow)] }
         if let count { arguments += ["--count", quote(String(count))] }
         if let mode { arguments += ["--mode", quote(mode.rawValue)] }
         if let delivery { arguments += ["--delivery", quote(delivery.rawValue)] }
@@ -233,6 +252,7 @@ public struct Scheduler {
             "#!/bin/sh\n" + exports + envSourcing + "cd " + quote(repo.root.path) + " || exit 1\nexec " + quote(executable)
             + " " + arguments.joined(separator: " ") + "\n"
         let scriptURL = stem.appendingPathExtension("sh")
+        let logURL = stem.appendingPathExtension("log")
         try Data(script.utf8).write(to: scriptURL, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
         let parts = at.split(separator: ":").map { Int($0)! }
@@ -248,26 +268,32 @@ public struct Scheduler {
             }
             let plist: [String: Any] = [
                 "Label": "local." + agent.executableName + "." + schedule.id, "ProgramArguments": ["/bin/sh", scriptURL.path],
-                "StartCalendarInterval": calendarInterval, "StandardOutPath": stem.appendingPathExtension("log").path,
-                "StandardErrorPath": stem.appendingPathExtension("log").path,
+                "StartCalendarInterval": calendarInterval, "StandardOutPath": logURL.path, "StandardErrorPath": logURL.path,
             ]
             try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(
                 to: stem.appendingPathExtension("plist"), options: .atomic)
         #else
-            // systemd quoting is separate from shell quoting.
-            let escaped = scriptURL.path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(
-                of: "\"", with: "\\\""
-            ).replacingOccurrences(of: "%", with: "%%")
-            let calendarPrefix =
-                parsedDays.map { $0.compactMap { Self.systemdDayNames[$0] }.joined(separator: ",") + " " } ?? ""
-            try Data("[Service]\nType=oneshot\nExecStart=/bin/sh \"\(escaped)\"\n".utf8).write(
+            try Data(Self.systemdServiceUnit(scriptPath: scriptURL.path, logPath: logURL.path).utf8).write(
                 to: directory.appendingPathComponent("\(agent.executableName)-\(schedule.id).service"), options: .atomic)
-            try Data(
-                "[Timer]\nOnCalendar=\(calendarPrefix)*-*-* \(at):00\nPersistent=false\n[Install]\nWantedBy=timers.target\n"
-                    .utf8
-            ).write(to: directory.appendingPathComponent("\(agent.executableName)-\(schedule.id).timer"), options: .atomic)
+            try Data(Self.systemdTimerUnit(at: at, days: parsedDays).utf8).write(
+                to: directory.appendingPathComponent("\(agent.executableName)-\(schedule.id).timer"), options: .atomic)
         #endif
         return schedule
+    }
+
+    static func systemdServiceUnit(scriptPath: String, logPath: String) -> String {
+        // systemd ExecStart quoting is separate from shell quoting.
+        let escapedScript = scriptPath.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "%", with: "%%")
+        // StandardOutput/StandardError append: uses an unquoted absolute path and expands % specifiers.
+        let escapedLog = logPath.replacingOccurrences(of: "%", with: "%%")
+        return "[Service]\nType=oneshot\nExecStart=/bin/sh \"\(escapedScript)\"\n"
+            + "StandardOutput=append:\(escapedLog)\nStandardError=append:\(escapedLog)\n"
+    }
+
+    static func systemdTimerUnit(at: String, days: [String]?) -> String {
+        let calendarPrefix = days.map { $0.compactMap { Self.systemdDayNames[$0] }.joined(separator: ",") + " " } ?? ""
+        return "[Timer]\nOnCalendar=\(calendarPrefix)*-*-* \(at):00\nPersistent=false\n[Install]\nWantedBy=timers.target\n"
     }
 
     public func status(id: String? = nil) throws -> [ScheduleStatus] {
@@ -313,8 +339,12 @@ public struct Scheduler {
             installed: installed, logPath: logURL.path, logExists: attrs != nil, logBytes: bytes)
     }
 
-    public func logs(_ id: String, tail: Int? = nil) throws -> String {
+    private func requireSchedule(_ id: String) throws {
         guard try list().contains(where: { $0.id == id }) else { throw AgentError.message("Unknown schedule ID") }
+    }
+
+    public func logs(_ id: String, tail: Int? = nil) throws -> String {
+        try requireSchedule(id)
         let logURL = directory.appendingPathComponent(id + ".log")
         guard FileManager.default.fileExists(atPath: logURL.path) else { return "" }
         let text = String(decoding: try Data(contentsOf: logURL), as: UTF8.self)
@@ -335,22 +365,30 @@ public struct Scheduler {
         }
     }
 
-    func isInstalled(_ id: String, run: (String, [String]) throws -> CommandResult) -> Bool {
+    private func installedProbeCommand(for id: String) -> (executable: String, arguments: [String])? {
         #if os(macOS)
-            let target = "gui/\(getuid())/local.\(agent.executableName).\(id)"
-            return (try? run("/bin/launchctl", ["print", target]).status) == 0
+            return ("/bin/launchctl", ["print", "gui/\(getuid())/local.\(agent.executableName).\(id)"])
+        #else
+            return nil
+        #endif
+    }
+
+    private func isInstalledWithoutProbe(_ id: String) -> Bool {
+        #if os(macOS)
+            return false
         #else
             return hasSystemdUnits(id)
         #endif
     }
 
+    func isInstalled(_ id: String, run: (String, [String]) throws -> CommandResult) -> Bool {
+        guard let probe = installedProbeCommand(for: id) else { return isInstalledWithoutProbe(id) }
+        return (try? run(probe.executable, probe.arguments).status) == 0
+    }
+
     func isInstalledAsync(_ id: String, run: (String, [String]) async throws -> CommandResult) async -> Bool {
-        #if os(macOS)
-            let target = "gui/\(getuid())/local.\(agent.executableName).\(id)"
-            return (try? await run("/bin/launchctl", ["print", target]).status) == 0
-        #else
-            return hasSystemdUnits(id)
-        #endif
+        guard let probe = installedProbeCommand(for: id) else { return isInstalledWithoutProbe(id) }
+        return (try? await run(probe.executable, probe.arguments).status) == 0
     }
 
     #if !os(macOS)
@@ -364,13 +402,13 @@ public struct Scheduler {
     #endif
 
     func remove(_ id: String, run: (String, [String]) throws -> CommandResult) throws {
-        guard try list().contains(where: { $0.id == id }) else { throw AgentError.message("Unknown schedule ID") }
+        try requireSchedule(id)
         if isInstalled(id, run: run) { try uninstall(id, run: run) }
         try deleteScheduleFiles(id)
     }
 
     func removeAsync(_ id: String, run: (String, [String]) async throws -> CommandResult) async throws {
-        guard try list().contains(where: { $0.id == id }) else { throw AgentError.message("Unknown schedule ID") }
+        try requireSchedule(id)
         if await isInstalledAsync(id, run: run) { try await uninstallAsync(id, run: run) }
         try deleteScheduleFiles(id)
     }
@@ -410,29 +448,47 @@ public struct Scheduler {
     }
 
     func install(_ id: String, run: (String, [String]) throws -> CommandResult) throws {
-        let steps = try prepareInstallSteps(id)
-        for step in steps {
-            let result = try run(step.executable, step.arguments)
-            guard result.status == 0 else { throw AgentError.message("\(step.errorPrefix): \(result.output)") }
-        }
+        try runNativeSteps(try prepareInstallSteps(id), run: run)
     }
 
     func installAsync(_ id: String, run: (String, [String]) async throws -> CommandResult) async throws {
-        let steps = try prepareInstallSteps(id)
-        for step in steps {
-            let result = try await run(step.executable, step.arguments)
-            guard result.status == 0 else { throw AgentError.message("\(step.errorPrefix): \(result.output)") }
-        }
+        try await runNativeStepsAsync(try prepareInstallSteps(id), run: run)
+    }
+
+    func uninstall(_ id: String, run: (String, [String]) throws -> CommandResult) throws {
+        try runNativeSteps(try prepareUninstallSteps(id), run: run)
+    }
+
+    func uninstallAsync(_ id: String, run: (String, [String]) async throws -> CommandResult) async throws {
+        try await runNativeStepsAsync(try prepareUninstallSteps(id), run: run)
     }
 
     private struct NativeStep {
         let executable: String
         let arguments: [String]
         let errorPrefix: String
+        var afterSuccess: (() throws -> Void)? = nil
+    }
+
+    private func runNativeSteps(_ steps: [NativeStep], run: (String, [String]) throws -> CommandResult) throws {
+        for step in steps {
+            let result = try run(step.executable, step.arguments)
+            guard result.status == 0 else { throw AgentError.message("\(step.errorPrefix): \(result.output)") }
+            try step.afterSuccess?()
+        }
+    }
+
+    private func runNativeStepsAsync(_ steps: [NativeStep], run: (String, [String]) async throws -> CommandResult) async throws
+    {
+        for step in steps {
+            let result = try await run(step.executable, step.arguments)
+            guard result.status == 0 else { throw AgentError.message("\(step.errorPrefix): \(result.output)") }
+            try step.afterSuccess?()
+        }
     }
 
     private func prepareInstallSteps(_ id: String) throws -> [NativeStep] {
-        guard try list().contains(where: { $0.id == id }) else { throw AgentError.message("Unknown schedule ID") }
+        try requireSchedule(id)
         #if os(macOS)
             let plist = directory.appendingPathComponent(id + ".plist")
             guard FileManager.default.fileExists(atPath: plist.path) else {
@@ -471,35 +527,25 @@ public struct Scheduler {
         #endif
     }
 
-    func uninstall(_ id: String, run: (String, [String]) throws -> CommandResult) throws {
-        guard try list().contains(where: { $0.id == id }) else { throw AgentError.message("Unknown schedule ID") }
+    private func prepareUninstallSteps(_ id: String) throws -> [NativeStep] {
+        try requireSchedule(id)
         #if os(macOS)
             let target = "gui/\(getuid())/local.\(agent.executableName).\(id)"
-            let result = try run("/bin/launchctl", ["bootout", target])
-            guard result.status == 0 else { throw AgentError.message("Failed to uninstall launchd schedule: \(result.output)") }
+            return [
+                NativeStep(
+                    executable: "/bin/launchctl", arguments: ["bootout", target],
+                    errorPrefix: "Failed to uninstall launchd schedule")
+            ]
         #else
             let timerName = "\(agent.executableName)-\(id).timer"
-            let disable = try run("/usr/bin/env", ["systemctl", "--user", "disable", "--now", timerName])
-            guard disable.status == 0 else { throw AgentError.message("Failed to disable systemd timer: \(disable.output)") }
-            try removeSystemdUnits(id)
-            let reload = try run("/usr/bin/env", ["systemctl", "--user", "daemon-reload"])
-            guard reload.status == 0 else { throw AgentError.message("Failed to reload systemd user units: \(reload.output)") }
-        #endif
-    }
-
-    func uninstallAsync(_ id: String, run: (String, [String]) async throws -> CommandResult) async throws {
-        guard try list().contains(where: { $0.id == id }) else { throw AgentError.message("Unknown schedule ID") }
-        #if os(macOS)
-            let target = "gui/\(getuid())/local.\(agent.executableName).\(id)"
-            let result = try await run("/bin/launchctl", ["bootout", target])
-            guard result.status == 0 else { throw AgentError.message("Failed to uninstall launchd schedule: \(result.output)") }
-        #else
-            let timerName = "\(agent.executableName)-\(id).timer"
-            let disable = try await run("/usr/bin/env", ["systemctl", "--user", "disable", "--now", timerName])
-            guard disable.status == 0 else { throw AgentError.message("Failed to disable systemd timer: \(disable.output)") }
-            try removeSystemdUnits(id)
-            let reload = try await run("/usr/bin/env", ["systemctl", "--user", "daemon-reload"])
-            guard reload.status == 0 else { throw AgentError.message("Failed to reload systemd user units: \(reload.output)") }
+            return [
+                NativeStep(
+                    executable: "/usr/bin/env", arguments: ["systemctl", "--user", "disable", "--now", timerName],
+                    errorPrefix: "Failed to disable systemd timer", afterSuccess: { try self.removeSystemdUnits(id) }),
+                NativeStep(
+                    executable: "/usr/bin/env", arguments: ["systemctl", "--user", "daemon-reload"],
+                    errorPrefix: "Failed to reload systemd user units"),
+            ]
         #endif
     }
 

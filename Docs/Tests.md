@@ -30,7 +30,8 @@ models, paid APIs, installed agent CLIs, or Ollama server are needed.
 
 `SwiftAgentTests` covers Git isolation, ref integrity, process termination, limits,
 checks, protected paths, prompts, grouped configuration and deep merging, history indexing and pruning,
-recovery, scheduling, harness selection, Ollama tools/streaming, and OpenAI-compatible tool loops. `SwiftAgentPublicTests` imports only the
+recovery, scheduling, sandboxing, harness selection, native Ollama/OpenAI/Anthropic/Gemini streaming and tool loops,
+multi-stage flows, and atomic squash delivery. `SwiftAgentPublicTests` imports only the
 public engine to verify independent product integration. It runs concurrent workspaces,
 cancels a single session, consumes typed events and checks that rotating task executors
 receive independent review before their tasks move to the done directory.
@@ -40,6 +41,7 @@ receive independent review before their tasks move to the done directory.
 permission modes, including Ollama and OpenAI configuration. `cli-commands-smoke.sh` tests
 actual process arguments, working directories, CLI/configuration precedence,
 `init --preset`, `history --limit`, `doctor --check`, `schedule add` run flags,
+`run --flow` and `flow status`, `clean`, `completion`, `run --sandbox workspace`,
 validation, and operational commands. Regression checks cover configuration source
 paths and misspellings, XDG base-directory handling, doctor setup failures,
 scaffolding diagnostics on stderr, session summaries, and windows expiring during setup. `generic-cli-smoke.sh` covers explicit
@@ -156,8 +158,9 @@ transition failures. Existing history/public API tests continue to run unchanged
 identifiers, review verdicts, task order, empty queues, `task list|add|retry|skip`, rejection, resumption,
 and structured startup errors against the installed release executable.
 Reviewer fixtures use disposable workspaces; no live models or external services
-are used. Sequential mission composition is outside the current execution model;
-see [workflow scope](Workflows.md).
+are used. `FlowTests` and `AuditAndSquashTests` cover multi-stage flow discovery,
+validation, sequential stage execution, `AUDIT.md` archiving, and atomic squash delivery;
+see [multi-stage flows](Workflows.md#multi-stage-flows).
 
 The mission CLI check also verifies that a single CLI harness overrides configured
 rotation before detection, and that explicit criteria permit unchanged verified
@@ -191,9 +194,11 @@ git config core.hooksPath .githooks
 
 ## Continuous integration
 
-Branch pushes and pull requests run unit tests on macOS and Linux. Release
-validation enables external integration tests and runs all build-tool, product,
-and CLI smoke checks against release builds before binary packaging and publication.
+Branch pushes and pull requests run unit tests plus the core CLI, workspace,
+mission, delivery, workflow, and scaffolding smoke checks on macOS and Linux.
+Release validation enables external integration tests and runs the remaining
+build-tool, package-consumer, and source-update smoke checks against release
+builds before binary packaging and publication.
 
 Template coverage checks canonical embedded bytes, invalid identifiers and placeholders,
 literal substitution, product execution/review, report precedence, and scaffolding.

@@ -7,14 +7,31 @@ private struct DynamicCodingKey: CodingKey {
     init?(intValue: Int) { nil }
 }
 
-func rejectUnknownConfigurationKeys<Keys: CodingKey & CaseIterable>(in decoder: Decoder, allowed: Keys.Type) throws {
+enum DocumentSchemaKey: String, CodingKey { case schema = "$schema" }
+
+func rejectUnknownConfigurationKeys<Keys: CodingKey & CaseIterable>(
+    in decoder: Decoder, allowed: Keys.Type, extraAllowed: Set<String> = []
+) throws {
     let keys = try decoder.container(keyedBy: DynamicCodingKey.self).allKeys.map(\.stringValue)
-    let unknown = Set(keys).subtracting(allowed.allCases.map(\.stringValue)).sorted()
+    let allowedKeys = Set(allowed.allCases.map(\.stringValue)).union(extraAllowed)
+    let unknown = Set(keys).subtracting(allowedKeys).sorted()
     guard unknown.isEmpty else {
         let prefix = decoder.codingPath.map(\.stringValue).joined(separator: ".")
         let qualified = prefix.isEmpty ? unknown : unknown.map { "\(prefix).\($0)" }
         throw DecodingError.dataCorrupted(
             .init(codingPath: decoder.codingPath, debugDescription: "Unknown settings: " + qualified.joined(separator: ", ")))
+    }
+}
+
+func validateOptionalSchemaKey(in decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: DocumentSchemaKey.self)
+    guard container.contains(.schema) else { return }
+    let value = try container.decode(String.self, forKey: .schema)
+    guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+    else {
+        throw DecodingError.dataCorruptedError(
+            forKey: .schema, in: container, debugDescription: "$schema must be a nonempty string without control characters")
     }
 }
 
@@ -187,6 +204,67 @@ private func isValidHTTPHeaderMap(_ headers: [String: String]) -> Bool {
     }
 }
 
+private enum HTTPProviderCodingKeys: String, CodingKey, CaseIterable {
+    case model, baseURL, apiKeyEnv, maxTurns, contextLength, temperature, headers
+}
+
+protocol HTTPProviderConfigurable: Codable, Sendable, Equatable {
+    static var providerDisplayName: String { get }
+    static var defaultBaseURL: String { get }
+    static var defaultAPIKeyEnv: String { get }
+    static var defaultContextLength: Int { get }
+    static var maxTemperature: Double { get }
+    var model: String? { get set }
+    var baseURL: String { get set }
+    var apiKeyEnv: String { get set }
+    var maxTurns: Int { get set }
+    var contextLength: Int { get set }
+    var temperature: Double? { get set }
+    var headers: [String: String] { get set }
+    init(
+        model: String?, baseURL: String, apiKeyEnv: String, maxTurns: Int, contextLength: Int, temperature: Double?,
+        headers: [String: String])
+}
+
+extension HTTPProviderConfigurable {
+    static func decodeProvider(from decoder: Decoder) throws -> Self {
+        try rejectUnknownConfigurationKeys(in: decoder, allowed: HTTPProviderCodingKeys.self)
+        let values = try decoder.container(keyedBy: HTTPProviderCodingKeys.self)
+        return Self(
+            model: try values.decodeIfPresent(String.self, forKey: .model),
+            baseURL: try values.decodeIfPresent(String.self, forKey: .baseURL) ?? defaultBaseURL,
+            apiKeyEnv: try values.decodeIfPresent(String.self, forKey: .apiKeyEnv) ?? defaultAPIKeyEnv,
+            maxTurns: try values.decodeIfPresent(Int.self, forKey: .maxTurns) ?? 40,
+            contextLength: try values.decodeIfPresent(Int.self, forKey: .contextLength) ?? defaultContextLength,
+            temperature: try values.decodeIfPresent(Double.self, forKey: .temperature),
+            headers: try values.decodeIfPresent([String: String].self, forKey: .headers) ?? [:])
+    }
+
+    func encodeProvider(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: HTTPProviderCodingKeys.self)
+        try container.encode(model, forKey: .model)
+        try container.encode(baseURL, forKey: .baseURL)
+        try container.encode(apiKeyEnv, forKey: .apiKeyEnv)
+        try container.encode(maxTurns, forKey: .maxTurns)
+        try container.encode(contextLength, forKey: .contextLength)
+        try container.encode(temperature, forKey: .temperature)
+        try container.encode(headers, forKey: .headers)
+    }
+
+    func validate() throws {
+        guard isValidHTTPBaseURL(baseURL), model.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? true,
+            apiKeyEnv.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil, maxTurns > 0, maxTurns <= 200,
+            contextLength >= 4096, contextLength <= 1_048_576,
+            temperature.map({ $0.isFinite && $0 >= 0 && $0 <= Self.maxTemperature }) ?? true, isValidHTTPHeaderMap(headers)
+        else {
+            let maxTempText = Self.maxTemperature == 1 ? "1" : "2"
+            throw AgentError.message(
+                "Invalid \(Self.providerDisplayName) settings: use an HTTP(S) baseURL, a nonempty model, a valid apiKeyEnv name, 1–200 turns, 4096–1048576 context tokens, temperature 0–\(maxTempText), and valid headers"
+            )
+        }
+    }
+}
+
 public struct OpenAIConfiguration: Codable, Sendable, Equatable {
     public var model: String?
     public var baseURL: String = "https://api.openai.com/v1"
@@ -195,10 +273,6 @@ public struct OpenAIConfiguration: Codable, Sendable, Equatable {
     public var contextLength: Int = 32768
     public var temperature: Double?
     public var headers: [String: String] = [:]
-
-    private enum CodingKeys: String, CodingKey, CaseIterable {
-        case model, baseURL, apiKeyEnv, maxTurns, contextLength, temperature, headers
-    }
 
     public init(
         model: String? = nil, baseURL: String = "https://api.openai.com/v1", apiKeyEnv: String = "OPENAI_API_KEY",
@@ -213,41 +287,16 @@ public struct OpenAIConfiguration: Codable, Sendable, Equatable {
         self.headers = headers
     }
 
-    public init(from decoder: Decoder) throws {
-        try rejectUnknownConfigurationKeys(in: decoder, allowed: CodingKeys.self)
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        let defaults = OpenAIConfiguration()
-        model = try values.decodeIfPresent(String.self, forKey: .model)
-        baseURL = try values.decodeIfPresent(String.self, forKey: .baseURL) ?? defaults.baseURL
-        apiKeyEnv = try values.decodeIfPresent(String.self, forKey: .apiKeyEnv) ?? defaults.apiKeyEnv
-        maxTurns = try values.decodeIfPresent(Int.self, forKey: .maxTurns) ?? defaults.maxTurns
-        contextLength = try values.decodeIfPresent(Int.self, forKey: .contextLength) ?? defaults.contextLength
-        temperature = try values.decodeIfPresent(Double.self, forKey: .temperature)
-        headers = try values.decodeIfPresent([String: String].self, forKey: .headers) ?? defaults.headers
-    }
+    public init(from decoder: Decoder) throws { self = try Self.decodeProvider(from: decoder) }
+    public func encode(to encoder: Encoder) throws { try encodeProvider(to: encoder) }
+}
 
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(model, forKey: .model)
-        try container.encode(baseURL, forKey: .baseURL)
-        try container.encode(apiKeyEnv, forKey: .apiKeyEnv)
-        try container.encode(maxTurns, forKey: .maxTurns)
-        try container.encode(contextLength, forKey: .contextLength)
-        try container.encode(temperature, forKey: .temperature)
-        try container.encode(headers, forKey: .headers)
-    }
-
-    func validate() throws {
-        guard isValidHTTPBaseURL(baseURL), model.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? true,
-            apiKeyEnv.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil, maxTurns > 0, maxTurns <= 200,
-            contextLength >= 4096, contextLength <= 1_048_576, temperature.map({ $0.isFinite && $0 >= 0 && $0 <= 2 }) ?? true,
-            isValidHTTPHeaderMap(headers)
-        else {
-            throw AgentError.message(
-                "Invalid OpenAI settings: use an HTTP(S) baseURL, a nonempty model, a valid apiKeyEnv name, 1–200 turns, 4096–1048576 context tokens, temperature 0–2, and valid headers"
-            )
-        }
-    }
+extension OpenAIConfiguration: HTTPProviderConfigurable {
+    static let providerDisplayName = "OpenAI"
+    static let defaultBaseURL = "https://api.openai.com/v1"
+    static let defaultAPIKeyEnv = "OPENAI_API_KEY"
+    static let defaultContextLength = 32768
+    static let maxTemperature: Double = 2
 }
 
 public struct AnthropicConfiguration: Codable, Sendable, Equatable {
@@ -258,10 +307,6 @@ public struct AnthropicConfiguration: Codable, Sendable, Equatable {
     public var contextLength: Int = 65536
     public var temperature: Double?
     public var headers: [String: String] = [:]
-
-    private enum CodingKeys: String, CodingKey, CaseIterable {
-        case model, baseURL, apiKeyEnv, maxTurns, contextLength, temperature, headers
-    }
 
     public init(
         model: String? = nil, baseURL: String = "https://api.anthropic.com/v1", apiKeyEnv: String = "ANTHROPIC_API_KEY",
@@ -276,41 +321,16 @@ public struct AnthropicConfiguration: Codable, Sendable, Equatable {
         self.headers = headers
     }
 
-    public init(from decoder: Decoder) throws {
-        try rejectUnknownConfigurationKeys(in: decoder, allowed: CodingKeys.self)
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        let defaults = AnthropicConfiguration()
-        model = try values.decodeIfPresent(String.self, forKey: .model)
-        baseURL = try values.decodeIfPresent(String.self, forKey: .baseURL) ?? defaults.baseURL
-        apiKeyEnv = try values.decodeIfPresent(String.self, forKey: .apiKeyEnv) ?? defaults.apiKeyEnv
-        maxTurns = try values.decodeIfPresent(Int.self, forKey: .maxTurns) ?? defaults.maxTurns
-        contextLength = try values.decodeIfPresent(Int.self, forKey: .contextLength) ?? defaults.contextLength
-        temperature = try values.decodeIfPresent(Double.self, forKey: .temperature)
-        headers = try values.decodeIfPresent([String: String].self, forKey: .headers) ?? defaults.headers
-    }
+    public init(from decoder: Decoder) throws { self = try Self.decodeProvider(from: decoder) }
+    public func encode(to encoder: Encoder) throws { try encodeProvider(to: encoder) }
+}
 
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(model, forKey: .model)
-        try container.encode(baseURL, forKey: .baseURL)
-        try container.encode(apiKeyEnv, forKey: .apiKeyEnv)
-        try container.encode(maxTurns, forKey: .maxTurns)
-        try container.encode(contextLength, forKey: .contextLength)
-        try container.encode(temperature, forKey: .temperature)
-        try container.encode(headers, forKey: .headers)
-    }
-
-    func validate() throws {
-        guard isValidHTTPBaseURL(baseURL), model.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? true,
-            apiKeyEnv.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil, maxTurns > 0, maxTurns <= 200,
-            contextLength >= 4096, contextLength <= 1_048_576, temperature.map({ $0.isFinite && $0 >= 0 && $0 <= 1 }) ?? true,
-            isValidHTTPHeaderMap(headers)
-        else {
-            throw AgentError.message(
-                "Invalid Anthropic settings: use an HTTP(S) baseURL, a nonempty model, a valid apiKeyEnv name, 1–200 turns, 4096–1048576 context tokens, temperature 0–1, and valid headers"
-            )
-        }
-    }
+extension AnthropicConfiguration: HTTPProviderConfigurable {
+    static let providerDisplayName = "Anthropic"
+    static let defaultBaseURL = "https://api.anthropic.com/v1"
+    static let defaultAPIKeyEnv = "ANTHROPIC_API_KEY"
+    static let defaultContextLength = 65536
+    static let maxTemperature: Double = 1
 }
 
 public struct GeminiConfiguration: Codable, Sendable, Equatable {
@@ -321,10 +341,6 @@ public struct GeminiConfiguration: Codable, Sendable, Equatable {
     public var contextLength: Int = 65536
     public var temperature: Double?
     public var headers: [String: String] = [:]
-
-    private enum CodingKeys: String, CodingKey, CaseIterable {
-        case model, baseURL, apiKeyEnv, maxTurns, contextLength, temperature, headers
-    }
 
     public init(
         model: String? = nil, baseURL: String = "https://generativelanguage.googleapis.com/v1beta",
@@ -340,41 +356,16 @@ public struct GeminiConfiguration: Codable, Sendable, Equatable {
         self.headers = headers
     }
 
-    public init(from decoder: Decoder) throws {
-        try rejectUnknownConfigurationKeys(in: decoder, allowed: CodingKeys.self)
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        let defaults = GeminiConfiguration()
-        model = try values.decodeIfPresent(String.self, forKey: .model)
-        baseURL = try values.decodeIfPresent(String.self, forKey: .baseURL) ?? defaults.baseURL
-        apiKeyEnv = try values.decodeIfPresent(String.self, forKey: .apiKeyEnv) ?? defaults.apiKeyEnv
-        maxTurns = try values.decodeIfPresent(Int.self, forKey: .maxTurns) ?? defaults.maxTurns
-        contextLength = try values.decodeIfPresent(Int.self, forKey: .contextLength) ?? defaults.contextLength
-        temperature = try values.decodeIfPresent(Double.self, forKey: .temperature)
-        headers = try values.decodeIfPresent([String: String].self, forKey: .headers) ?? defaults.headers
-    }
+    public init(from decoder: Decoder) throws { self = try Self.decodeProvider(from: decoder) }
+    public func encode(to encoder: Encoder) throws { try encodeProvider(to: encoder) }
+}
 
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(model, forKey: .model)
-        try container.encode(baseURL, forKey: .baseURL)
-        try container.encode(apiKeyEnv, forKey: .apiKeyEnv)
-        try container.encode(maxTurns, forKey: .maxTurns)
-        try container.encode(contextLength, forKey: .contextLength)
-        try container.encode(temperature, forKey: .temperature)
-        try container.encode(headers, forKey: .headers)
-    }
-
-    func validate() throws {
-        guard isValidHTTPBaseURL(baseURL), model.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? true,
-            apiKeyEnv.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil, maxTurns > 0, maxTurns <= 200,
-            contextLength >= 4096, contextLength <= 1_048_576, temperature.map({ $0.isFinite && $0 >= 0 && $0 <= 2 }) ?? true,
-            isValidHTTPHeaderMap(headers)
-        else {
-            throw AgentError.message(
-                "Invalid Gemini settings: use an HTTP(S) baseURL, a nonempty model, a valid apiKeyEnv name, 1–200 turns, 4096–1048576 context tokens, temperature 0–2, and valid headers"
-            )
-        }
-    }
+extension GeminiConfiguration: HTTPProviderConfigurable {
+    static let providerDisplayName = "Gemini"
+    static let defaultBaseURL = "https://generativelanguage.googleapis.com/v1beta"
+    static let defaultAPIKeyEnv = "GEMINI_API_KEY"
+    static let defaultContextLength = 65536
+    static let maxTemperature: Double = 2
 }
 
 public struct ProvidersConfiguration: Codable, Sendable, Equatable {
@@ -503,13 +494,7 @@ public struct WorkspaceConfiguration: Codable, Sendable, Equatable {
         guard sandboxEnv.allSatisfy({ $0.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil }) else {
             throw AgentError.message("workspace.sandboxEnv entries must be valid environment variable names")
         }
-        guard
-            sandboxWritablePaths.allSatisfy({ entry in
-                let trimmed = entry.trimmingCharacters(in: .whitespacesAndNewlines)
-                return !trimmed.isEmpty && (trimmed.hasPrefix("/") || trimmed.hasPrefix("~/"))
-                    && !trimmed.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
-            })
-        else { throw AgentError.message("workspace.sandboxWritablePaths entries must be absolute or ~/ paths") }
+        _ = try Sandbox.validateWritablePaths(sandboxWritablePaths)
         if let sandboxMemory {
             guard sandboxMemory.range(of: "^[1-9][0-9]*[bBkKmMgG]?$", options: .regularExpression) != nil else {
                 throw AgentError.message("workspace.sandboxMemory must be a size such as 512m or 4g")
@@ -588,6 +573,7 @@ public struct ModesConfiguration: Codable, Sendable, Equatable {
 
 public struct LimitsConfiguration: Codable, Sendable, Equatable {
     public var maxIterations: Int = 1
+    public var maxFlowStageIterations: Int?
     public var failureLimit: Int = 3
     public var saturationLimit: Int = AgentDefinition.generic.saturationLimit
     public var timeoutSeconds: Double = 1800
@@ -598,16 +584,18 @@ public struct LimitsConfiguration: Codable, Sendable, Equatable {
     public var maxHistoryRecords: Int?
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case maxIterations, failureLimit, saturationLimit, timeoutSeconds, maxChangedFiles, maxPatchBytes,
-            strictVerificationGuard, maxTokens, maxHistoryRecords
+        case maxIterations, maxFlowStageIterations, failureLimit, saturationLimit, timeoutSeconds, maxChangedFiles,
+            maxPatchBytes, strictVerificationGuard, maxTokens, maxHistoryRecords
     }
 
     public init(
-        maxIterations: Int = 1, failureLimit: Int = 3, saturationLimit: Int = AgentDefinition.generic.saturationLimit,
-        timeoutSeconds: Double = 1800, maxChangedFiles: Int = 12, maxPatchBytes: Int = 100_000,
-        strictVerificationGuard: Bool = true, maxTokens: Int? = nil, maxHistoryRecords: Int? = nil
+        maxIterations: Int = 1, maxFlowStageIterations: Int? = nil, failureLimit: Int = 3,
+        saturationLimit: Int = AgentDefinition.generic.saturationLimit, timeoutSeconds: Double = 1800,
+        maxChangedFiles: Int = 12, maxPatchBytes: Int = 100_000, strictVerificationGuard: Bool = true, maxTokens: Int? = nil,
+        maxHistoryRecords: Int? = nil
     ) {
         self.maxIterations = maxIterations
+        self.maxFlowStageIterations = maxFlowStageIterations
         self.failureLimit = failureLimit
         self.saturationLimit = saturationLimit
         self.timeoutSeconds = timeoutSeconds
@@ -623,6 +611,7 @@ public struct LimitsConfiguration: Codable, Sendable, Equatable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = LimitsConfiguration()
         maxIterations = try values.decodeIfPresent(Int.self, forKey: .maxIterations) ?? defaults.maxIterations
+        maxFlowStageIterations = try values.decodeIfPresent(Int.self, forKey: .maxFlowStageIterations)
         failureLimit = try values.decodeIfPresent(Int.self, forKey: .failureLimit) ?? defaults.failureLimit
         saturationLimit = try values.decodeIfPresent(Int.self, forKey: .saturationLimit) ?? defaults.saturationLimit
         timeoutSeconds = try values.decodeIfPresent(Double.self, forKey: .timeoutSeconds) ?? defaults.timeoutSeconds
@@ -637,6 +626,7 @@ public struct LimitsConfiguration: Codable, Sendable, Equatable {
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(maxIterations, forKey: .maxIterations)
+        try container.encode(maxFlowStageIterations, forKey: .maxFlowStageIterations)
         try container.encode(failureLimit, forKey: .failureLimit)
         try container.encode(saturationLimit, forKey: .saturationLimit)
         try container.encode(timeoutSeconds, forKey: .timeoutSeconds)
@@ -648,9 +638,10 @@ public struct LimitsConfiguration: Codable, Sendable, Equatable {
     }
 
     func validate() throws {
-        guard maxIterations > 0, failureLimit > 0, saturationLimit > 0, timeoutSeconds.isFinite, timeoutSeconds > 0,
-            timeoutSeconds <= 86400, maxChangedFiles > 0, maxChangedFiles <= 100, maxPatchBytes >= 1_000,
-            maxPatchBytes <= 10_000_000, maxTokens.map({ $0 > 0 }) ?? true, maxHistoryRecords.map({ $0 > 0 }) ?? true
+        guard maxIterations > 0, maxFlowStageIterations.map({ (1...200).contains($0) }) ?? true, failureLimit > 0,
+            saturationLimit > 0, timeoutSeconds.isFinite, timeoutSeconds > 0, timeoutSeconds <= 86400, maxChangedFiles > 0,
+            maxChangedFiles <= 100, maxPatchBytes >= 1_000, maxPatchBytes <= 10_000_000, maxTokens.map({ $0 > 0 }) ?? true,
+            maxHistoryRecords.map({ $0 > 0 }) ?? true
         else { throw AgentError.message("Invalid limits in repository configuration") }
     }
 }

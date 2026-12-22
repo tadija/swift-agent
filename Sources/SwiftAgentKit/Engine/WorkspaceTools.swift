@@ -118,6 +118,55 @@ struct WorkspaceTools: Sendable {
         ]
     }
 
+    static let maxRegexPatternBytes = 1024
+    static let defaultRegexSearchTimeLimit: TimeInterval = 5.0
+    static let defaultRegexLineTimeLimit: TimeInterval = 0.2
+
+    static func matchesRegex(
+        _ expression: NSRegularExpression, in text: String, searchDeadline: TimeInterval,
+        toolDeadline: TimeInterval = .infinity, perLineLimit: TimeInterval = defaultRegexLineTimeLimit
+    ) throws -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !ExecutionContext.isCancellationRequested else { throw AgentError.cancelled }
+        if now >= toolDeadline { throw AgentError.timedOut }
+        guard now < searchDeadline else {
+            throw AgentError.message(
+                "Search regular expression exceeded time limit; simplify the pattern or use literal search")
+        }
+        let lineDeadline = min(searchDeadline, now + perLineLimit)
+        let range = NSRange(text.startIndex..., in: text)
+        var matched = false
+        var abortedByTimeout = false
+        var abortedByCancellation = false
+        var progressCount = 0
+        expression.enumerateMatches(in: text, options: [.reportProgress], range: range) { result, flags, stop in
+            if result != nil {
+                matched = true
+                stop.pointee = true
+                return
+            }
+            if flags.contains(.progress) {
+                progressCount += 1
+                if (progressCount & 0xF) == 0 {
+                    if ExecutionContext.isCancellationRequested {
+                        abortedByCancellation = true
+                        stop.pointee = true
+                    } else if ProcessInfo.processInfo.systemUptime >= lineDeadline {
+                        abortedByTimeout = true
+                        stop.pointee = true
+                    }
+                }
+            }
+        }
+        if abortedByCancellation { throw AgentError.cancelled }
+        if abortedByTimeout {
+            if ProcessInfo.processInfo.systemUptime >= toolDeadline { throw AgentError.timedOut }
+            throw AgentError.message(
+                "Search regular expression exceeded backtracking limit; simplify the pattern or use literal search")
+        }
+        return matched
+    }
+
     func checkBudget() throws {
         guard !ExecutionContext.isCancellationRequested else { throw AgentError.cancelled }
         guard ProcessInfo.processInfo.systemUptime < deadline else { throw AgentError.timedOut }
@@ -167,12 +216,19 @@ struct WorkspaceTools: Sendable {
                 filePattern = nil
             }
             let expression: NSRegularExpression?
+            let searchDeadline: TimeInterval
             if useRegex {
+                guard query.utf8.count <= Self.maxRegexPatternBytes else {
+                    throw AgentError.message(
+                        "Search regular expression exceeds maximum length (\(Self.maxRegexPatternBytes) bytes)")
+                }
                 do {
                     expression = try NSRegularExpression(pattern: query, options: caseInsensitive ? [.caseInsensitive] : [])
                 } catch { throw AgentError.message("Invalid search regular expression: \(error.localizedDescription)") }
+                searchDeadline = min(deadline, ProcessInfo.processInfo.systemUptime + Self.defaultRegexSearchTimeLimit)
             } else {
                 expression = nil
+                searchDeadline = deadline
             }
             var matches: [String] = []
             for path in try await files(below: arguments["path"]?.stringValue ?? ".") {
@@ -185,8 +241,8 @@ struct WorkspaceTools: Sendable {
                 for (line, text) in content.components(separatedBy: "\n").enumerated() {
                     let matched: Bool
                     if let expression {
-                        let range = NSRange(text.startIndex..., in: text)
-                        matched = expression.firstMatch(in: text, range: range) != nil
+                        matched = try Self.matchesRegex(
+                            expression, in: text, searchDeadline: searchDeadline, toolDeadline: deadline)
                     } else if caseInsensitive {
                         matched = text.range(of: query, options: .caseInsensitive) != nil
                     } else {

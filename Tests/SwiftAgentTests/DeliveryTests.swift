@@ -1,3 +1,4 @@
+import Synchronization
 import XCTest
 @testable import SwiftAgentKit
 
@@ -144,8 +145,8 @@ final class DeliveryTests: RepositoryTestCase {
         let remote = try remote()
         let runner = Runner(agent: .testAgent)
         runner.pullRequests.command = { _, _, _ in
-            XCTFail("Push delivery must not invoke gh");
-            return self.success()
+            XCTFail("Push delivery must not invoke gh")
+            return CommandResult(status: 0, output: "ok", timedOut: false)
         }
         let record = try await runner.run(
             at: checkout, configuration: config(.git, action: .push, branch: "main"), harness: edit(), dataDirectory: data)
@@ -156,22 +157,25 @@ final class DeliveryTests: RepositoryTestCase {
     func testPRGeneratesTopicBranchAndReusesExistingPullRequest() async throws {
         _ = try remote()
         let runner = Runner(agent: .testAgent)
-        var created = 0
-        var topic: String?
+        let state = Mutex((created: 0, topic: nil as String?))
         runner.pullRequests.command = { args, _, _ in
-            if args == ["auth", "status"] { return self.success() }
+            if args == ["auth", "status"] { return CommandResult(status: 0, output: "ok", timedOut: false) }
             XCTAssertTrue(args.contains("--base"))
             XCTAssertEqual(args[try XCTUnwrap(args.firstIndex(of: "--base")) + 1], "main")
-            topic = args[try XCTUnwrap(args.firstIndex(of: "--head")) + 1]
+            let head = args[try XCTUnwrap(args.firstIndex(of: "--head")) + 1]
+            let alreadyCreated = state.withLock { value -> Int in
+                value.topic = head
+                return value.created
+            }
             if args.prefix(2) == ["pr", "list"] {
                 return CommandResult(
-                    status: 0, output: created == 0 ? "[]" : "[{\"url\":\"https://github.com/fixture/repo/pull/1\"}]",
+                    status: 0, output: alreadyCreated == 0 ? "[]" : "[{\"url\":\"https://github.com/fixture/repo/pull/1\"}]",
                     timedOut: false)
             }
             XCTAssertEqual(Array(args.prefix(2)), ["pr", "create"])
             let body = URL(fileURLWithPath: args[try XCTUnwrap(args.firstIndex(of: "--body-file")) + 1])
             XCTAssertTrue(try String(contentsOf: body, encoding: .utf8).contains("Verification: 1 checks passed."))
-            created += 1
+            state.withLock { $0.created += 1 }
             return CommandResult(status: 0, output: "https://github.com/fixture/repo/pull/1\n", timedOut: false)
         }
         var configuration = config(.git, action: .pr)
@@ -187,9 +191,10 @@ final class DeliveryTests: RepositoryTestCase {
                 }
             ]
         ).records
+        let observed = state.withLock { $0 }
         XCTAssertEqual(records.map(\.outcome), [.prOpened, .prOpened])
-        XCTAssertEqual(created, 1)
-        XCTAssertTrue(try XCTUnwrap(topic).hasPrefix("swag-project-change-"))
+        XCTAssertEqual(observed.created, 1)
+        XCTAssertTrue(try XCTUnwrap(observed.topic).hasPrefix("swag-project-change-"))
         XCTAssertEqual(Set(records.map(\.branch)).count, 1)
         XCTAssertEqual(records.last?.pullRequest, "https://github.com/fixture/repo/pull/1")
         XCTAssertEqual(try git(["show", "HEAD:value.txt"]), "before")
@@ -211,10 +216,11 @@ final class DeliveryTests: RepositoryTestCase {
     func testPRFailureKeepsPushedCommitAndCanRetryWithoutNewChange() async throws {
         _ = try remote()
         let runner = Runner(agent: .testAgent)
-        var fail = true
+        let shouldFail = Mutex(true)
         runner.pullRequests.command = { args, _, _ in
-            if args == ["auth", "status"] { return self.success() }
+            if args == ["auth", "status"] { return CommandResult(status: 0, output: "ok", timedOut: false) }
             if args.prefix(2) == ["pr", "list"] { return CommandResult(status: 0, output: "[]", timedOut: false) }
+            let fail = shouldFail.withLock { $0 }
             return CommandResult(
                 status: fail ? 1 : 0, output: fail ? "Temporary PR failure" : "https://github.com/fixture/repo/pull/1",
                 timedOut: false)
@@ -224,7 +230,7 @@ final class DeliveryTests: RepositoryTestCase {
         XCTAssertEqual(first.outcome, .pushed)
         XCTAssertTrue(first.terminal)
         XCTAssertNil(first.pullRequest)
-        fail = false
+        shouldFail.withLock { $0 = false }
         let retried = try await runner.run(at: checkout, configuration: configuration, harness: edit(), dataDirectory: data)
         XCTAssertEqual(retried.outcome, .prOpened, retried.detail ?? "")
         XCTAssertEqual(retried.commit, first.commit)
@@ -313,19 +319,21 @@ final class DeliveryTests: RepositoryTestCase {
     func testGitLabForgeCreatesAndReusesMergeRequestAndCustomProviderWorks() async throws {
         _ = try remote()
         let runner = Runner(agent: .testAgent)
-        var calls: [[String]] = []
-        var created = 0
+        let state = Mutex((calls: [[String]](), created: 0))
         runner.pullRequests.command = { args, _, _ in
-            calls.append(args)
-            if args == ["auth", "status"] { return self.success() }
+            let alreadyCreated = state.withLock { value -> Int in
+                value.calls.append(args)
+                return value.created
+            }
+            if args == ["auth", "status"] { return CommandResult(status: 0, output: "ok", timedOut: false) }
             if args.prefix(2) == ["mr", "list"] {
                 return CommandResult(
                     status: 0,
-                    output: created > 0 ? #"[{"web_url":"https://gitlab.example.com/group/repo/-/merge_requests/7"}]"# : "[]",
-                    timedOut: false)
+                    output: alreadyCreated > 0
+                        ? #"[{"web_url":"https://gitlab.example.com/group/repo/-/merge_requests/7"}]"# : "[]", timedOut: false)
             }
             XCTAssertEqual(Array(args.prefix(2)), ["mr", "create"])
-            created += 1
+            state.withLock { $0.created += 1 }
             return CommandResult(
                 status: 0, output: "Created MR:\nhttps://gitlab.example.com/group/repo/-/merge_requests/7\n", timedOut: false)
         }
@@ -343,10 +351,11 @@ final class DeliveryTests: RepositoryTestCase {
                 }
             ]
         ).records
+        let observed = state.withLock { $0 }
         XCTAssertEqual(records.map(\.outcome), [.prOpened, .prOpened])
-        XCTAssertEqual(created, 1)
+        XCTAssertEqual(observed.created, 1)
         XCTAssertEqual(records.last?.pullRequest, "https://gitlab.example.com/group/repo/-/merge_requests/7")
-        XCTAssertTrue(calls.contains { $0.prefix(2) == ["mr", "create"] })
+        XCTAssertTrue(observed.calls.contains { $0.prefix(2) == ["mr", "create"] })
 
         // Verify auto forge resolution detects GitLab remotes.
         try git(["remote", "set-url", "origin", "https://gitlab.com/example/project.git"])

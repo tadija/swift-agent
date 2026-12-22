@@ -53,7 +53,8 @@ final class CLIHelpTests: XCTestCase {
         let runHelp = AgentCLI.commandHelpText(
             for: "run", agent: agent, sourceUpdateEnabled: false, scaffoldingEnabled: false, help: help)
         XCTAssertTrue(runHelp.contains("local or git (default: git)"))
-        XCTAssertTrue(runHelp.contains("--completion-criteria TEXT"))
+        XCTAssertTrue(runHelp.contains("--completion TEXT"))
+        XCTAssertTrue(runHelp.contains("Flows:"))
         XCTAssertTrue(runHelp.contains("Delivery & Git:"))
     }
 
@@ -65,6 +66,12 @@ final class CLIHelpTests: XCTestCase {
         XCTAssertFalse(AgentCLI.detectStructuredFormat(in: ["run", "--instructions", "--format", "--format", "text"]))
         XCTAssertTrue(
             AgentCLI.detectStructuredFormat(in: ["run", "--instructions", "jsonl", "--skip-checks", "--format", "jsonl"]))
+
+        XCTAssertEqual(AgentCLI.detectWorkspaceTrustFlags(in: ["run", "--trust-workspace"]).trust, true)
+        XCTAssertEqual(AgentCLI.detectWorkspaceTrustFlags(in: ["run", "--no-workspace-config"]).ignore, true)
+        XCTAssertEqual(
+            AgentCLI.detectWorkspaceTrustFlags(in: ["run", "--instructions", "--no-workspace-config"]).ignore, false)
+        XCTAssertEqual(AgentCLI.detectWorkspaceTrustFlags(in: ["run", "--", "--trust-workspace"]).trust, false)
     }
 
     func testPerCommandHelpIsFocusedAndSupportsShortFlagAndHelpSubcommand() {
@@ -221,5 +228,128 @@ final class CLIHelpTests: XCTestCase {
             "--reviewer 'agy'", "--sandbox 'strict'", "--action 'pr'", "--forge 'gitlab'", "--branch 'auto/night'",
             "--base 'main'", "--instructions 'Keep edits minimal.'", "--yolo", "--skip-checks",
         ] { XCTAssertTrue(script.contains(expected), "Missing \(expected) in:\n\(script)") }
+    }
+
+    func testScheduleAddSupportsFlowAndRejectsMissionConflict() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let workspace = root.appendingPathComponent("workspace")
+        let data = root.appendingPathComponent("data")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let scheduler = try Scheduler(dataDirectory: data, agent: .generic)
+        let namedSchedule = try scheduler.add(
+            repository: workspace, executable: "/usr/local/bin/swag", at: "02:30", duration: "2h", flow: "audit")
+        XCTAssertEqual(namedSchedule.flow, "audit")
+        XCTAssertNil(namedSchedule.mission)
+        let namedScript = try String(
+            contentsOf: scheduler.directory.appendingPathComponent(namedSchedule.id + ".sh"), encoding: .utf8)
+        XCTAssertTrue(namedScript.contains("--flow 'audit'"))
+        XCTAssertFalse(namedScript.contains("--mission"))
+
+        let pathSchedule = try scheduler.add(
+            repository: workspace, executable: "/usr/local/bin/swag", at: "03:30", duration: "2h", flow: "flows/nightly.json")
+        let resolvedFlowPath = workspace.appendingPathComponent("flows/nightly.json").standardizedFileURL
+            .resolvingSymlinksInPath().path
+        XCTAssertEqual(URL(fileURLWithPath: try XCTUnwrap(pathSchedule.flow)).resolvingSymlinksInPath().path, resolvedFlowPath)
+        let pathScript = try String(
+            contentsOf: scheduler.directory.appendingPathComponent(pathSchedule.id + ".sh"), encoding: .utf8)
+        XCTAssertTrue(pathScript.contains("--flow '\(try XCTUnwrap(pathSchedule.flow))'"))
+
+        XCTAssertThrowsError(
+            try scheduler.add(
+                repository: workspace, executable: "/usr/local/bin/swag", at: "04:00", duration: "1h", mission: "documentation",
+                flow: "audit"))
+        for badFlow in ["", " ", "-bad", ".", "..", "bad\nflow"] {
+            XCTAssertThrowsError(
+                try scheduler.add(
+                    repository: workspace, executable: "/usr/local/bin/swag", at: "04:00", duration: "1h", flow: badFlow))
+        }
+
+        let scheduleHelp = AgentCLI.commandHelpText(
+            for: "schedule", agent: .generic, sourceUpdateEnabled: true, scaffoldingEnabled: true, help: CLIHelp())
+        XCTAssertTrue(scheduleHelp.contains("--flow NAME|PATH"))
+        XCTAssertTrue(scheduleHelp.contains("-C, --workspace DIR"))
+    }
+
+    func testExtractAndResolveWorkspaceDirectoryHandlesGlobalAndCommandPositions() throws {
+        let globalShort = try CLIOptions.extractWorkspace(from: ["-C", "/tmp/project", "doctor", "--check"])
+        XCTAssertEqual(globalShort.workspace, "/tmp/project")
+        XCTAssertEqual(globalShort.remaining, ["doctor", "--check"])
+
+        let globalLongEq = try CLIOptions.extractWorkspace(from: ["--workspace=/tmp/project", "status", "--format", "json"])
+        XCTAssertEqual(globalLongEq.workspace, "/tmp/project")
+        XCTAssertEqual(globalLongEq.remaining, ["status", "--format", "json"])
+
+        let afterCommand = try CLIOptions.extractWorkspace(from: ["run", "--count", "2", "--workspace", "/tmp/project"])
+        XCTAssertEqual(afterCommand.workspace, "/tmp/project")
+        XCTAssertEqual(afterCommand.remaining, ["run", "--count", "2"])
+
+        // Option values matching -C / --workspace must not be misinterpreted as workspace flags.
+        let preservedInstruction = try CLIOptions.extractWorkspace(from: [
+            "run", "--instructions", "--workspace", "--mission", "audit",
+        ])
+        XCTAssertNil(preservedInstruction.workspace)
+        XCTAssertEqual(preservedInstruction.remaining, ["run", "--instructions", "--workspace", "--mission", "audit"])
+
+        let preservedThenReal = try CLIOptions.extractWorkspace(from: ["run", "--instructions", "-C", "-C", "/tmp/project"])
+        XCTAssertEqual(preservedThenReal.workspace, "/tmp/project")
+        XCTAssertEqual(preservedThenReal.remaining, ["run", "--instructions", "-C"])
+
+        let afterDoubleDash = try CLIOptions.extractWorkspace(from: ["run", "--", "-C", "/tmp/project"])
+        XCTAssertNil(afterDoubleDash.workspace)
+        XCTAssertEqual(afterDoubleDash.remaining, ["run", "--", "-C", "/tmp/project"])
+
+        XCTAssertThrowsError(try CLIOptions.extractWorkspace(from: ["-C"]))
+        XCTAssertThrowsError(try CLIOptions.extractWorkspace(from: ["--workspace="]))
+        XCTAssertThrowsError(try CLIOptions.extractWorkspace(from: ["-C", "/a", "status", "--workspace", "/b"]))
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let dir = root.appendingPathComponent("repo")
+        let file = root.appendingPathComponent("plain.txt")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        XCTAssertEqual(
+            try CLIOptions.resolveWorkspaceDirectory("repo", currentDirectory: root).path, dir.standardizedFileURL.path)
+        XCTAssertThrowsError(try CLIOptions.resolveWorkspaceDirectory("missing", currentDirectory: root))
+        XCTAssertThrowsError(try CLIOptions.resolveWorkspaceDirectory("plain.txt", currentDirectory: root))
+    }
+
+    func testInitRoutesUnknownFlagsToValidationAndRespectsWorkspaceFlag() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let workspace = root.appendingPathComponent("ws")
+        let scaffoldParent = root.appendingPathComponent("scaffold")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: scaffoldParent, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        XCTAssertThrowsError(try AgentCLI.initCommand(args: ["init", "--unknown"], directory: workspace, agent: .generic)) {
+            error in XCTAssertTrue(String(describing: error).contains("Unknown init option: --unknown"))
+        }
+
+        let unknownExit = await AgentCLI.run(
+            agent: .generic, arguments: ["-C", workspace.path, "init", "--unknown"], scaffoldingVersion: "0.2.0")
+        XCTAssertEqual(unknownExit, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: workspace.appendingPathComponent("swag.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: workspace.appendingPathComponent("--unknown").path))
+
+        let presetExit = await AgentCLI.run(
+            agent: .generic, arguments: ["-C", workspace.path, "init", "--preset=node"], scaffoldingVersion: "0.2.0")
+        XCTAssertEqual(presetExit, 0)
+        let createdConfig = try String(contentsOf: workspace.appendingPathComponent("swag.json"), encoding: .utf8)
+        XCTAssertTrue(createdConfig.contains("npm test"))
+
+        let scaffoldExit = await AgentCLI.run(
+            agent: .generic, arguments: ["init", "demo-agent", "--workspace", scaffoldParent.path], scaffoldingVersion: "0.2.0")
+        XCTAssertEqual(scaffoldExit, 0)
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: scaffoldParent.appendingPathComponent("demo-agent/Package.swift").path))
+
+        let missingCmdExit = await AgentCLI.run(agent: .generic, arguments: ["-C", workspace.path])
+        XCTAssertEqual(missingCmdExit, 1)
+        let unsupportedExit = await AgentCLI.run(agent: .generic, arguments: ["-C", workspace.path, "update"])
+        XCTAssertEqual(unsupportedExit, 1)
     }
 }

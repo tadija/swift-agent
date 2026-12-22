@@ -176,7 +176,7 @@ extension Configuration {
                 name: "tasks", summary: "Active task", markdown: "Fulfill the active task against this workspace.",
                 completionCriteria: nil, origin: "tasks")
         } else {
-            throw AgentError.message("A mission is required; use --mission NAME, --prompt PATH, or tasks mode")
+            throw AgentError.message("A mission is required; use --mission NAME|PATH or tasks mode")
         }
         return Mission(
             name: selected.name, summary: selected.summary, markdown: selected.markdown,

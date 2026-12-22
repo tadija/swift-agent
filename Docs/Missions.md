@@ -46,7 +46,7 @@ Export an example, edit it, and select the file:
 ```sh
 swag mission documentation > mission.md
 # Edit mission.md to describe your objective and constraints.
-swag run --prompt mission.md --count 3
+swag run --mission mission.md --count 3
 ```
 
 Or write your own Markdown. For example, save this as `mission.md`:
@@ -70,8 +70,8 @@ For a custom finite task, describe the deliverables in the mission and provide
 explicit completion criteria:
 
 ```sh
-swag run --prompt mission.md --mode io --count 10 \
-  --completion-criteria "Every input document has a reviewed summary in output/."
+swag run --mission mission.md --mode io --count 10 \
+  --completion "Every input document has a reviewed summary in output/."
 ```
 
 Configure artifact checks (such as `test -s output/records.json`) for stronger completion assurance;
@@ -98,7 +98,7 @@ bundled mission's completion criteria. Supply YAML frontmatter or runtime criter
 
 ### Mission frontmatter metadata
 
-Workspace/user missions (`missions/NAME.md`) and explicit `--prompt` files may start with an optional YAML frontmatter block (`---` ... `---`) declaring any subset of `summary`, `completionCriteria`, and `mode` (`standard`, `io`, or `tasks`):
+Workspace/user missions (`missions/NAME.md`) and explicit mission Markdown files (`--mission PATH`) may start with an optional YAML frontmatter block (`---` ... `---`) declaring any subset of `summary`, `completionCriteria`, and `mode` (`standard`, `io`, or `tasks`):
 
 ```markdown
 ---
@@ -110,9 +110,9 @@ mode: io
 Read input/ and write output/records.json.
 ```
 
-Unknown frontmatter keys or empty Markdown bodies fail validation. Runtime `mission.completionCriteria` / `--completion-criteria` takes precedence over frontmatter `completionCriteria`. When `workspace.mode` is the default (`standard`), frontmatter `mode` is applied automatically during prompt preview and execution.
+Unknown frontmatter keys or empty Markdown bodies fail validation. Runtime `mission.completionCriteria` / `--completion` takes precedence over frontmatter `completionCriteria`. When `workspace.mode` is the default (`standard`), frontmatter `mode` is applied automatically during prompt preview and execution.
 
-Explicit `--prompt` or configured `prompt` takes precedence over a selected name;
+An explicit mission file (`--mission PATH`) or configured `mission.prompt` takes precedence over a selected name;
 an embedded product mission remains the fallback. The selected text and criteria
 are frozen for each session. Invalid UTF-8 or blank discovered missions fail with
 an actionable path diagnostic. There is no remote lookup or installation step.
@@ -121,7 +121,7 @@ Workspace directory names are case-insensitive and may start with one dot:
 `missions/`, `Missions/`, `.missions/`, and `.MISSIONS/` are all recognized.
 Use one variant per workspace; multiple matches are an ambiguity error.
 This applies to workspace discovery; the user-global location stays unchanged.
-An explicit `--prompt PATH` can select a file directly.
+An explicit `--mission PATH` can select a file directly.
 
 Workspace `missions/` is shared by products using the same workspace, just like
 `tasks/`, `input/`, and `output/`. User-global missions remain in each product's
@@ -146,12 +146,8 @@ See [tasks mode](Workflows.md#tasks-mode) for reporting and delivery details.
 
 ## Named mission or prompt file
 
-`run --mission NAME` resolves a reusable mission by name: workspace, then user,
-then bundled library. A bundled mission may include built-in completion criteria.
-`run --prompt PATH` reads that exact Markdown file, bypassing discovery and replacing
-the named or embedded mission. Relative CLI paths resolve from the invocation
-directory. A prompt file may declare optional YAML frontmatter (`summary`,
-`completionCriteria`, `mode`), and runtime `--completion-criteria TEXT` overrides
-frontmatter or bundled criteria.
-The two options cannot be supplied together on the CLI. Both use the same execution
-contract and neither selects delivery.
+`run --mission NAME|PATH` accepts either a reusable mission name or a Markdown file path.
+A bare name resolves in `workspace > user > bundled` order (bundled missions may include built-in completion criteria).
+A value containing `/` or ending in `.md` (or matching an existing file) reads that exact Markdown file directly, bypassing discovery and replacing any configured or embedded mission; relative CLI paths resolve from the invocation directory.
+A mission file may declare optional YAML frontmatter (`summary`, `completionCriteria`, `mode`), and runtime `--completion TEXT` overrides frontmatter or bundled criteria.
+Both forms use the same execution contract and neither selects delivery.

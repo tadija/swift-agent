@@ -7,6 +7,11 @@
   "additionalProperties": false,
   "required": ["stages"],
   "properties": {
+    "$schema": {
+      "description": "Optional JSON Schema URI or path for editor validation and autocomplete.",
+      "type": "string",
+      "minLength": 1
+    },
     "name": {
       "description": "Flow name (defaults to the filename stem when omitted).",
       "type": "string",

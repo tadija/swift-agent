@@ -24,13 +24,10 @@ struct GeminiAdapter: HarnessAdapter {
     func detect(in directory: URL) async throws {
         guard let model = configuration.providers.gemini.model, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { throw AgentError.message("Set providers.gemini.model in configuration or pass --gemini-model NAME") }
-        let host = URLComponents(string: configuration.providers.gemini.baseURL)?.host?.lowercased() ?? ""
-        let isLoopback = ["127.0.0.1", "localhost", "::1"].contains(host)
-        let key = ProcessInfo.processInfo.environment[configuration.providers.gemini.apiKeyEnv]?.trimmingCharacters(
-            in: .whitespacesAndNewlines)
-        if !isLoopback && (key == nil || key!.isEmpty) {
-            throw AgentError.message("Set \(configuration.providers.gemini.apiKeyEnv) in the environment for Gemini harness")
-        }
+        try HTTPTransport.validateAuthenticatedProvider(
+            provider: "Gemini", baseURL: configuration.providers.gemini.baseURL,
+            apiKeyEnv: configuration.providers.gemini.apiKeyEnv, headers: configuration.providers.gemini.headers,
+            apiKeyHeader: "x-goog-api-key")
     }
 
     static func encodeUserMessage(_ text: String) -> [String: JSONValue] {
@@ -47,11 +44,14 @@ struct GeminiAdapter: HarnessAdapter {
             contextLength: configuration.providers.gemini.contextLength, configuration: configuration,
             includeSystemMessageInHistory: false, initialUserMessage: Self.encodeUserMessage(prompt),
             sendTurn: { payloadMessages, toolSchemas, remaining in
+                let systemPrompt = NativeToolLoop.systemPrompt(allowTools: !toolSchemas.isEmpty)
                 var body: [String: JSONValue] = [
-                    "systemInstruction": .object(["parts": .array([.object(["text": .string(NativeToolLoop.systemPrompt)])])]),
+                    "systemInstruction": .object(["parts": .array([.object(["text": .string(systemPrompt)])])]),
                     "contents": .array(payloadMessages.map { .object($0) }),
-                    "tools": .array([.object(["functionDeclarations": .array(toolSchemas.map(\.geminiSchema))])]),
                 ]
+                if !toolSchemas.isEmpty {
+                    body["tools"] = .array([.object(["functionDeclarations": .array(toolSchemas.map(\.geminiSchema))])])
+                }
                 if let temperature = configuration.providers.gemini.temperature {
                     body["generationConfig"] = .object(["temperature": .double(temperature)])
                 }
@@ -63,7 +63,7 @@ struct GeminiAdapter: HarnessAdapter {
                 var calls: [NativeToolLoop.ToolCall] = []
                 for (index, part) in parts.enumerated() {
                     guard let obj = part.objectValue else { continue }
-                    if let text = obj["text"]?.stringValue { textParts.append(text) }
+                    if let text = obj["text"]?.stringValue, obj["thought"]?.boolValue != true { textParts.append(text) }
                     if let functionCall = obj["functionCall"]?.objectValue {
                         guard let name = functionCall["name"]?.stringValue else {
                             throw AgentError.message("Gemini returned a malformed functionCall part")

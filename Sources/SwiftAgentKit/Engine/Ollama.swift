@@ -48,12 +48,12 @@ struct OllamaAdapter: HarnessAdapter {
                 if let temperature = configuration.providers.ollama.temperature {
                     options["temperature"] = .double(temperature)
                 }
-                let response = try await request(
-                    "api/chat",
-                    [
-                        "model": .string(model), "messages": .array(payloadMessages.map { .object($0) }),
-                        "tools": .array(toolSchemas.map(\.openAISchema)), "stream": .bool(true), "options": .object(options),
-                    ], remaining)
+                var body: [String: JSONValue] = [
+                    "model": .string(model), "messages": .array(payloadMessages.map { .object($0) }), "stream": .bool(true),
+                    "options": .object(options),
+                ]
+                if !toolSchemas.isEmpty { body["tools"] = .array(toolSchemas.map(\.openAISchema)) }
+                let response = try await request("api/chat", body, remaining)
                 guard response["done"]?.boolValue == true, let message = response["message"]?.objectValue,
                     message["role"]?.stringValue == "assistant"
                 else { throw AgentError.message("Ollama returned an incomplete or invalid chat response") }

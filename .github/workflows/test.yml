@@ -56,19 +56,16 @@ jobs:
       - run: sh Tests/Integration/cli-commands-smoke.sh /tmp/swag-bin/swag
       - run: sh Tests/Integration/workspace-smoke.sh /tmp/swag-bin/swag
       - run: sh Tests/Integration/missions-smoke.sh /tmp/swag-bin/swag
+      - run: sh Tests/Integration/delivery-smoke.sh /tmp/swag-bin/swag
+      - run: swift Tests/Integration/workflows-smoke.swift /tmp/swag-bin/swag
+      - run: sh Tests/Integration/scaffolding-smoke.sh /tmp/swag-bin/swag
       - run: sh Tests/Integration/build-tool-smoke.sh
         if: inputs.full
       - run: sh Tests/Integration/build-stamp-smoke.sh
         if: inputs.full
-      - run: sh Tests/Integration/scaffolding-smoke.sh
-        if: inputs.full
       - run: sh Tests/Integration/package-consumer-smoke.sh
         if: inputs.full
       - run: sh Tests/Integration/source-update-smoke.sh
-        if: inputs.full
-      - run: sh Tests/Integration/delivery-smoke.sh /tmp/swag-bin/swag
-        if: inputs.full
-      - run: swift Tests/Integration/workflows-smoke.swift /tmp/swag-bin/swag
         if: inputs.full
       - name: Package tested CLI
         if: inputs.full

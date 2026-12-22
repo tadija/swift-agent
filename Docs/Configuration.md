@@ -18,7 +18,7 @@ target branch. It does not invoke a harness. History changes after each iteratio
 Overrides passed to a previous `swag run --instructions` are not saved; this preview
 uses the current global and repository configuration.
 
-Automatic settings (such as `executor`, `reviewer`, `mission.name`, `mission.prompt`, `baseline`, `verification`, `workspace.sandboxImage`, `workspace.sandboxMemory`, `workspace.sandboxCPUs`, `workspace.inventorySkips`, `git.branch`, `git.base`, `providers.ollama.model`, `providers.ollama.temperature`, `providers.openai.model`, `providers.openai.temperature`, `providers.anthropic.model`, `providers.anthropic.temperature`, `providers.gemini.model`, `providers.gemini.temperature`, and `limits.maxTokens`) are written as `null`. For baseline and verification, `null` has the same automatic behavior as omitting the property; `[]` explicitly skips commands. The generated file uses built-in defaults (see [swag-defaults.json](Examples/swag-defaults.json)), independent of global settings, and its explicit values override global settings.
+Automatic settings (such as `executor`, `reviewer`, `mission.name`, `mission.prompt`, `baseline`, `verification`, `workspace.sandboxImage`, `workspace.sandboxMemory`, `workspace.sandboxCPUs`, `workspace.inventorySkips`, `git.branch`, `git.base`, `providers.ollama.model`, `providers.ollama.temperature`, `providers.openai.model`, `providers.openai.temperature`, `providers.anthropic.model`, `providers.anthropic.temperature`, `providers.gemini.model`, `providers.gemini.temperature`, `limits.maxFlowStageIterations`, `limits.maxTokens`, and `limits.maxHistoryRecords`) are written as `null`. For baseline and verification, `null` has the same automatic behavior as omitting the property; `[]` explicitly skips commands. The generated file uses built-in defaults (see [swag-defaults.json](Examples/swag-defaults.json)), independent of global settings, and its explicit values override global settings.
 
 A minimal hand-written configuration also works (`//` and `/* ... */` comments are supported in `swag.json` and user `config.json`; see the [complete example](Examples/swag-complete.json) with every supported setting and custom `tools`):
 
@@ -37,14 +37,14 @@ A minimal hand-written configuration also works (`//` and `/* ... */` comments a
 | `baseline` | Ordered shell commands before the harness. Defaults to the resolved `verification` commands. Set `[]` to skip baseline commands. |
 | `verification` | Ordered shell commands to validate the proposed change, including any setup they need. Standard Swift workspaces default to `swift test`. Set `[]` to skip explicitly. |
 | `mission.name` | Optional workspace, user, or bundled mission name (`--mission NAME`). |
-| `mission.prompt` | `null` falls back to `mission.name` or an embedded mission; the generic executable requires a selected mission. A UTF-8 Markdown path replaces the mission. Override for one run with `--prompt PATH`. Configured relative paths use the original repository root (including global config); CLI relative paths use the invocation directory. Explicit missing, unreadable, invalid UTF-8, or whitespace-only files fail. |
-| `mission.completionCriteria` | Optional completion criteria for finite missions (`--completion-criteria TEXT`). |
+| `mission.prompt` | `null` falls back to `mission.name` or an embedded mission; the generic executable requires a selected mission. A UTF-8 Markdown path replaces the mission. Override for one run with `--mission PATH`. Configured relative paths use the original repository root (including global config); CLI relative paths use the invocation directory. Explicit missing, unreadable, invalid UTF-8, or whitespace-only files fail. |
+| `mission.completionCriteria` | Optional completion criteria for finite missions (`--completion TEXT`). |
 | `workspace.mode` | `standard` (default), `io`, or `tasks`; override with `--mode`, independently of delivery. |
 | `workspace.delivery` | `local` by default, or an application default. `local` or `git`; override with `--delivery`. |
-| `workspace.sandbox` | `off` (default), `workspace` (OS write confinement via `sandbox-exec` on macOS or `bwrap` on Linux), `strict` (adds credential read denylist, sensitive environment variable scrubbing, and network denial on checks and native `run_command`), or `container` (hardened Docker/Podman/Apple `container` isolation using `workspace.sandboxImage` with `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--pids-limit 256`, and read-only linked `.git` mounts); override with `--sandbox`. |
+| `workspace.sandbox` | `off` (default), `workspace` (OS write confinement via `sandbox-exec` on macOS or `bwrap` with isolated `/tmp` on Linux across CLI harnesses, checks, and native `run_command`, plus sensitive environment variable scrubbing on checks and `run_command`), `strict` (adds credential read denylist across all wrapped subprocesses, and network denial on checks and native `run_command`; external CLI harnesses retain host environment variables and network access so they can reach their model APIs), or `container` (hardened Docker/Podman/Apple `container` isolation using `workspace.sandboxImage` with `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--read-only`, `--tmpfs /tmp`, `--pids-limit 256`, non-root `--user` on Linux, read-only linked `.git` mounts, explicit `workspace.sandboxEnv` forwarding, and `--network none` on checks and native `run_command` while CLI harnesses retain container network access); override with `--sandbox`. |
 | `workspace.sandboxImage` | `null`; required when `workspace.sandbox` is `"container"`. Container image name (e.g. `"swift:6.1"`) used to run harnesses and checks. |
-| `workspace.sandboxEnv` | `[]`; host environment variable names forwarded into container sandboxes via `-e NAME` (only forwarded when present in the host environment). |
-| `workspace.sandboxWritablePaths` | `[]`; optional extra absolute or `~`-prefixed directories granted write access in `workspace` and `strict` OS sandboxes (for toolchain caches such as `~/.cache/swiftpm` or `~/.cargo`). Rejects `/` and credential directories (e.g. `~/.ssh`, `~/.aws`, `~/.gnupg`). |
+| `workspace.sandboxEnv` | `[]`; host environment variable names forwarded into container sandboxes via `-e NAME` (only forwarded when present in the host environment) and preserved when scrubbing sensitive variables on checks and `run_command` in OS sandboxes. |
+| `workspace.sandboxWritablePaths` | `[]`; optional extra absolute or `~`-prefixed directories granted write access in `workspace` and `strict` OS sandboxes (for toolchain caches such as `~/.cache/swiftpm` or `~/.cargo`). Rejects `/`, the home root, and credential paths (including `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.git-credentials`, and macOS `~/Library/Keychains`). |
 | `workspace.sandboxMemory` | `null`; optional memory limit for `container` sandboxes passed as `--memory <value>` (e.g. `"4g"`, `"512m"`). |
 | `workspace.sandboxCPUs` | `null`; optional CPU limit for `container` sandboxes passed as `--cpus <value>` (positive number, e.g. `"2"` or `"1.5"`). |
 | `workspace.protectedPaths` | Additional case-sensitive POSIX glob patterns against repository-relative paths. `*` can match slashes, e.g. `vendor/*`. Standard mode also applies built-in protections; IO honors explicit globs while allowing arbitrary artifacts. |
@@ -76,19 +76,20 @@ A minimal hand-written configuration also works (`//` and `/* ... */` comments a
 | `providers.anthropic.baseURL` | `https://api.anthropic.com/v1`; Anthropic Messages API base URL. Override with `--anthropic-host`. |
 | `providers.anthropic.apiKeyEnv` | `ANTHROPIC_API_KEY`; environment variable holding the API key (optional for loopback servers). Override with `--anthropic-key-env`. |
 | `providers.anthropic.maxTurns` | 40 model responses per iteration (1–200). |
-| `providers.anthropic.contextLength` | 32768 context tokens per request (4096–1048576). |
+| `providers.anthropic.contextLength` | 65536 context tokens per request (4096–1048576). |
 | `providers.anthropic.temperature` | `null` (provider default); optional sampling temperature (`0.0`–`1.0`). |
 | `providers.anthropic.headers` | `{}`; optional map of custom HTTP headers sent with Anthropic requests. |
 | `providers.gemini.model` | `null`; required when selecting `gemini`. Override with `--gemini-model`. |
 | `providers.gemini.baseURL` | `https://generativelanguage.googleapis.com/v1beta`; Gemini API base URL. Override with `--gemini-host`. |
 | `providers.gemini.apiKeyEnv` | `GEMINI_API_KEY`; environment variable holding the API key (optional for loopback servers). Override with `--gemini-key-env`. |
 | `providers.gemini.maxTurns` | 40 model responses per iteration (1–200). |
-| `providers.gemini.contextLength` | 32768 context tokens per request (4096–1048576). |
+| `providers.gemini.contextLength` | 65536 context tokens per request (4096–1048576). |
 | `providers.gemini.temperature` | `null` (provider default); optional sampling temperature (`0.0`–`2.0`). |
 | `providers.gemini.headers` | `{}`; optional map of custom HTTP headers sent with Gemini requests. |
 | `harnessArgs` | `{}`; map of extra CLI arguments appended to built-in CLI harnesses before the prompt argument (e.g. `{"claude": ["--model", "claude-sonnet-4-5"]}`), plus the special `"reviewer"` key applied to the independent reviewer (supports `--model`/`-m` for native HTTP reviewers as well as arbitrary flags for CLI/custom reviewers). |
 | `tools` | `{}`; map of named custom CLI commands (e.g. `{"my-agent": ["my-agent", "{prompt}"]}`) usable in `executor` or `reviewer`. Must include `{prompt}`, `{prompt_file}`, or `{stdin}`; use `{cwd}` for the worktree path. Arguments are passed directly without a shell; entries override built-in CLI names if matched. |
 | `limits.maxIterations` | 1 attempt per invocation. Override with `--count`. |
+| `limits.maxFlowStageIterations` | `null` (use each flow stage's own `maxIterations`; bundled `audit.implement` and `plan-and-build.build` default to 25). Set 1–200 (or pass `--count N` with `--flow`) to override flow stage budgets while keeping `allowIncomplete` stages capped at their configured maximum. |
 | `limits.failureLimit`, `limits.saturationLimit` | 3 consecutive failures or 2 consecutive empty attempts. |
 | `limits.timeoutSeconds`, `limits.maxChangedFiles` | 1800 seconds per iteration and 12 changed files. |
 | `limits.maxPatchBytes` | 100000 bytes maximum Git patch size in standard mode (1000–10000000). |
@@ -101,6 +102,19 @@ Global defaults may be set in `$XDG_CONFIG_HOME/swag/config.json` (normally
 as with `XDG_DATA_HOME`. Nested configuration objects merge recursively across layers so overriding a single key (such as `git.branch`, `providers.ollama.host`, or adding a tool in `tools`) preserves sibling keys from lower layers. Invalid configuration diagnostics identify the source path;
 unknown settings are rejected by name at every nesting level. Precedence is CLI > repository config > user
 config > application defaults > SwiftAgent defaults.
+
+### Workspace configuration trust
+
+Because a repository-local `swag.json` can configure shell commands (`baseline`, `verification`),
+custom executables (`tools`), extra harness arguments (`harnessArgs`), provider endpoints or headers
+(`providers.*.baseURL`, `providers.ollama.host`, `providers.*.headers`), or sandbox settings
+(`workspace.sandbox`, `workspace.sandboxWritablePaths`, `workspace.sandboxEnv`), `swag run` and
+`swag doctor` automatically inspect repository-local settings and warn on stderr (and in
+`doctor --format json`) when sensitive overrides are present:
+
+- Pass `--no-workspace-config` to `swag run` to ignore `<workspace>/swag.json` completely when running on an untrusted repository.
+- Pass `--trust-workspace` to acknowledge a reviewed workspace configuration and silence the warning.
+- Set `SWAG_REQUIRE_TRUSTED_WORKSPACE=1` to fail closed whenever a repository-local config overrides sensitive settings unless `--trust-workspace` or `--no-workspace-config` is supplied.
 
 ## Delivery and branches
 
@@ -124,6 +138,7 @@ config > application defaults > SwiftAgent defaults.
 - Git action `pr`: commit and push a topic branch, then create or reuse its open pull/merge request.
   Supports GitHub (`gh`) and GitLab (`glab`), selected automatically from the `origin` remote URL or explicitly via `git.forge` / `--forge`.
   Requires the corresponding CLI to be authenticated as the desired PR/MR author; Git commit identity is separate.
+- Git action `squash`: commit verified iterations on a topic branch (defaulting to a generated branch off `git.base`), then atomically squash the final tree onto `git.base` with a structured commit message when the mission completes (or run `swag squash --branch NAME --base BASE` manually).
 
 ```sh
 swag run --delivery local
@@ -181,6 +196,7 @@ swag run --harness claude --yolo
 | Ollama | No additional effect | Shell commands are available by default. File tools retain path restrictions. |
 | OpenAI | Rejected | Built-in CLI harnesses only; omit `--yolo` for `openai`. |
 | Anthropic | Rejected | Built-in CLI harnesses only; omit `--yolo` for `anthropic`. |
+| Gemini | Rejected | Built-in CLI harnesses only; omit `--yolo` for `gemini`. |
 
 External CLI mappings are checked against each installed CLI's help output before execution. Older versions missing these flags are rejected. Custom tools must configure their own arguments in `tools`; combining them with `--yolo` is rejected.
 
@@ -413,8 +429,8 @@ To keep your Git identity for every run, set `"git": {"identity": "git"}` in you
 
 ## Mission Markdown
 
-The generic executable requires a mission selected by `--mission NAME`,
-`--prompt PATH`, or runtime configuration. See [missions](Missions.md) for built-in
+The generic executable requires a mission selected by `--mission NAME|PATH`
+or runtime configuration. See [missions](Missions.md) for built-in
 examples and custom missions.
 Specialized agents may supply an embedded mission in their `AgentDefinition`.
 Precedence is CLI, repository config, global config, then the definition's mission.
@@ -432,7 +448,9 @@ For persistent documentation work:
 
 ```json
 {
-  "prompt": "missions/documentation.md",
+  "mission": {
+    "prompt": "missions/documentation.md"
+  },
   "verification": ["swift test"],
   "limits": {
     "maxIterations": 3
@@ -454,7 +472,7 @@ sees canonical `input/` and `output/`; verification commands use the resolved wo
 paths (for example `test -s .OUTPUT/report.md`).
 
 
-Set `"mode": "io"` with either delivery. Input is optional; arbitrary regular
+Set `"workspace": { "mode": "io" }` with either delivery. Input is optional; arbitrary regular
 files, binary content, and nested directories are supported. Output is preserved
 and refined across iterations. Harness work occurs in a disposable stage; only
 output is copied into the candidate workspace. Input modification rejects the
@@ -489,9 +507,9 @@ Library missions do not silently change execution limits, mode, or delivery.
 
 Mission text precedence is configured `mission.prompt` > `mission.name` > embedded definition
 mission. Configuration layers remain product defaults < global < workspace < CLI.
-`--mission NAME` clears a configured prompt; `--prompt PATH` replaces the named
-mission including its built-in completion criteria. Supplying both flags is an error.
-`--completion-criteria TEXT` overrides runtime `mission.completionCriteria`, which explicitly
+`--mission NAME` clears a configured prompt; `--mission PATH` replaces the named
+mission including its built-in completion criteria.
+`--completion TEXT` overrides runtime `mission.completionCriteria`, which explicitly
 overrides built-in criteria and can accompany custom or embedded missions.
 AgentDefinition also accepts optional completion criteria.
 Custom prompts should supply criteria appropriate to their own assignment.
@@ -520,7 +538,7 @@ commands to mechanically check deliverables. `--skip-checks` retains its existin
 
 To run a bounded IO assignment with rotation and artifact checks, set `"workspace": { "mode": "io" }`, put source material and any schema in `input/`, configure `"baseline": []` and output `verification` commands, then run `swag run`. Existing failure, saturation, count, timeout, and scheduling bounds still apply
 before an objective is fulfilled. To run a custom finite assignment, use
-`swag run --prompt assignment.md --mode io --completion-criteria "Every input document has a reviewed output counterpart" --count 10`.
+`swag run --mission assignment.md --mode io --completion "Every input document has a reviewed output counterpart" --count 10`.
 
 
 ## Review, events, and tasks
