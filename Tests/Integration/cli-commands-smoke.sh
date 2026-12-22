@@ -451,13 +451,13 @@ cat > flows/smoke-flow.json <<'FLOWJSON'
     {
       "name": "stage-one",
       "prompt": "FLOW_STAGE_ONE: write stage1.txt and finish.",
-      "completionCriteria": "stage1.txt exists",
+      "completion": "stage1.txt exists",
       "maxIterations": 1
     },
     {
       "name": "stage-two",
       "prompt": "FLOW_STAGE_TWO: verify stage1.txt, write stage2.txt, and finish.",
-      "completionCriteria": "stage2.txt exists",
+      "completion": "stage2.txt exists",
       "maxIterations": 1
     }
   ]

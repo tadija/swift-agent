@@ -18,18 +18,18 @@ need no checkout or download.
 | `code-review` | `standard` | Find, fix, and verify one concrete defect per iteration |
 | `release-notes` | `io` | Produce `output/release-notes.md` from supplied source material |
 | `translation` | `io` | Translate supplied documents into `output/`; specify the target language in input instructions |
-| `tasks` | `tasks` | Fulfill queued assignments with built-in task and directory reports |
 | `planning` | `standard` | Turn an idea from `--instructions` into ordered assignments in `tasks/` |
 | `data-extraction` | `io` | Produce `output/records.json` and `output/report.md`; supply a schema if needed |
 
-Select the mode explicitly; choosing a mission does not change mode, delivery,
-or iteration limits. `boy-scout`, `documentation`, and `code-review` are continuous. The IO examples include
-completion criteria and stop after a completion claim passes verification and
-acceptance, including when existing output already fulfills the objective.
+Bundled IO missions (`release-notes`, `translation`, `data-extraction`) declare
+`mode: io` and automatically select IO workspace mode when `workspace.mode` is
+default (`standard`). `boy-scout`, `documentation`, and `code-review` are continuous.
+The IO examples include completion criteria and stop after a completion claim passes
+verification and acceptance, including when existing output already fulfills the objective.
 
 ```sh
 swag run --mission documentation --count 3
-swag run --mission data-extraction --mode io --count 10
+swag run --mission data-extraction --count 10
 ```
 
 An IO workspace conventionally contains `input/` for source material and `output/`
@@ -98,19 +98,19 @@ bundled mission's completion criteria. Supply YAML frontmatter or runtime criter
 
 ### Mission frontmatter metadata
 
-Workspace/user missions (`missions/NAME.md`) and explicit mission Markdown files (`--mission PATH`) may start with an optional YAML frontmatter block (`---` ... `---`) declaring any subset of `summary`, `completionCriteria`, and `mode` (`standard`, `io`, or `tasks`):
+Workspace/user missions (`missions/NAME.md`) and explicit mission Markdown files (`--mission PATH`) may start with an optional YAML frontmatter block (`---` ... `---`) declaring any subset of `summary`, `completion`, and `mode` (`standard` or `io`):
 
 ```markdown
 ---
 summary: Extract structured release metadata
-completionCriteria: output/records.json validates against input/schema.json
+completion: output/records.json validates against input/schema.json
 mode: io
 ---
 
 Read input/ and write output/records.json.
 ```
 
-Unknown frontmatter keys or empty Markdown bodies fail validation. Runtime `mission.completionCriteria` / `--completion` takes precedence over frontmatter `completionCriteria`. When `workspace.mode` is the default (`standard`), frontmatter `mode` is applied automatically during prompt preview and execution.
+Unknown frontmatter keys or empty Markdown bodies fail validation. Runtime `mission.completion` / `--completion` takes precedence over frontmatter `completion`. When `workspace.mode` is the default (`standard`), frontmatter `mode` is applied automatically during prompt preview and execution.
 
 An explicit mission file (`--mission PATH`) or configured `mission.prompt` takes precedence over a selected name;
 an embedded product mission remains the fallback. The selected text and criteria
@@ -133,14 +133,15 @@ Turn an idea into a queue using the `planning` mission in standard mode:
 
 ```sh
 swag run --mission planning --instructions "Add search to the notes app" --count 3
-swag run --mission tasks --mode tasks --count 20
+swag run --tasks --count 20
 ```
 
 Planning reuses an existing tasks directory variant, or creates `tasks/`, with ordered Markdown assignments including context,
 dependencies, acceptance criteria, and verification. It preserves existing work and
-plans without implementing. Supply the idea with `--instructions`. Mission selection
-does not change mode; execute the resulting queue with `--mode tasks`.
-Use `modes.tasks.tasksDir` to select a different queue for execution. Each task receives a
+plans without implementing. Supply the idea with `--instructions`. Execute the resulting
+queue with `--tasks` (optionally combined with `--mode io` for IO task queues or `--mission`
+for reusable guidance).
+Use `tasks.dir` to select a different queue for execution. Each task receives a
 `<task-name>-report.md`; `tasks-report.md` tracks the directory's overall progress.
 See [tasks mode](Workflows.md#tasks-mode) for reporting and delivery details.
 
@@ -149,5 +150,5 @@ See [tasks mode](Workflows.md#tasks-mode) for reporting and delivery details.
 `run --mission NAME|PATH` accepts either a reusable mission name or a Markdown file path.
 A bare name resolves in `workspace > user > bundled` order (bundled missions may include built-in completion criteria).
 A value containing `/` or ending in `.md` (or matching an existing file) reads that exact Markdown file directly, bypassing discovery and replacing any configured or embedded mission; relative CLI paths resolve from the invocation directory.
-A mission file may declare optional YAML frontmatter (`summary`, `completionCriteria`, `mode`), and runtime `--completion TEXT` overrides frontmatter or bundled criteria.
+A mission file may declare optional YAML frontmatter (`summary`, `completion`, `mode`), and runtime `--completion TEXT` overrides frontmatter or bundled criteria.
 Both forms use the same execution contract and neither selects delivery.

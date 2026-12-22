@@ -171,9 +171,9 @@ extension Runner {
         do {
             try WorkspaceFiles.copyForReview(workspace, to: directory)
             if configuration.workspace.mode == .io {
-                let input = sourceRoot.appendingPathComponent(configuration.modes.io.inputDir)
+                let input = sourceRoot.appendingPathComponent(configuration.io.inputDir)
                 try WorkspaceFiles.validatePath(input, within: sourceRoot)
-                let target = directory.appendingPathComponent(configuration.modes.io.inputDir)
+                let target = directory.appendingPathComponent(configuration.io.inputDir)
                 if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
                 try FileManager.default.createDirectory(
                     at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -187,8 +187,8 @@ extension Runner {
                 "reviewer.prompt",
                 values: [
                     "mission": mission, "instructions": configuration.instructions, "delivery": record.delivery.rawValue,
-                    "mode": record.mode.rawValue, "input_path": configuration.modes.io.inputDir,
-                    "output_path": configuration.modes.io.outputDir, "harness": record.harness,
+                    "mode": record.mode.rawValue, "input_path": configuration.io.inputDir,
+                    "output_path": configuration.io.outputDir, "harness": record.harness,
                     "task_path": record.taskPath ?? "none", "executor_report": record.task ?? "none", "changes": changes,
                     "checks": checks,
                 ])

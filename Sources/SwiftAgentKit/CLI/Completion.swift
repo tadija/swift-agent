@@ -81,9 +81,9 @@ struct CLICommandSpec: Sendable {
                 name: "schedule", summary: "Manage schedules and launchd/systemd timers",
                 subcommands: ["add", "list", "status", "logs", "install", "uninstall", "remove"],
                 options: [
-                    "--at", "--duration", "--days", "--mission", "--flow", "--count", "--mode", "--delivery", "--action",
-                    "--forge", "--branch", "--base", "--harness", "--reviewer", "--sandbox", "--instructions", "--yolo",
-                    "--skip-checks", "--env-file", "--tail", "--format", "--workspace",
+                    "--at", "--duration", "--days", "--mission", "--tasks", "--flow", "--count", "--mode", "--delivery",
+                    "--action", "--forge", "--branch", "--base", "--harness", "--reviewer", "--sandbox", "--instructions",
+                    "--yolo", "--skip-checks", "--env-file", "--tail", "--format", "--workspace",
                 ], optionValues: scheduleValues),
             CLICommandSpec(
                 name: "clean", summary: "Remove abandoned worktrees and staging artifacts",

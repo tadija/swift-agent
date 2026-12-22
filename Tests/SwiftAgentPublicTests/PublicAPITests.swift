@@ -201,7 +201,7 @@ extension PublicAPITests {
         try FileManager.default.createDirectory(at: queue, withIntermediateDirectories: true)
         for name in ["a.md", "b.md"] { try Data("Write a report".utf8).write(to: queue.appendingPathComponent(name)) }
         var configuration = Configuration()
-        configuration.workspace.mode = .tasks
+        configuration.tasks.enabled = true
         configuration.limits.maxIterations = 3
         configuration.verification = ["test -s report"]
         configuration.baseline = []

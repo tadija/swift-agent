@@ -131,8 +131,8 @@ JSONL uses the same exit codes as text output; an empty task queue succeeds.
 
 ## Tasks mode
 
-Set `"workspace": { "mode": "tasks" }` in `swag.json` (see [swag-complete.json](Examples/swag-complete.json)) and
-adapt its verification commands to your project. Add Markdown assignments to
+Set `"tasks": { "enabled": true }` in `swag.json` (see [swag-complete.json](Examples/swag-complete.json)) or pass `--tasks` on the CLI, and
+adapt verification commands to your project. Add Markdown assignments to
 the queue:
 
 ```text
@@ -144,11 +144,12 @@ tasks/
 ```
 
 ```sh
-swag run --mode tasks --count 10
-swag run --mode tasks --delivery git --action push --count 10
+swag run --tasks --count 10
+swag run --tasks --delivery git --action push --count 10
+swag run --tasks --mode io --count 10
 ```
 
-Reports are enabled by default. Set `"modes": {"tasks": {"generateReports": false}}` in `swag.json`
+Reports are enabled by default. Set `"tasks": {"generateReports": false}` in `swag.json`
 to disable both per-task reports and `tasks-report.md`. Existing reports are left
 untouched, and report templates are not loaded when reporting is disabled.
 Task execution, lifecycle moves, and execution history still work normally.
@@ -233,7 +234,7 @@ The default queue discovers `tasks/` case-insensitively, with an optional leadin
 dot, so `Tasks/`, `.tasks/`, and `.TASKS/` work too. The existing spelling is used
 for lifecycle moves, events, history, reports, and protected paths. If no match exists,
 `tasks/` is created. Multiple variants produce an ambiguity error.
-A nondefault `modes.tasks.tasksDir` selects an exact relative queue path without discovery. The engine rejects
+A nondefault `tasks.dir` selects an exact relative queue path without discovery. The engine rejects
 traversal, symlink paths, multiple active files, and destination overwrites. An
 exclusive queue lock serializes cooperating products/data roots sharing that
 physical queue. The hidden `.swag-tasks.lock` file is persistent and can be
@@ -280,4 +281,4 @@ Override stage iteration budgets for any flow via `limits.maxFlowStageIterations
 
 ### Custom flows
 
-Place JSON/JSONC flow files in `flows/*.json` (workspace) or `$XDG_CONFIG_HOME/swag/flows/*.json` (user), or point `--flow` directly at any flow file (`swag run --flow path/to/my-flow.json`). Discovery follows `workspace > user > bundled` precedence. See [example flows](Examples/flows.md) (or export one with `swag flow NAME > flows/my-flow.json`) and the [flow JSON Schema](Schemas/flow.schema.json). Each stage supports `name`, `mission` or inline `prompt`, `instructions`, `completionCriteria`, `mode`, `maxIterations` (1–200), per-stage `harness` (string or array) and `reviewer` overrides, `skipChecks`, and `allowIncomplete`. Unknown keys and duplicate stage names are rejected. Top-level `onComplete` accepts `"none"`, `"squash"`, `"push"`, or `"pr"` (and may be overridden on the CLI via `swag run --flow ... --action commit|squash|push|pr`).
+Place JSON/JSONC flow files in `flows/*.json` (workspace) or `$XDG_CONFIG_HOME/swag/flows/*.json` (user), or point `--flow` directly at any flow file (`swag run --flow path/to/my-flow.json`). Discovery follows `workspace > user > bundled` precedence. See [example flows](Examples/flows.md) (or export one with `swag flow NAME > flows/my-flow.json`) and the [flow JSON Schema](Schemas/flow.schema.json). Each stage supports `name`, `mission` or inline `prompt`, `instructions`, `completion`, `mode`, `maxIterations` (1–200), per-stage `harness` (string or array) and `reviewer` overrides, `skipChecks`, and `allowIncomplete`. Unknown keys and duplicate stage names are rejected. Top-level `onComplete` accepts `"none"`, `"squash"`, `"push"`, or `"pr"` (and may be overridden on the CLI via `swag run --flow ... --action commit|squash|push|pr`).

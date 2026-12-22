@@ -2,7 +2,8 @@ import Foundation
 
 extension AgentCLI {
     static let runFlags: Set<String> = [
-        "--skip-checks", "--yolo", "--force", "--verbose", "--stream", "--resume", "--trust-workspace", "--no-workspace-config",
+        "--tasks", "--skip-checks", "--yolo", "--force", "--verbose", "--stream", "--resume", "--trust-workspace",
+        "--no-workspace-config",
     ]
     static let runValueOptions: Set<String> = [
         "--format", "--reviewer", "--duration", "--until", "--mode", "--sandbox", "--action", "--forge", "--delivery",
@@ -101,6 +102,7 @@ extension AgentCLI {
             index += 1
             if runFlags.contains(option) {
                 switch option {
+                case "--tasks": configuration.tasks.enabled = true
                 case "--skip-checks": skipChecks = true
                 case "--yolo": yolo = true
                 case "--force": force = true
@@ -130,7 +132,7 @@ extension AgentCLI {
                     ? Date().addingTimeInterval(ExecutionWindow.duration(value)) : ExecutionWindow.until(value)
             case "--mode":
                 guard let mode = ExecutionMode(rawValue: value) else {
-                    throw AgentError.message("--mode must be standard, io, or tasks")
+                    throw AgentError.message("--mode must be standard or io")
                 }
                 configuration.workspace.mode = mode
             case "--sandbox":
@@ -168,7 +170,7 @@ extension AgentCLI {
             case "--gemini-model": configuration.providers.gemini.model = value
             case "--gemini-host": configuration.providers.gemini.baseURL = value
             case "--gemini-key-env": configuration.providers.gemini.apiKeyEnv = value
-            case "--completion": configuration.mission.completionCriteria = value
+            case "--completion": configuration.mission.completion = value
             case "--mission":
                 guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     throw AgentError.message("--mission requires a nonempty name or path")
@@ -202,8 +204,11 @@ extension AgentCLI {
         guard !(options.contains("--mission") && options.contains("--flow")) else {
             throw AgentError.message("Choose either --mission or --flow, not both")
         }
-        if resume && options.contains("--mission") {
-            throw AgentError.message("--resume can only be used with multi-stage flows (omit --mission)")
+        guard !(options.contains("--tasks") && options.contains("--flow")) else {
+            throw AgentError.message("Choose either --tasks or --flow, not both")
+        }
+        if resume && (options.contains("--mission") || options.contains("--tasks")) {
+            throw AgentError.message("--resume can only be used with multi-stage flows (omit --mission and --tasks)")
         }
         if startStage != nil && selectedFlow == nil { throw AgentError.message("--stage requires --flow NAME|PATH") }
         if resume && startStage != nil { throw AgentError.message("Choose either --resume or --stage, not both") }
@@ -393,7 +398,7 @@ extension AgentCLI {
         }
         reportTotal()
         if record.outcome == .completed, !record.terminal {
-            report(configuration.workspace.mode == .tasks ? "Task completed." : "Mission completed.")
+            report(configuration.tasks.enabled ? "Task completed." : "Mission completed.")
         }
         if let squashCommit = result.squashCommit {
             let target = configuration.git.base ?? "base"

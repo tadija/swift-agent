@@ -17,12 +17,14 @@ final class GenerationTests: XCTestCase {
 
     func testIndependentModeAndGitActionMetadata() throws {
         for delivery in ["local", "git"] {
-            for mode in ["standard", "io", "tasks"] {
+            for mode in ["standard", "io"] {
                 for action in ["commit", "push", "pr"] {
-                    let product = try metadata(["delivery": delivery, "mode": mode, "gitAction": action])
+                    let product = try metadata(["delivery": delivery, "mode": mode, "tasks": true, "gitAction": action])
                     XCTAssertEqual(product.gitAction, action)
                     XCTAssertEqual(product.mode, mode)
+                    XCTAssertEqual(product.tasks, true)
                     XCTAssertTrue(product.source.contains("let mode: String?"))
+                    XCTAssertTrue(product.source.contains("let tasks: Bool?"))
                 }
             }
         }
@@ -30,6 +32,7 @@ final class GenerationTests: XCTestCase {
         XCTAssertThrowsError(try metadata(["push": true]))
         XCTAssertThrowsError(try metadata(["branch": "main"]))
         XCTAssertThrowsError(try metadata(["commitIdentity": "git"]))
+        XCTAssertThrowsError(try metadata(["mode": "tasks"]))
         XCTAssertThrowsError(try metadata(["mode": "other"]))
         XCTAssertThrowsError(try metadata(["gitAction": "other"]))
     }

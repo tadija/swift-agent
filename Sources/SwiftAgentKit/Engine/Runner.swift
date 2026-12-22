@@ -54,7 +54,7 @@ public final class Runner: Sendable {
     ) throws -> (configuration: Configuration, mission: Mission) {
         var config = try configuration ?? Configuration.load(workspace: repository, agent: agent)
         let resolvedMission = try config.resolvedMission(workspace: repository, agent: agent)
-        config.mission.completionCriteria = resolvedMission.completionCriteria
+        config.mission.completion = resolvedMission.completion
         if let missionMode = resolvedMission.mode, config.workspace.mode == .standard { config.workspace.mode = missionMode }
         return (config, resolvedMission)
     }
@@ -94,12 +94,12 @@ public final class Runner: Sendable {
     private func resolve(_ configuration: Configuration, repository: Workspace) async throws -> Configuration {
         var configuration = configuration
         if configuration.workspace.mode == .io {
-            if configuration.modes.io.inputDir == "input" {
-                configuration.modes.io.inputDir = try WorkspaceFiles.conventionalDirectory("input", in: repository.root)
+            if configuration.io.inputDir == "input" {
+                configuration.io.inputDir = try WorkspaceFiles.conventionalDirectory("input", in: repository.root)
                     .lastPathComponent
             }
-            if configuration.modes.io.outputDir == "output" {
-                configuration.modes.io.outputDir = try WorkspaceFiles.conventionalDirectory("output", in: repository.root)
+            if configuration.io.outputDir == "output" {
+                configuration.io.outputDir = try WorkspaceFiles.conventionalDirectory("output", in: repository.root)
                     .lastPathComponent
             }
             try configuration.validate()
@@ -158,7 +158,7 @@ public final class Runner: Sendable {
         configuration.workspace.protectedPaths.append(agent.executableName + ".json")
         let resolvedMission = try missionOverride ?? configuration.resolvedMission(workspace: repo, agent: agent)
         let mission = resolvedMission.markdown
-        configuration.mission.completionCriteria = resolvedMission.completionCriteria
+        configuration.mission.completion = resolvedMission.completion
         if let missionMode = resolvedMission.mode, configuration.workspace.mode == .standard {
             configuration.workspace.mode = missionMode
             try configuration.validate(workspace: repo)
@@ -213,15 +213,14 @@ public final class Runner: Sendable {
                     ExecutionEvent(type: .runFinished, sessionID: sessionID, workspace: repo.root.path, outcome: runOutcome))
             }
             let queue =
-                try configuration.workspace.mode == .tasks
+                try configuration.tasks.enabled
                 ? TaskQueue(
-                    workspace: repo, path: configuration.modes.tasks.tasksDir,
-                    reports: configuration.modes.tasks.generateReports, templates: agent.templates) : nil
+                    workspace: repo, path: configuration.tasks.dir, reports: configuration.tasks.generateReports,
+                    templates: agent.templates) : nil
             defer { queue?.lock.release() }
             if let queue {
-                configuration.modes.tasks.tasksDir = String(queue.root.path.dropFirst(repo.root.path.count + 1))
-                let literal = configuration.modes.tasks.tasksDir.map { "\\*?[]".contains($0) ? "\\" + String($0) : String($0) }
-                    .joined()
+                configuration.tasks.dir = String(queue.root.path.dropFirst(repo.root.path.count + 1))
+                let literal = configuration.tasks.dir.map { "\\*?[]".contains($0) ? "\\" + String($0) : String($0) }.joined()
                 configuration.workspace.protectedPaths += [literal, literal + "/*"]
             }
             var activeTask: (url: URL, text: String, resumed: Bool)?
@@ -254,14 +253,14 @@ public final class Runner: Sendable {
                         ExecutionEvent(
                             type: selected.resumed ? .taskResumed : .taskClaimed, sessionID: sessionID,
                             workspace: repo.root.path,
-                            taskPath: configuration.modes.tasks.tasksDir + "/wip/" + selected.url.lastPathComponent))
+                            taskPath: configuration.tasks.dir + "/wip/" + selected.url.lastPathComponent))
                 }
                 var iterationConfig = configuration
                 var iterationMission = mission
                 if let activeTask {
-                    iterationConfig.mission.completionCriteria =
+                    iterationConfig.mission.completion =
                         "The active task is fully fulfilled, with its requested results verified. "
-                        + (configuration.mission.completionCriteria ?? "")
+                        + (configuration.mission.completion ?? "")
                     iterationMission = agent.templates.renderKnown(
                         "tasks.assignment", values: ["mission": mission, "assignment": activeTask.text])
                 }
@@ -271,7 +270,7 @@ public final class Runner: Sendable {
                 var record = try await iteration(
                     repo: repo, config: iterationConfig, harness: harness, reviewer: resolvedReviewer, store: store,
                     sessionID: sessionID, mission: iterationMission,
-                    taskPath: activeTask.map { configuration.modes.tasks.tasksDir + "/wip/" + $0.url.lastPathComponent },
+                    taskPath: activeTask.map { configuration.tasks.dir + "/wip/" + $0.url.lastPathComponent },
                     deadline: ProcessInfo.processInfo.systemUptime + budget, force: force, branchWasExplicit: branchWasExplicit,
                     skipChecks: skipChecks, observer: observer)
                 if let queue, let task = activeTask, record.outcome == .completed, !record.terminal {
@@ -280,7 +279,7 @@ public final class Runner: Sendable {
                         onEvent(
                             ExecutionEvent(
                                 type: .taskCompleted, sessionID: sessionID, workspace: repo.root.path, record: record,
-                                taskPath: configuration.modes.tasks.tasksDir + "/done/" + task.url.lastPathComponent))
+                                taskPath: configuration.tasks.dir + "/done/" + task.url.lastPathComponent))
                         activeTask = nil
                     } catch {
                         record.outcome = .taskTransitionFailed
@@ -289,7 +288,7 @@ public final class Runner: Sendable {
                         try store.save(record)
                     }
                 }
-                if configuration.modes.tasks.generateReports, let queue,
+                if configuration.tasks.generateReports, let queue,
                     let task = activeTask?.url ?? record.taskPath.map({ repo.root.appendingPathComponent($0) })
                 {
                     let summary = Planner.summary(from: record.task ?? "", prefix: agent.executableName)

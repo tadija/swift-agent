@@ -2,47 +2,45 @@
   "missions.audit": {
     "placeholders": [],
     "summary": "Audit the project and write a prioritized roadmap in AUDIT.md (standard)",
-    "completionCriteria": "AUDIT.md exists at the repository root with strong points, weak points, and a prioritized Markdown roadmap."
-  },
-  "missions.tasks": {
-    "placeholders": [],
-    "summary": "Fulfill queued Markdown assignments (tasks)",
-    "completionCriteria": null
+    "completion": "AUDIT.md exists at the repository root with strong points, weak points, and a prioritized Markdown roadmap."
   },
   "missions.planning": {
     "placeholders": [],
     "summary": "Turn an idea into actionable Markdown tasks (standard)",
-    "completionCriteria": "The supplied idea is covered by actionable, ordered Markdown assignments in the workspace tasks directory, with explicit scope, dependencies, acceptance criteria, and verification."
+    "completion": "The supplied idea is covered by actionable, ordered Markdown assignments in the workspace tasks directory, with explicit scope, dependencies, acceptance criteria, and verification."
   },
   "missions.documentation": {
     "placeholders": [],
     "summary": "Continuously improve project documentation (standard)",
-    "completionCriteria": null
+    "completion": null
   },
   "missions.boy-scout": {
     "placeholders": [],
     "summary": "Leave the codebase a little better than you found it (standard)",
-    "completionCriteria": null
+    "completion": null
   },
   "missions.code-review": {
     "placeholders": [],
     "summary": "Continuously review and fix concrete defects (standard)",
-    "completionCriteria": null
+    "completion": null
   },
   "missions.release-notes": {
     "placeholders": [],
     "summary": "Produce release notes from supplied material (io)",
-    "completionCriteria": "All input material is accounted for in output/release-notes.md, with user-visible changes, compatibility notes, source references, and explicit unresolved ambiguities."
+    "completion": "All input material is accounted for in output/release-notes.md, with user-visible changes, compatibility notes, source references, and explicit unresolved ambiguities.",
+    "mode": "io"
   },
   "missions.translation": {
     "placeholders": [],
     "summary": "Translate supplied documents using input instructions (io)",
-    "completionCriteria": "Every supplied document has a complete, reviewed translation in the explicitly requested target language, preserving structure and technical identifiers."
+    "completion": "Every supplied document has a complete, reviewed translation in the explicitly requested target language, preserving structure and technical identifiers.",
+    "mode": "io"
   },
   "missions.data-extraction": {
     "placeholders": [],
     "summary": "Extract structured records from supplied material (io)",
-    "completionCriteria": "All input sources have been processed, output/records.json is valid JSON conforming to the supplied or documented schema, and output/report.md documents sources, missing values, and ambiguities."
+    "completion": "All input sources have been processed, output/records.json is valid JSON conforming to the supplied or documented schema, and output/report.md documents sources, missing values, and ambiguities.",
+    "mode": "io"
   },
   "tasks.report": {
     "placeholders": [

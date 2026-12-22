@@ -10,7 +10,8 @@ func literal(_ value: String) -> String {
 struct Metadata: Decodable {
     let placeholders: [String]
     let summary: String?
-    let completionCriteria: String?
+    let completion: String?
+    let mode: String?
 }
 
 func load(_ root: URL) throws -> [String: String] {
@@ -84,6 +85,9 @@ do {
         guard Set(templates.keys) == Set(schema.keys) else { throw Failure("Catalog and Markdown template IDs differ") }
         for (id, text) in templates {
             if id.hasPrefix("missions."), schema[id]?.summary == nil { throw Failure("Mission summary is required: " + id) }
+            if let mode = schema[id]?.mode, !["standard", "io"].contains(mode) {
+                throw Failure("Mission mode must be standard or io: " + id)
+            }
             guard fields(text) == Set(schema[id]!.placeholders) else {
                 throw Failure("Placeholder schema differs from bundled template: " + id)
             }

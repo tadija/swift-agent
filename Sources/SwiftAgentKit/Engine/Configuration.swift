@@ -5,7 +5,7 @@ public enum Delivery: String, Codable, Sendable, CaseIterable { case local, git 
 
 public enum GitAction: String, Codable, Sendable, CaseIterable { case commit, push, pr, squash }
 public enum GitForge: String, Codable, Sendable, CaseIterable { case auto, github, gitlab }
-public enum ExecutionMode: String, Codable, Sendable, CaseIterable { case standard, io, tasks }
+public enum ExecutionMode: String, Codable, Sendable, CaseIterable { case standard, io }
 
 /// A sensitive setting overridden by a repository-local configuration file (`swag.json`).
 public struct WorkspaceConfigRisk: Codable, Sendable, Equatable {
@@ -25,8 +25,9 @@ public struct Configuration: Codable, Sendable, Equatable {
     public var baseline: [String]?
     public var verification: [String]?
     public var mission: MissionConfiguration = .init()
+    public var tasks: TasksConfiguration = .init()
+    public var io: IOConfiguration = .init()
     public var workspace: WorkspaceConfiguration = .init()
-    public var modes: ModesConfiguration = .init()
     public var git: GitConfiguration = .init()
     public var providers: ProvidersConfiguration = .init()
     public var harnessArgs: [String: [String]] = [:]
@@ -35,13 +36,14 @@ public struct Configuration: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case executor, reviewer, instructions, baseline, verification
-        case mission, workspace, modes, git, providers, harnessArgs, tools, limits
+        case mission, tasks, io, workspace, git, providers, harnessArgs, tools, limits
     }
 
     public init(agent: AgentDefinition = .generic) {
         workspace = WorkspaceConfiguration(mode: agent.mode, delivery: agent.delivery)
         git = GitConfiguration(action: agent.gitAction, identity: agent.gitIdentity)
-        mission = MissionConfiguration(completionCriteria: agent.completionCriteria)
+        mission = MissionConfiguration(completion: agent.completion)
+        tasks = TasksConfiguration(enabled: agent.tasks)
         limits = LimitsConfiguration(saturationLimit: agent.saturationLimit)
     }
 
@@ -63,10 +65,11 @@ public struct Configuration: Codable, Sendable, Equatable {
         baseline = try values.decodeIfPresent([String].self, forKey: .baseline)
         verification = try values.decodeIfPresent([String].self, forKey: .verification)
         mission = values.contains(.mission) ? try values.decode(MissionConfiguration.self, forKey: .mission) : defaults.mission
+        tasks = values.contains(.tasks) ? try values.decode(TasksConfiguration.self, forKey: .tasks) : defaults.tasks
+        io = values.contains(.io) ? try values.decode(IOConfiguration.self, forKey: .io) : defaults.io
         workspace =
             values.contains(.workspace)
             ? try values.decode(WorkspaceConfiguration.self, forKey: .workspace) : defaults.workspace
-        modes = values.contains(.modes) ? try values.decode(ModesConfiguration.self, forKey: .modes) : defaults.modes
         git = values.contains(.git) ? try values.decode(GitConfiguration.self, forKey: .git) : defaults.git
         providers =
             values.contains(.providers)
@@ -92,8 +95,9 @@ public struct Configuration: Codable, Sendable, Equatable {
         try container.encode(baseline, forKey: .baseline)
         try container.encode(verification, forKey: .verification)
         try container.encode(mission, forKey: .mission)
+        try container.encode(tasks, forKey: .tasks)
+        try container.encode(io, forKey: .io)
         try container.encode(workspace, forKey: .workspace)
-        try container.encode(modes, forKey: .modes)
         try container.encode(git, forKey: .git)
         try container.encode(providers, forKey: .providers)
         try container.encode(harnessArgs, forKey: .harnessArgs)
@@ -417,8 +421,8 @@ public struct Configuration: Codable, Sendable, Equatable {
         for (name, command) in tools { try Self.validateToolCommand(command, name: name) }
         try mission.validate()
         try workspace.validate()
-        if workspace.mode == .tasks { try modes.tasks.validate() }
-        if workspace.mode == .io { try modes.io.validate() }
+        if tasks.enabled || tasks.dir != "tasks" { try tasks.validate() }
+        if workspace.mode == .io { try io.validate() }
         try git.validate()
         try providers.validate()
         try limits.validate()

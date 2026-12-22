@@ -51,14 +51,14 @@ public enum AgentCLI {
 
                 Run a mission in the current workspace.
 
-                Mission & iterations:
+                Work & iterations:
                   --mission NAME|PATH               Select a workspace, user, or bundled mission, or a Markdown file
+                  --tasks                           Work through queued Markdown tasks in tasks/ (combinable with --mission)
                   --instructions TEXT               Override configured project guidance
                   --count N                         Maximum iterations (default: 1; overrides flow stage limit with --flow)
                   --duration DURATION               Execution window, e.g. 4h
                   --until HH:MM                     Local stop time (24-hour HH:MM)
                   --completion TEXT                 Define completion criteria for this run
-                  --mode MODE                       standard, io, or tasks (default: \(agent.mode.rawValue))
 
                 Flows:
                   --flow NAME|PATH                  Run a multi-stage flow by name or JSON path (see '\(name) flow list')
@@ -90,8 +90,9 @@ public enum AgentCLI {
                   --force                           Adopt an existing target branch from its tip
                   --identity VALUE                  "Name <email>" or git for configured Git identity
 
-                Execution & output:
+                Workspace & execution:
                   -C, --workspace DIR               Target workspace directory (default: current directory)
+                  --mode MODE                       Workspace shape: standard or io (default: \(agent.mode.rawValue))
                   --sandbox MODE                    off (default), workspace, strict, or container sandbox
                   --trust-workspace                 Acknowledge sensitive overrides in workspace config and silence trust warnings
                   --no-workspace-config             Ignore repository-local \(name).json (use user config, defaults, and CLI flags only)
@@ -239,7 +240,7 @@ public enum AgentCLI {
                 Manage generated schedule files and native launchd/systemd timers.
 
                 Schedule subcommands:
-                  add --at HH:MM --duration DURATION [--days DAYS] [--mission NAME|PATH | --flow NAME|PATH] [--count N] [--mode MODE] [--delivery DELIVERY] [--action ACTION] [--forge FORGE] [--branch NAME] [--base REV] [--harness NAME] [--reviewer NAME] [--sandbox MODE] [--instructions TEXT] [--yolo] [--skip-checks] [--env-file PATH]
+                  add --at HH:MM --duration DURATION [--days DAYS] [--mission NAME|PATH] [--tasks] [--flow NAME|PATH] [--count N] [--mode MODE] [--delivery DELIVERY] [--action ACTION] [--forge FORGE] [--branch NAME] [--base REV] [--harness NAME] [--reviewer NAME] [--sandbox MODE] [--instructions TEXT] [--yolo] [--skip-checks] [--env-file PATH]
                                                     Generate a schedule (host local time; days: daily, weekdays, weekends, mon-fri, mon,wed,fri)
                   list [--format text|json]        List generated schedules
                   status [ID] [--format text|json] Show installation status and log info

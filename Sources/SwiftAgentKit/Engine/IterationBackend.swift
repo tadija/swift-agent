@@ -125,7 +125,7 @@ final class GitIterationBackend: IterationBackend {
             try await config.workspace.delivery == .local
             ? repo.snapshotTreeAsync(
                 at: resolvedDestination!, baseline: baseline, index: snapshotIndex,
-                outputPath: config.workspace.mode == .io ? config.modes.io.outputDir : nil)
+                outputPath: config.workspace.mode == .io ? config.io.outputDir : nil)
             : repo.gitAsync(["rev-parse", baseline + "^{tree}"])
     }
 
@@ -156,10 +156,10 @@ final class GitIterationBackend: IterationBackend {
                 ], at: directory)
         }
         if config.workspace.mode == .io,
-            FileManager.default.fileExists(atPath: directory.appendingPathComponent(config.modes.io.outputDir).path)
+            FileManager.default.fileExists(atPath: directory.appendingPathComponent(config.io.outputDir).path)
         {
             try await repo.gitAsync(
-                ["--literal-pathspecs", "add", "--all", "--force", "--", config.modes.io.outputDir], at: directory)
+                ["--literal-pathspecs", "add", "--all", "--force", "--", config.io.outputDir], at: directory)
         }
     }
 
@@ -254,7 +254,7 @@ final class GitIterationBackend: IterationBackend {
                         try await repo.gitAsync(["symbolic-ref", "--quiet", "HEAD"], at: destination) == target,
                         try await repo.snapshotTreeAsync(
                             at: destination, baseline: baseline, index: snapshotIndex,
-                            outputPath: config.workspace.mode == .io ? config.modes.io.outputDir : nil) == initialTree
+                            outputPath: config.workspace.mode == .io ? config.io.outputDir : nil) == initialTree
                     else {
                         throw AgentError.message("Destination checkout changed during the run; completion was not accepted")
                     }
@@ -264,7 +264,7 @@ final class GitIterationBackend: IterationBackend {
                 guard let destination, try await repo.gitAsync(["symbolic-ref", "--quiet", "HEAD"], at: destination) == target,
                     try await repo.snapshotTreeAsync(
                         at: destination, baseline: baseline, index: snapshotIndex,
-                        outputPath: config.workspace.mode == .io ? config.modes.io.outputDir : nil) == initialTree
+                        outputPath: config.workspace.mode == .io ? config.io.outputDir : nil) == initialTree
                 else {
                     throw AgentError.message("Destination checkout changed during the run; proposed changes were not applied")
                 }

@@ -6,7 +6,7 @@ The engine is independent of CLI parsing and particular applications.
 
 ## Execution model
 
-Mission defines the assignment. Workspace mode (`standard` by default, `io`, or `tasks`)
+Mission, task queue (`--tasks`), or flow defines the assignment. Workspace mode (`standard` by default, or `io`)
 and delivery (`local` by default or `git`) are independent. Git actions are `commit`
 (default), `push`, `pr`, and `squash`. Configuration encodes delivery and Git action
 separately.
@@ -158,7 +158,7 @@ Markdown files under `missions/` in the invocation workspace and
 Nondefault runtime path overrides select exact paths. The missions directory
 is shared across products in the workspace. Workspace names shadow user names,
 which shadow bundled names. Explicit prompt files and embedded fallback missions
-remain supported. Discovered missions never inherit shadowed bundled criteria, though workspace/user missions and explicit prompt files may declare optional YAML frontmatter (`summary`, `completionCriteria`, `mode`).
+remain supported. Discovered missions never inherit shadowed bundled criteria, though workspace/user missions and explicit prompt files may declare optional YAML frontmatter (`summary`, `completion`, `mode`).
 Session resolution freezes both selected mission text and criteria.
 
 [Workflows](Workflows.md) defines optional independent review, the versioned JSONL

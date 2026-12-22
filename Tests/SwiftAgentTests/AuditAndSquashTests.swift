@@ -102,7 +102,7 @@ final class AuditAndSquashTests: XCTestCase {
         config.git.branch = "feature/next"
         config.git.base = "main"
         config.mission.name = "audit"
-        config.mission.completionCriteria = "Audit roadmap complete and AUDIT.md removed."
+        config.mission.completion = "Audit roadmap complete and AUDIT.md removed."
         config.baseline = []
         config.verification = []
         config.limits.maxIterations = 5

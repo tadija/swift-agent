@@ -124,7 +124,7 @@ final class OllamaTests: RepositoryTestCase {
         try write(".build/cache.txt", "cache")
         try write("node_modules/library/index.js", "dependency")
         try write("tasks/assignment.md", "Assignment")
-        for mode in [ExecutionMode.standard, .tasks] {
+        for mode in [ExecutionMode.standard] {
             let tools = WorkspaceTools(
                 root: checkout, protectedPaths: [], deadline: ProcessInfo.processInfo.systemUptime + 10, mode: mode)
             let listing = try await tools.execute("list_files", arguments: [:])

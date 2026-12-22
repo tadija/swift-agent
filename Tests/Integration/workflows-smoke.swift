@@ -87,7 +87,7 @@ try require(
     inspected.output == "Workspace mission\n\n" && inspected.error.contains("[workspace]"),
     "Inspection mixed metadata with Markdown")
 var configuration: [String: Any] = [
-    "workspace": ["mode": "tasks"], "mission": ["name": "personal"], "limits": ["maxIterations": 4],
+    "tasks": ["enabled": true], "mission": ["name": "personal"], "limits": ["maxIterations": 4],
     "instructions": "PRIVATE_PROJECT_GUIDANCE", "executor": "fixture-executor", "reviewer": "fixture-reviewer",
     "tools": ["fixture-executor": [executor.path, "{prompt}"], "fixture-reviewer": [reviewer.path, "{prompt}"]],
     "baseline": [String](), "verification": ["test -s result.txt"],

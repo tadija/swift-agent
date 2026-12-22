@@ -2,45 +2,49 @@ import XCTest
 @testable import SwiftAgentKit
 
 final class PromptCompositionTests: XCTestCase {
-    func testContractsCoverEveryModeAndDeliveryAction() async throws {
+    func testContractsCoverEveryModeTasksAndDeliveryAction() async throws {
         for mode in ExecutionMode.allCases {
-            for delivery in Delivery.allCases {
-                for action in GitAction.allCases {
-                    var config = Configuration(agent: .testAgent)
-                    config.workspace.mode = mode
-                    config.workspace.delivery = delivery
-                    config.git.action = action
-                    config.modes.tasks.tasksDir = "assignments"
-                    config.mission.completionCriteria = "Deliver the requested result"
-                    let prompt = Planner.prompt(
-                        mission: "Mission text", instructions: "Project guidance", recent: [], configuration: config)
-                    XCTAssertTrue(prompt.hasPrefix(Planner.executionContract))
-                    XCTAssertEqual(prompt.components(separatedBy: "# Execution contract").count, 2)
-                    XCTAssertTrue(prompt.contains("Do not commit, push, change branches/refs"))
-                    XCTAssertTrue(prompt.contains("plain imperative commit summary of at most 50 characters"))
-                    XCTAssertTrue(prompt.contains("Describe the completed change; omit first-person narration"))
-                    XCTAssertTrue(prompt.contains("# Mission\nMission text"))
-                    XCTAssertTrue(prompt.contains("Project guidance"))
-                    XCTAssertTrue(prompt.contains("SWIFT_AGENT_MISSION_COMPLETE"))
-                    XCTAssertTrue(
-                        prompt.contains(
-                            delivery == .local
-                                ? "Delivery: local filesystem changes"
-                                : "Delivery: Git \(action.rawValue), handled by SwiftAgent."))
-                    switch mode {
-                    case .standard:
-                        XCTAssertFalse(prompt.contains("configured queue"))
-                        XCTAssertTrue(prompt.contains("consistent with project guidance"))
-                        XCTAssertTrue(prompt.contains("explain material tradeoffs"))
-                        XCTAssertFalse(prompt.contains("Only output artifacts"))
-                    case .io:
-                        XCTAssertTrue(prompt.contains("Only output artifacts are delivered"))
-                        XCTAssertTrue(prompt.contains("input/ and keep it unchanged"))
-                        XCTAssertTrue(prompt.contains("Binary files and nested directories"))
-                        XCTAssertFalse(prompt.contains("configured queue"))
-                    case .tasks:
-                        XCTAssertTrue(prompt.contains("configured queue is assignments/"))
-                        XCTAssertTrue(prompt.contains("never move task files"))
+            for tasksEnabled in [false, true] {
+                for delivery in Delivery.allCases {
+                    for action in GitAction.allCases {
+                        var config = Configuration(agent: .testAgent)
+                        config.workspace.mode = mode
+                        config.tasks.enabled = tasksEnabled
+                        config.tasks.dir = "assignments"
+                        config.workspace.delivery = delivery
+                        config.git.action = action
+                        config.mission.completion = "Deliver the requested result"
+                        let prompt = Planner.prompt(
+                            mission: "Mission text", instructions: "Project guidance", recent: [], configuration: config)
+                        XCTAssertTrue(prompt.hasPrefix(Planner.executionContract))
+                        XCTAssertEqual(prompt.components(separatedBy: "# Execution contract").count, 2)
+                        XCTAssertTrue(prompt.contains("Do not commit, push, change branches/refs"))
+                        XCTAssertTrue(prompt.contains("plain imperative commit summary of at most 50 characters"))
+                        XCTAssertTrue(prompt.contains("Describe the completed change; omit first-person narration"))
+                        XCTAssertTrue(prompt.contains("# Mission\nMission text"))
+                        XCTAssertTrue(prompt.contains("Project guidance"))
+                        XCTAssertTrue(prompt.contains("SWIFT_AGENT_MISSION_COMPLETE"))
+                        XCTAssertTrue(
+                            prompt.contains(
+                                delivery == .local
+                                    ? "Delivery: local filesystem changes"
+                                    : "Delivery: Git \(action.rawValue), handled by SwiftAgent."))
+                        switch mode {
+                        case .standard:
+                            XCTAssertTrue(prompt.contains("consistent with project guidance"))
+                            XCTAssertTrue(prompt.contains("explain material tradeoffs"))
+                            XCTAssertFalse(prompt.contains("Only output artifacts"))
+                        case .io:
+                            XCTAssertTrue(prompt.contains("Only output artifacts are delivered"))
+                            XCTAssertTrue(prompt.contains("input/ and keep it unchanged"))
+                            XCTAssertTrue(prompt.contains("Binary files and nested directories"))
+                        }
+                        if tasksEnabled {
+                            XCTAssertTrue(prompt.contains("configured queue is assignments/"))
+                            XCTAssertTrue(prompt.contains("never move task files"))
+                        } else {
+                            XCTAssertFalse(prompt.contains("configured queue"))
+                        }
                     }
                 }
             }
@@ -75,7 +79,7 @@ final class PromptCompositionTests: XCTestCase {
 
     func testCompletionAndSummaryIgnoreBlankLines() {
         var config = Configuration(agent: .testAgent)
-        config.mission.completionCriteria = "Done"
+        config.mission.completion = "Done"
         let output = "\n  \n  Fix edge case in parser  \n\nSWIFT_AGENT_MISSION_COMPLETE\n  \n"
         XCTAssertTrue(Planner.claimsCompletion(output, configuration: config))
         XCTAssertTrue(Planner.claimsCompletion("Done.\n\n`SWIFT_AGENT_MISSION_COMPLETE`.\n", configuration: config))

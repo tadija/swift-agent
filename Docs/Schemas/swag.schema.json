@@ -44,14 +44,31 @@
       "properties": {
         "name": { "type": ["string", "null"], "minLength": 1 },
         "prompt": { "type": ["string", "null"], "minLength": 1 },
-        "completionCriteria": { "type": ["string", "null"], "minLength": 1 }
+        "completion": { "type": ["string", "null"], "minLength": 1 }
+      }
+    },
+    "tasks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "dir": { "type": "string", "minLength": 1 },
+        "generateReports": { "type": "boolean" }
+      }
+    },
+    "io": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "inputDir": { "type": "string", "minLength": 1 },
+        "outputDir": { "type": "string", "minLength": 1 }
       }
     },
     "workspace": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "mode": { "type": "string", "enum": ["standard", "io", "tasks"] },
+        "mode": { "type": "string", "enum": ["standard", "io"] },
         "delivery": { "type": "string", "enum": ["local", "git"] },
         "sandbox": { "type": "string", "enum": ["off", "workspace", "strict", "container"] },
         "sandboxImage": { "type": ["string", "null"], "minLength": 1 },
@@ -73,33 +90,6 @@
         "secretAllowlist": {
           "type": "array",
           "items": { "type": "string", "minLength": 1 }
-        }
-      }
-    },
-    "modes": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "standard": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {}
-        },
-        "io": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "inputDir": { "type": "string", "minLength": 1 },
-            "outputDir": { "type": "string", "minLength": 1 }
-          }
-        },
-        "tasks": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "tasksDir": { "type": "string", "minLength": 1 },
-            "generateReports": { "type": "boolean" }
-          }
         }
       }
     },

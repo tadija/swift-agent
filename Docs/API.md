@@ -129,9 +129,8 @@ mission text, completion criteria, and provenance together with
 uses this same resolver.
 
 Set `configuration.workspace.delivery = .local` or `.git`, `configuration.git.action = .commit`,
-and `configuration.workspace.mode = .standard`, `.io`, or `.tasks` independently. IO path overrides
-are `configuration.modes.io.inputDir` and `configuration.modes.io.outputDir`. `AgentDefinition` accepts `gitAction` and
-`mode`.
+and `configuration.workspace.mode = .standard` or `.io` independently of `configuration.tasks.enabled`. IO path overrides
+are `configuration.io.inputDir` and `configuration.io.outputDir`, and task queue settings live under `configuration.tasks` (`enabled`, `dir`, `generateReports`). `AgentDefinition` accepts `gitAction`, `mode`, and `tasks`.
 Use `Runner.diagnose(at:)` to resolve a mission and probe its configured adapters.
 Use `Configuration.writeNew(at:agent:)` to create a configuration file.
 Records include the selected mode and delivery, plus the Git action when applicable.
@@ -143,7 +142,7 @@ definition defaults when adopting those product fields.
 
 Mission library and finite sessions use the shared Runner. `Missions.all` and
 `Missions.named(_:)` expose compiled Markdown and optional completion criteria.
-Set `configuration.mission.name`, `configuration.mission.completionCriteria`, or `configuration.executor` as needed.
+Set `configuration.mission.name`, `configuration.mission.completion`, or `configuration.executor` as needed.
 `Runner.execute(_:)` selects configured adapters;
 supply `harnesses:` for an explicit, ordered collection of adapters.
 `Record.outcome` is a typed `Record.Outcome` enum; `Record.succeeded`

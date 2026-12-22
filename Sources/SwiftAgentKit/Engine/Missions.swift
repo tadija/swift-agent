@@ -7,17 +7,17 @@ public struct Mission: Sendable {
     public let markdown: String
     public let origin: String
     public let sourcePath: String?
-    public let completionCriteria: String?
+    public let completion: String?
     public let mode: ExecutionMode?
 
     init(
-        name: String, summary: String, markdown: String, completionCriteria: String?, origin: String = "bundled",
+        name: String, summary: String, markdown: String, completion: String?, origin: String = "bundled",
         sourcePath: String? = nil, mode: ExecutionMode? = nil
     ) {
         self.name = name
         self.summary = summary
         self.markdown = markdown
-        self.completionCriteria = completionCriteria
+        self.completion = completion
         self.origin = origin
         self.sourcePath = sourcePath
         self.mode = mode
@@ -32,8 +32,8 @@ public enum Missions {
             let metadata = TemplateCatalog.missionMetadata[name]!
             return Mission(
                 name: name, summary: metadata.summary ?? name, markdown: templates.text("missions." + name),
-                completionCriteria: metadata.completionCriteria,
-                origin: templates.isOverridden("missions." + name) ? "product" : "bundled")
+                completion: metadata.completion, origin: templates.isOverridden("missions." + name) ? "product" : "bundled",
+                mode: metadata.mode.flatMap(ExecutionMode.init(rawValue:)))
         }
     }
 
@@ -58,7 +58,7 @@ public enum Missions {
                 let fallbackSummary = parsed.markdown.split(separator: "\n").first.map(String.init) ?? name
                 let mission = Mission(
                     name: name, summary: parsed.summary ?? fallbackSummary, markdown: parsed.markdown,
-                    completionCriteria: parsed.completionCriteria, origin: origin, sourcePath: url.path, mode: parsed.mode)
+                    completion: parsed.completion, origin: origin, sourcePath: url.path, mode: parsed.mode)
                 library[name] = mission
             }
         }
@@ -96,20 +96,20 @@ public enum Missions {
     struct ParsedMission: Sendable {
         let markdown: String
         let summary: String?
-        let completionCriteria: String?
+        let completion: String?
         let mode: ExecutionMode?
     }
 
-    /// Parse optional YAML frontmatter (`summary`, `completionCriteria`, `mode`) from a Markdown mission.
+    /// Parse optional YAML frontmatter (`summary`, `completion`, `mode`) from a Markdown mission.
     static func parseFrontmatter(_ raw: String, path: String? = nil) throws -> ParsedMission {
         let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n")
         let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         guard lines.first?.trimmingCharacters(in: .whitespaces) == "---",
             let closingIndex = lines.dropFirst().firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "---" })
-        else { return ParsedMission(markdown: raw, summary: nil, completionCriteria: nil, mode: nil) }
+        else { return ParsedMission(markdown: raw, summary: nil, completion: nil, mode: nil) }
 
         var summary: String?
-        var completionCriteria: String?
+        var completion: String?
         var mode: ExecutionMode?
         for line in lines[1..<closingIndex] {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -127,7 +127,7 @@ public enum Missions {
             let normalizedValue = (value.isEmpty || value.lowercased() == "null" || value == "~") ? nil : value
             switch key {
             case "summary": summary = normalizedValue
-            case "completionCriteria", "completion_criteria": completionCriteria = normalizedValue
+            case "completion": completion = normalizedValue
             case "mode":
                 if let normalizedValue {
                     guard let parsedMode = ExecutionMode(rawValue: normalizedValue) else {
@@ -140,7 +140,7 @@ public enum Missions {
         }
         let body = lines[(closingIndex + 1)...].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { throw AgentError.message("Mission body is empty\(path.map { " at \($0)" } ?? "")") }
-        return ParsedMission(markdown: body, summary: summary, completionCriteria: completionCriteria, mode: mode)
+        return ParsedMission(markdown: body, summary: summary, completion: completion, mode: mode)
     }
 
     public static func named(_ name: String) throws -> Mission {
@@ -163,25 +163,24 @@ extension Configuration {
             let parsed = try Missions.parseFrontmatter(try Missions.read(url), path: url.path)
             selected = Mission(
                 name: url.deletingPathExtension().lastPathComponent, summary: parsed.summary ?? "Custom prompt",
-                markdown: parsed.markdown, completionCriteria: parsed.completionCriteria, origin: "prompt",
-                sourcePath: url.path, mode: parsed.mode)
+                markdown: parsed.markdown, completion: parsed.completion, origin: "prompt", sourcePath: url.path,
+                mode: parsed.mode)
         } else if let missionName = mission.name {
             selected = try Missions.named(missionName, workspace: workspace, agent: agent)
         } else if let markdown = agent.mission, !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             selected = Mission(
-                name: agent.executableName, summary: agent.name, markdown: markdown, completionCriteria: nil, origin: "embedded"
-            )
-        } else if self.workspace.mode == .tasks, agent.mission == nil {
+                name: agent.executableName, summary: agent.name, markdown: markdown, completion: nil, origin: "embedded")
+        } else if self.tasks.enabled, agent.mission == nil {
             selected = Mission(
                 name: "tasks", summary: "Active task", markdown: "Fulfill the active task against this workspace.",
-                completionCriteria: nil, origin: "tasks")
+                completion: nil, origin: "tasks")
         } else {
-            throw AgentError.message("A mission is required; use --mission NAME|PATH or tasks mode")
+            throw AgentError.message("A mission is required; use --mission NAME|PATH, --tasks, or --flow NAME|PATH")
         }
         return Mission(
             name: selected.name, summary: selected.summary, markdown: selected.markdown,
-            completionCriteria: mission.completionCriteria ?? selected.completionCriteria, origin: selected.origin,
-            sourcePath: selected.sourcePath, mode: selected.mode)
+            completion: mission.completion ?? selected.completion, origin: selected.origin, sourcePath: selected.sourcePath,
+            mode: selected.mode)
     }
 
     /// Mission text for consumers that do not need criteria or provenance.

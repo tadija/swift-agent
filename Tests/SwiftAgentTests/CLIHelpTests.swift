@@ -33,7 +33,7 @@ final class CLIHelpTests: XCTestCase {
         XCTAssertTrue(
             AgentCLI.commandHelpText(
                 for: "run", agent: agent, sourceUpdateEnabled: false, scaffoldingEnabled: false, help: help
-            ).contains("Mission & iterations:"))
+            ).contains("Work & iterations:"))
     }
 
     func testProductCopyKeepsSharedOptionsAndProductDefaults() {
@@ -87,15 +87,16 @@ final class CLIHelpTests: XCTestCase {
             for: "status", agent: .generic, sourceUpdateEnabled: true, scaffoldingEnabled: true, help: CLIHelp())
         XCTAssertTrue(statusHelp.contains("Usage: swag status"))
         XCTAssertTrue(statusHelp.contains("--format FORMAT"))
-        XCTAssertFalse(statusHelp.contains("Mission & iterations:"))
+        XCTAssertFalse(statusHelp.contains("Work & iterations:"))
 
         let runHelp = AgentCLI.commandHelpText(
             for: "run", agent: .generic, sourceUpdateEnabled: true, scaffoldingEnabled: true, help: CLIHelp())
         XCTAssertTrue(runHelp.contains("Usage: swag run"))
-        XCTAssertTrue(runHelp.contains("Mission & iterations:"))
+        XCTAssertTrue(runHelp.contains("Work & iterations:"))
+        XCTAssertTrue(runHelp.contains("Flows:"))
         XCTAssertTrue(runHelp.contains("Harness & review:"))
         XCTAssertTrue(runHelp.contains("Delivery & Git:"))
-        XCTAssertTrue(runHelp.contains("Execution & output:"))
+        XCTAssertTrue(runHelp.contains("Workspace & execution:"))
         XCTAssertFalse(runHelp.contains("Schedule subcommands:"))
 
         let scheduleHelp = AgentCLI.commandHelpText(

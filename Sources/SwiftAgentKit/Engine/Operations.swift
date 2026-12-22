@@ -205,15 +205,14 @@ extension Runner {
         try configuration.validate(workspace: workspace)
         let hasMission =
             configuration.mission.prompt != nil || configuration.mission.name != nil
-            || !(agent.mission?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-            || configuration.workspace.mode == .tasks
+            || !(agent.mission?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) || configuration.tasks.enabled
         let missionWarning: String?
         if hasMission {
             _ = try configuration.resolvedMission(workspace: workspace, agent: agent)
             missionWarning = nil
         } else {
             missionWarning =
-                "No mission configured; pass --mission NAME|PATH or --flow NAME|PATH when running, or configure mission in \(agent.executableName).json."
+                "No mission configured; pass --mission NAME|PATH, --tasks, or --flow NAME|PATH when running, or configure mission in \(agent.executableName).json."
         }
         let workspaceConfigWarnings = try Configuration.workspaceConfigRisks(workspace: workspace, agent: agent)
         let harnesses = try await Harnesses.selectAll(configuration: configuration, directory: workspace.root)

@@ -3,13 +3,16 @@ import XCTest
 
 final class ConfigurationTests: XCTestCase {
     func testTaskReportsDefaultsAndRoundTrip() throws {
-        XCTAssertTrue(Configuration().modes.tasks.generateReports)
-        XCTAssertTrue(try JSONDecoder().decode(Configuration.self, from: Data("{}".utf8)).modes.tasks.generateReports)
+        XCTAssertTrue(Configuration().tasks.generateReports)
+        XCTAssertFalse(Configuration().tasks.enabled)
+        XCTAssertTrue(try JSONDecoder().decode(Configuration.self, from: Data("{}".utf8)).tasks.generateReports)
         let disabled = try JSONDecoder().decode(
-            Configuration.self, from: Data(#"{"modes":{"tasks":{"generateReports":false}}}"#.utf8))
-        XCTAssertFalse(disabled.modes.tasks.generateReports)
+            Configuration.self, from: Data(#"{"tasks":{"enabled":true,"generateReports":false}}"#.utf8))
+        XCTAssertTrue(disabled.tasks.enabled)
+        XCTAssertFalse(disabled.tasks.generateReports)
         let roundTrip = try JSONDecoder().decode(Configuration.self, from: JSONEncoder().encode(disabled))
-        XCTAssertFalse(roundTrip.modes.tasks.generateReports)
+        XCTAssertTrue(roundTrip.tasks.enabled)
+        XCTAssertFalse(roundTrip.tasks.generateReports)
     }
 
     func testRuntimeGitKeysRoundTrip() throws {
@@ -25,18 +28,22 @@ final class ConfigurationTests: XCTestCase {
 
     func testModeDirectoriesRejectAmbiguousAndEscapingPaths() throws {
         for path in ["", ".", "./", "a/..", "/tmp", "a//b", "a/./b", "a/", ".GiT/objects", "a\0b"] {
-            for mode in [ExecutionMode.io, .tasks] {
-                var configuration = Configuration()
-                configuration.workspace.mode = mode
-                configuration.modes.io.inputDir = path
-                configuration.modes.tasks.tasksDir = path
-                XCTAssertThrowsError(try configuration.validate(), "Accepted \(mode): \(path)")
-            }
+            var ioConfig = Configuration()
+            ioConfig.workspace.mode = .io
+            ioConfig.io.inputDir = path
+            XCTAssertThrowsError(try ioConfig.validate(), "Accepted io.inputDir: \(path)")
+
+            var tasksConfig = Configuration()
+            tasksConfig.tasks.enabled = true
+            tasksConfig.tasks.dir = path
+            XCTAssertThrowsError(try tasksConfig.validate(), "Accepted tasks.dir: \(path)")
         }
         for path in ["input", "assets/source", "source files"] {
             var configuration = Configuration()
             configuration.workspace.mode = .io
-            configuration.modes.io.inputDir = path
+            configuration.io.inputDir = path
+            configuration.tasks.enabled = true
+            configuration.tasks.dir = path
             XCTAssertNoThrow(try configuration.validate())
         }
     }
@@ -162,15 +169,18 @@ final class ConfigurationTests: XCTestCase {
         }
         let workspace = try XCTUnwrap(object["workspace"] as? [String: Any])
         XCTAssertTrue(workspace["inventorySkips"] is NSNull)
-        let modes = try XCTUnwrap(object["modes"] as? [String: Any])
-        let standard = try XCTUnwrap(modes["standard"] as? [String: Any])
-        XCTAssertTrue(standard.isEmpty)
-        let tasks = try XCTUnwrap(modes["tasks"] as? [String: Any])
+        let tasks = try XCTUnwrap(object["tasks"] as? [String: Any])
+        XCTAssertEqual(tasks["enabled"] as? Bool, false)
+        XCTAssertEqual(tasks["dir"] as? String, "tasks")
         XCTAssertEqual(tasks["generateReports"] as? Bool, true)
+        let io = try XCTUnwrap(object["io"] as? [String: Any])
+        XCTAssertEqual(io["inputDir"] as? String, "input")
+        XCTAssertEqual(io["outputDir"] as? String, "output")
+        XCTAssertNil(object["modes"])
         let mission = try XCTUnwrap(object["mission"] as? [String: Any])
         XCTAssertTrue(mission["name"] is NSNull)
         XCTAssertTrue(mission["prompt"] is NSNull)
-        XCTAssertTrue(mission["completionCriteria"] is NSNull)
+        XCTAssertTrue(mission["completion"] is NSNull)
         let git = try XCTUnwrap(object["git"] as? [String: Any])
         XCTAssertTrue(git["branch"] is NSNull)
         XCTAssertTrue(git["base"] is NSNull)
@@ -384,7 +394,7 @@ final class ConfigurationTests: XCTestCase {
         XCTAssertEqual(
             Set(agentProps.keys),
             [
-                "$schema", "name", "version", "build", "executableName", "delivery", "mode", "gitAction", "gitBranch",
+                "$schema", "name", "version", "build", "executableName", "delivery", "mode", "tasks", "gitAction", "gitBranch",
                 "gitIdentity", "update",
             ])
     }

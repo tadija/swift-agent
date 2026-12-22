@@ -46,14 +46,14 @@ private func isValidHTTPBaseURL(_ raw: String) -> Bool {
 public struct MissionConfiguration: Codable, Sendable, Equatable {
     public var name: String?
     public var prompt: String?
-    public var completionCriteria: String?
+    public var completion: String?
 
-    private enum CodingKeys: String, CodingKey, CaseIterable { case name, prompt, completionCriteria }
+    private enum CodingKeys: String, CodingKey, CaseIterable { case name, prompt, completion }
 
-    public init(name: String? = nil, prompt: String? = nil, completionCriteria: String? = nil) {
+    public init(name: String? = nil, prompt: String? = nil, completion: String? = nil) {
         self.name = name
         self.prompt = prompt
-        self.completionCriteria = completionCriteria
+        self.completion = completion
     }
 
     public init(from decoder: Decoder) throws {
@@ -61,20 +61,20 @@ public struct MissionConfiguration: Codable, Sendable, Equatable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         name = try values.decodeIfPresent(String.self, forKey: .name)
         prompt = try values.decodeIfPresent(String.self, forKey: .prompt)
-        completionCriteria = try values.decodeIfPresent(String.self, forKey: .completionCriteria)
+        completion = try values.decodeIfPresent(String.self, forKey: .completion)
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(name, forKey: .name)
         try container.encode(prompt, forKey: .prompt)
-        try container.encode(completionCriteria, forKey: .completionCriteria)
+        try container.encode(completion, forKey: .completion)
     }
 
     func validate() throws {
         if let name { try Missions.validateName(name) }
-        if let completionCriteria, completionCriteria.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            throw AgentError.message("mission.completionCriteria must not be empty")
+        if let completion, completion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw AgentError.message("mission.completion must not be empty")
         }
     }
 }
@@ -520,57 +520,6 @@ public struct WorkspaceConfiguration: Codable, Sendable, Equatable {
     }
 }
 
-public struct StandardModeConfiguration: Codable, Sendable, Equatable {
-    public init() {}
-
-    public init(from decoder: Decoder) throws {
-        let keys = try decoder.container(keyedBy: DynamicCodingKey.self).allKeys.map(\.stringValue).sorted()
-        guard keys.isEmpty else {
-            let prefix = decoder.codingPath.map(\.stringValue).joined(separator: ".")
-            let qualified = prefix.isEmpty ? keys : keys.map { "\(prefix).\($0)" }
-            throw DecodingError.dataCorrupted(
-                .init(
-                    codingPath: decoder.codingPath, debugDescription: "Unknown settings: " + qualified.joined(separator: ", ")))
-        }
-    }
-
-    public func encode(to encoder: Encoder) throws { _ = encoder.container(keyedBy: DynamicCodingKey.self) }
-}
-
-public struct ModesConfiguration: Codable, Sendable, Equatable {
-    public var standard: StandardModeConfiguration = .init()
-    public var io: IOConfiguration = .init()
-    public var tasks: TasksConfiguration = .init()
-
-    private enum CodingKeys: String, CodingKey, CaseIterable { case standard, io, tasks }
-
-    public init(
-        standard: StandardModeConfiguration = .init(), io: IOConfiguration = .init(), tasks: TasksConfiguration = .init()
-    ) {
-        self.standard = standard
-        self.io = io
-        self.tasks = tasks
-    }
-
-    public init(from decoder: Decoder) throws {
-        try rejectUnknownConfigurationKeys(in: decoder, allowed: CodingKeys.self)
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        let defaults = ModesConfiguration()
-        standard =
-            values.contains(.standard)
-            ? try values.decode(StandardModeConfiguration.self, forKey: .standard) : defaults.standard
-        io = values.contains(.io) ? try values.decode(IOConfiguration.self, forKey: .io) : defaults.io
-        tasks = values.contains(.tasks) ? try values.decode(TasksConfiguration.self, forKey: .tasks) : defaults.tasks
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(standard, forKey: .standard)
-        try container.encode(io, forKey: .io)
-        try container.encode(tasks, forKey: .tasks)
-    }
-}
-
 public struct LimitsConfiguration: Codable, Sendable, Equatable {
     public var maxIterations: Int = 1
     public var maxFlowStageIterations: Int?
@@ -682,13 +631,15 @@ public struct IOConfiguration: Codable, Sendable, Equatable {
 }
 
 public struct TasksConfiguration: Codable, Sendable, Equatable {
-    public var tasksDir: String = "tasks"
+    public var enabled: Bool = false
+    public var dir: String = "tasks"
     public var generateReports: Bool = true
 
-    private enum CodingKeys: String, CodingKey, CaseIterable { case tasksDir, generateReports }
+    private enum CodingKeys: String, CodingKey, CaseIterable { case enabled, dir, generateReports }
 
-    public init(tasksDir: String = "tasks", generateReports: Bool = true) {
-        self.tasksDir = tasksDir
+    public init(enabled: Bool = false, dir: String = "tasks", generateReports: Bool = true) {
+        self.enabled = enabled
+        self.dir = dir
         self.generateReports = generateReports
     }
 
@@ -696,15 +647,17 @@ public struct TasksConfiguration: Codable, Sendable, Equatable {
         try rejectUnknownConfigurationKeys(in: decoder, allowed: CodingKeys.self)
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = TasksConfiguration()
-        tasksDir = try values.decodeIfPresent(String.self, forKey: .tasksDir) ?? defaults.tasksDir
+        enabled = try values.decodeIfPresent(Bool.self, forKey: .enabled) ?? defaults.enabled
+        dir = try values.decodeIfPresent(String.self, forKey: .dir) ?? defaults.dir
         generateReports = try values.decodeIfPresent(Bool.self, forKey: .generateReports) ?? defaults.generateReports
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(tasksDir, forKey: .tasksDir)
+        try container.encode(enabled, forKey: .enabled)
+        try container.encode(dir, forKey: .dir)
         try container.encode(generateReports, forKey: .generateReports)
     }
 
-    func validate() throws { try WorkspaceFiles.validateRelativeDirectory(tasksDir) }
+    func validate() throws { try WorkspaceFiles.validateRelativeDirectory(dir) }
 }

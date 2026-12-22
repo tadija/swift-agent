@@ -7,7 +7,16 @@
   "mission": {
     "name": null,
     "prompt": null,
-    "completionCriteria": null
+    "completion": null
+  },
+  "tasks": {
+    "enabled": false,
+    "dir": "tasks",
+    "generateReports": true
+  },
+  "io": {
+    "inputDir": "input",
+    "outputDir": "output"
   },
   "workspace": {
     "mode": "standard",
@@ -21,17 +30,6 @@
     "protectedPaths": [],
     "inventorySkips": null,
     "secretAllowlist": []
-  },
-  "modes": {
-    "standard": {},
-    "io": {
-      "inputDir": "input",
-      "outputDir": "output"
-    },
-    "tasks": {
-      "tasksDir": "tasks",
-      "generateReports": true
-    }
   },
   "git": {
     "action": "commit",

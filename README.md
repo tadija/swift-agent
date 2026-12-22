@@ -35,9 +35,9 @@ messages, `--sandbox workspace|strict|container` to confine execution, or
 
 ## Missions & workflows
 
-Customize any bundled mission, save workspace settings (`swag.json`), or pick a
-workflow mode (`standard`, `io`, `tasks`), multi-stage flow, and delivery target
-(`local` or `git`):
+Customize any bundled mission, save workspace settings (`swag.json`), or combine
+work sources (`--mission`, `--tasks`, `--flow`), workspace shapes (`--mode standard|io`),
+and delivery targets (`--delivery local|git`):
 
 ```sh
 # Setup & missions — scaffold workspace config, inspect/customize missions, or preview the prompt.
@@ -53,11 +53,11 @@ swag run --mission boy-scout --delivery git --branch improvements/core --identit
 swag run --mission code-review --delivery git --action pr --forge auto --count 3
 swag run --mission audit --delivery git --action squash --branch feature/audit --base main
 
-# Tasks mode — plan an idea into Markdown tasks and work through the queue.
+# Task queue — plan an idea into Markdown tasks and work through the queue.
 swag run --mission planning --instructions "Add CSV export with tests."
 swag task list
 swag task add "Fix parser edge case" --body "Handle empty lines cleanly."
-swag run --mode tasks --count 10
+swag run --tasks --count 10
 
 # Multi-stage flows — chain stages (e.g. assess -> implement -> refine -> finalize -> squash).
 swag flow list
@@ -66,9 +66,10 @@ swag run --flow audit --branch feature/next --base main
 swag run --flow plan-and-build --branch feature/csv --base main --instructions "Add CSV export with tests."
 
 # IO mode, native providers, harness rotation, review, sandboxing, and schedules.
-swag run --mission release-notes --mode io --count 5
-swag run --mission translation --mode io --harness gemini --gemini-model gemini-2.5-pro
-swag run --mission data-extraction --mode io --harness codex,claude --reviewer agy --format jsonl
+swag run --mission release-notes --count 5
+swag run --mission translation --harness gemini --gemini-model gemini-2.5-pro
+swag run --mission data-extraction --harness codex,claude --reviewer agy --format jsonl
+swag run --tasks --mode io --count 5
 swag run --mission boy-scout --sandbox strict --stream --verbose --count 5
 swag schedule add --at 02:00 --days weekdays --duration 2h --mission boy-scout --count 5 --sandbox workspace
 swag schedule install <schedule-id>

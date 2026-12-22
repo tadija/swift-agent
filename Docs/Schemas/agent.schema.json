@@ -38,7 +38,10 @@
     },
     "mode": {
       "type": "string",
-      "enum": ["standard", "io", "tasks"]
+      "enum": ["standard", "io"]
+    },
+    "tasks": {
+      "type": "boolean"
     },
     "gitAction": {
       "type": "string",

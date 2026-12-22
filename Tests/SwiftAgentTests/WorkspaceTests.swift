@@ -166,7 +166,7 @@ final class WorkspaceTests: RepositoryTestCase {
     func testIOPathValidation() async throws {
         for path in ["../escape", "/tmp/output", ".git/artifacts", "input/child", "input", "."] {
             var config = configuration(io: true)
-            config.modes.io.outputDir = path
+            config.io.outputDir = path
             XCTAssertThrowsError(try config.validate(), path)
         }
     }
@@ -203,8 +203,8 @@ final class WorkspaceTests: RepositoryTestCase {
     func testIOOverridesEmptyInputAndNestedArtifacts() async throws {
         try ordinary()
         var config = configuration(io: true)
-        config.modes.io.inputDir = "materials/source"
-        config.modes.io.outputDir = "deliverables/final"
+        config.io.inputDir = "materials/source"
+        config.io.outputDir = "deliverables/final"
         let record = try await Runner(agent: .testAgent).run(
             at: checkout, configuration: config,
             harness: FakeHarness { cwd in
@@ -226,7 +226,7 @@ final class WorkspaceTests: RepositoryTestCase {
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(at: checkout.appendingPathComponent("linked"), withDestinationURL: outside)
         var config = configuration(io: true)
-        config.modes.io.outputDir = "linked/output"
+        config.io.outputDir = "linked/output"
         let record = try await Runner(agent: .testAgent).run(
             at: checkout, configuration: config,
             harness: FakeHarness { _ in
@@ -244,7 +244,7 @@ final class WorkspaceTests: RepositoryTestCase {
         try FileManager.default.createSymbolicLink(at: checkout.appendingPathComponent("linked"), withDestinationURL: outside)
         var config = configuration(.git, io: true)
         config.git.branch = "main"
-        config.modes.io.outputDir = "linked/output"
+        config.io.outputDir = "linked/output"
         let record = try await Runner(agent: .testAgent).run(
             at: checkout, configuration: config,
             harness: FakeHarness { _ in

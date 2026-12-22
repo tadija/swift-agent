@@ -73,7 +73,7 @@ extension AgentCLI {
         case "list":
             let (format, remaining) = try CLIOptions.extractFormat(from: Array(args.dropFirst(2)))
             guard remaining.isEmpty else { throw AgentError.message("Use task list or task list --format json") }
-            let snapshot = try TaskQueue.inspect(workspace: workspace, path: configuration.modes.tasks.tasksDir)
+            let snapshot = try TaskQueue.inspect(workspace: workspace, path: configuration.tasks.dir)
             let relative = String(snapshot.root.path.dropFirst(workspace.root.path.count + 1))
             if format == .json {
                 let report = TaskQueueReport(
@@ -105,8 +105,8 @@ extension AgentCLI {
                 throw AgentError.message("Use task add TITLE [--body TEXT]")
             }
             let queue = try TaskQueue(
-                workspace: workspace, path: configuration.modes.tasks.tasksDir,
-                reports: configuration.modes.tasks.generateReports, templates: agent.templates)
+                workspace: workspace, path: configuration.tasks.dir, reports: configuration.tasks.generateReports,
+                templates: agent.templates)
             defer { queue.lock.release() }
             let relative = String(queue.root.path.dropFirst(workspace.root.path.count + 1))
             let filename = try queue.add(title: title, body: body)
@@ -114,8 +114,8 @@ extension AgentCLI {
         case "retry":
             guard args.count == 2 else { throw AgentError.message("task retry takes no options") }
             let queue = try TaskQueue(
-                workspace: workspace, path: configuration.modes.tasks.tasksDir,
-                reports: configuration.modes.tasks.generateReports, templates: agent.templates)
+                workspace: workspace, path: configuration.tasks.dir, reports: configuration.tasks.generateReports,
+                templates: agent.templates)
             defer { queue.lock.release() }
             let relative = String(queue.root.path.dropFirst(workspace.root.path.count + 1))
             if let name = try queue.retryActive() {
@@ -126,8 +126,8 @@ extension AgentCLI {
         case "skip":
             guard args.count == 2 else { throw AgentError.message("task skip takes no options") }
             let queue = try TaskQueue(
-                workspace: workspace, path: configuration.modes.tasks.tasksDir,
-                reports: configuration.modes.tasks.generateReports, templates: agent.templates)
+                workspace: workspace, path: configuration.tasks.dir, reports: configuration.tasks.generateReports,
+                templates: agent.templates)
             defer { queue.lock.release() }
             let relative = String(queue.root.path.dropFirst(workspace.root.path.count + 1))
             if let name = try queue.skipActive() {
@@ -209,6 +209,7 @@ extension AgentCLI {
             var days: String?
             var mission: String?
             var flow: String?
+            var tasks = false
             var count: Int?
             var mode: ExecutionMode?
             var delivery: Delivery?
@@ -227,6 +228,10 @@ extension AgentCLI {
             while index < args.count {
                 let option = args[index]
                 index += 1
+                if option == "--tasks" {
+                    tasks = true
+                    continue
+                }
                 if option == "--yolo" {
                     yolo = true
                     continue
@@ -237,7 +242,7 @@ extension AgentCLI {
                 }
                 guard index < args.count else {
                     throw AgentError.message(
-                        "Use schedule add --at HH:MM --duration 4h [--days DAYS] [--mission NAME|PATH | --flow NAME|PATH] [--count N] [--mode MODE] [--delivery DELIVERY] [--action ACTION] [--forge FORGE] [--branch NAME] [--base REV] [--harness NAME] [--reviewer NAME] [--sandbox MODE] [--instructions TEXT] [--yolo] [--skip-checks] [--env-file PATH]"
+                        "Use schedule add --at HH:MM --duration 4h [--days DAYS] [--mission NAME|PATH] [--tasks] [--flow NAME|PATH] [--count N] [--mode MODE] [--delivery DELIVERY] [--action ACTION] [--forge FORGE] [--branch NAME] [--base REV] [--harness NAME] [--reviewer NAME] [--sandbox MODE] [--instructions TEXT] [--yolo] [--skip-checks] [--env-file PATH]"
                     )
                 }
                 let value = args[index]
@@ -255,7 +260,7 @@ extension AgentCLI {
                     count = parsed
                 case "--mode":
                     guard let parsed = ExecutionMode(rawValue: value) else {
-                        throw AgentError.message("--mode must be standard, io, or tasks")
+                        throw AgentError.message("--mode must be standard or io")
                     }
                     mode = parsed
                 case "--delivery":
@@ -294,7 +299,7 @@ extension AgentCLI {
             }
             let schedule = try await scheduler.addAsync(
                 repository: directory, executable: executable, at: at, duration: duration, days: days, mission: mission,
-                flow: flow, count: count, mode: mode, delivery: delivery, harness: harness, envFile: envFile,
+                tasks: tasks, flow: flow, count: count, mode: mode, delivery: delivery, harness: harness, envFile: envFile,
                 reviewer: reviewer, sandbox: sandbox, action: action, forge: forge, branch: branch, base: base,
                 instructions: instructions, yolo: yolo, skipChecks: skipChecks)
             print(

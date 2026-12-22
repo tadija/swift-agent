@@ -25,6 +25,7 @@ struct ProductMetadata: Decodable {
     let executableName: String
     let delivery: String?
     let mode: String?
+    let tasks: Bool?
     let gitAction: String?
     let gitBranch: String?
     let gitIdentity: String?
@@ -40,7 +41,7 @@ struct ProductMetadata: Decodable {
             throw GenerationError("Product metadata must be a JSON object")
         }
         let unknown = Set(object.keys).subtracting([
-            "$schema", "name", "version", "build", "executableName", "delivery", "mode", "gitAction", "gitBranch",
+            "$schema", "name", "version", "build", "executableName", "delivery", "mode", "tasks", "gitAction", "gitBranch",
             "gitIdentity", "update",
         ])
         guard unknown.isEmpty else {
@@ -78,8 +79,8 @@ struct ProductMetadata: Decodable {
         if let action = metadata.gitAction, !["commit", "push", "pr", "squash"].contains(action) {
             throw GenerationError("gitAction must be commit, push, pr, or squash")
         }
-        if let mode = metadata.mode, !["standard", "io", "tasks"].contains(mode) {
-            throw GenerationError("mode must be standard, io, or tasks")
+        if let mode = metadata.mode, !["standard", "io"].contains(mode) {
+            throw GenerationError("mode must be standard or io")
         }
         if let gitBranch = metadata.gitBranch {
             guard !gitBranch.isEmpty, !gitBranch.hasPrefix("-"),
@@ -135,6 +136,7 @@ struct ProductMetadata: Decodable {
                 let executableName: String
                 let delivery: String?
                 let mode: String?
+                let tasks: Bool?
                 let gitAction: String?
                 let gitBranch: String?
                 let gitIdentity: String?
@@ -151,6 +153,7 @@ struct ProductMetadata: Decodable {
                 executableName: \(swiftString(executableName)),
                 delivery: \(delivery.map(swiftString) ?? "nil"),
                 mode: \(mode.map(swiftString) ?? "nil"),
+                tasks: \(tasks.map(String.init) ?? "nil"),
                 gitAction: \(gitAction.map(swiftString) ?? "nil"),
                 gitBranch: \(gitBranch.map(swiftString) ?? "nil"),
                 gitIdentity: \(gitIdentity.map(swiftString) ?? "nil"),

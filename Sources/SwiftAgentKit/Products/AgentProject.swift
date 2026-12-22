@@ -76,6 +76,7 @@ public enum AgentProject {
                     gitIdentity: product.gitIdentity, delivery: product.delivery.flatMap(Delivery.init(rawValue:)) ?? .local,
                     gitBranch: product.gitBranch, gitAction: product.gitAction.flatMap(GitAction.init(rawValue:)) ?? .commit,
                     mode: product.mode.flatMap(ExecutionMode.init(rawValue:)) ?? .standard,
+                    tasks: product.tasks ?? false,
                     templates: try TemplateCatalog(overrides: EmbeddedTemplates.overrides))
                 let update = try product.update.map { try SourceUpdateConfiguration(repository: $0.repository, reference: $0.reference) }
                 exit(await AgentCLI.run(agent: agent, version: product.displayVersion, sourceUpdate: update))

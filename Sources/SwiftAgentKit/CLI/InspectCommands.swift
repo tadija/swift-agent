@@ -12,7 +12,7 @@ extension AgentCLI {
         let origin: String
         let summary: String
         let sourcePath: String?
-        let completionCriteria: String?
+        let completion: String?
     }
 
     struct DiagnosticCheckReport: Codable, Sendable {
@@ -70,8 +70,7 @@ extension AgentCLI {
         if format == .json {
             let report = discovered.map {
                 MissionSummaryReport(
-                    name: $0.name, origin: $0.origin, summary: $0.summary, sourcePath: $0.sourcePath,
-                    completionCriteria: $0.completionCriteria)
+                    name: $0.name, origin: $0.origin, summary: $0.summary, sourcePath: $0.sourcePath, completion: $0.completion)
             }
             print(try CLIOptions.encodeJSON(report))
         } else {

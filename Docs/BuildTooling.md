@@ -153,7 +153,8 @@ are rejected to catch misspellings and accidental runtime settings.
 | `build` | String or null, optional | Explicit build/provenance identifier, such as a commit ID or CI build number. Nonblank, no control characters; omission/null uses the short Git hash, or a UTC timestamp when Git metadata is unavailable. |
 | `executableName` | String, required | CLI/config/namespace stem; ASCII letters, digits, hyphens and underscores, nonempty. |
 | `delivery` | String or null, optional | Application delivery default: `local` or `git`. Omission/null uses the engine's `local` default. |
-| `mode` | String or null, optional | `standard` (default), `io`, or `tasks`. |
+| `mode` | String or null, optional | `standard` (default) or `io`. |
+| `tasks` | Boolean or null, optional | `true` to enable queued Markdown task execution by default (`false` when omitted). |
 | `gitAction` | String or null, optional | `commit` (default), `push`, or `pr`. |
 | `gitBranch` | String or null, optional | Application default branch for commit/push and naming prefix for generated PR branches. Nonempty without whitespace, controls, or a leading hyphen; Git validates the complete ref at runtime. |
 | `gitIdentity` | String or null, optional | Default author and committer: `Name <email>` or `git`. Omission/null preserves the identity derived by `AgentDefinition`; control characters and malformed identities fail generation. |
@@ -265,14 +266,14 @@ No Git initialization, builds, commits, or remote operations occur during init.
 Generated products continue to own their embedded Markdown mission and defaults.
 They inherit mission selection, rotation, and completion through SwiftAgentKit;
 no new product metadata keys or generated strategies are required. Finite products
-can pass `completionCriteria:` to `AgentDefinition`, or configure runtime criteria.
+can pass `completion:` to `AgentDefinition`, or configure runtime criteria.
 Keep specialized mission text in the product. For an IO product, set `"mode": "io"`
 in its generated `agent.json` and describe completion in its prompt and runtime criteria.
 
 
 Tasks mode is supported by product metadata and the generated entry point's
 existing `ExecutionMode` conversion. Reviewer selection, personal mission paths,
-and `modes.tasks.tasksDir` belong in runtime configuration. The shared CLI exposes review
+and `tasks.dir` belong in runtime configuration. The shared CLI exposes review
 and JSONL events to existing products without new entry-point arguments.
 
 See [embedded Markdown templates](Templates.md) for the catalog layout, product overrides,

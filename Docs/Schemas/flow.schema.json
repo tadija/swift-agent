@@ -65,15 +65,20 @@
             "description": "Additional stage-specific guidance appended to project/CLI instructions.",
             "type": ["string", "null"]
           },
-          "completionCriteria": {
+          "completion": {
             "description": "Explicit completion criteria enabling `SWIFT_AGENT_MISSION_COMPLETE` for this stage.",
             "type": ["string", "null"],
             "minLength": 1
           },
           "mode": {
-            "description": "Workspace execution mode for this stage.",
+            "description": "Workspace shape for this stage.",
             "type": ["string", "null"],
-            "enum": ["standard", "io", "tasks", null]
+            "enum": ["standard", "io", null]
+          },
+          "tasks": {
+            "description": "Work through queued Markdown assignments in the tasks directory during this stage.",
+            "type": "boolean",
+            "default": false
           },
           "maxIterations": {
             "description": "Maximum iterations allowed in this stage (1-200, default 1).",

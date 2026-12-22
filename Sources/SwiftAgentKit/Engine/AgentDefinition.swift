@@ -6,9 +6,10 @@ public struct AgentDefinition: Sendable {
 
     public let templates: TemplateCatalog
     public let mission: String?
-    public let completionCriteria: String?
+    public let completion: String?
 
     public let mode: ExecutionMode
+    public let tasks: Bool
     public let delivery: Delivery
     public let saturationLimit: Int
 
@@ -19,7 +20,7 @@ public struct AgentDefinition: Sendable {
     public init(
         name: String, executableName: String, mission: String? = nil, gitIdentity: String? = nil, saturationLimit: Int = 2,
         delivery: Delivery = .local, gitBranch: String? = nil, gitAction: GitAction = .commit, mode: ExecutionMode = .standard,
-        completionCriteria: String? = nil, templates: TemplateCatalog = .bundled
+        tasks: Bool = false, completion: String? = nil, templates: TemplateCatalog = .bundled
     ) {
         precondition(!name.isEmpty)
         precondition(
@@ -30,8 +31,9 @@ public struct AgentDefinition: Sendable {
         self.name = name
         self.executableName = executableName
         self.mission = mission
-        self.completionCriteria = completionCriteria
+        self.completion = completion
         self.mode = mode
+        self.tasks = tasks
         self.delivery = delivery
         self.saturationLimit = saturationLimit
         self.gitIdentity = gitIdentity ?? "\(name) <\(executableName)@localhost>"

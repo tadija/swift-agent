@@ -1,13 +1,13 @@
 # Example missions
 
-These are the nine built-in missions. Select one with `swag run --mission NAME`
-and the indicated `--mode`. To customize a prompt, copy its Markdown block into
+These are the eight built-in missions. Select one with `swag run --mission NAME`
+(bundled IO missions automatically select `--mode io`). To customize a prompt, copy its Markdown block into
 a separate file and select it with `swag run --mission PATH`. This page is a collection;
 select an individual prompt rather than passing the whole page to `--mission`.
 
 Custom prompt files do not inherit built-in completion criteria. For a finite
 assignment, pass the listed criteria with `--completion` or set
-`mission.completionCriteria` in `swag.json`.
+`mission.completion` in `swag.json`.
 
 ## audit
 
@@ -26,24 +26,6 @@ Audit only; do not implement roadmap changes. Once `AUDIT.md` is written, end yo
 
 Completion criteria: `AUDIT.md` exists at the repository root with strong points, weak points, and a prioritized Markdown roadmap.
 
-## tasks
-
-Fulfill queued Markdown assignments (tasks).
-
-```sh
-swag run --mission tasks --mode tasks
-```
-
-```markdown
-# Tackle tasks
-Use --mode tasks to process the configured task directory. Fulfill the active assignment,
-inspect relevant workspace context, and verify its acceptance criteria. Work across attempts
-as needed. Explain changes, verification, and any blockers concisely in the final response.
-SwiftAgent owns queue transitions and task reports; do not edit them yourself.
-```
-
-Completion criteria: None; execution limits apply. Tasks mode uses each assignment’s acceptance criteria.
-
 ## planning
 
 Turn an idea into actionable Markdown tasks (standard).
@@ -58,7 +40,7 @@ Read the idea from project guidance (--instructions) and inspect workspace conte
 Reuse an existing tasks directory (e.g. tasks/, Tasks/, .tasks/) or create tasks/; report ambiguity if multiple variants exist.
 Write small, ordered Markdown assignments (e.g. 001-add-feature.md) with objective, context, scope, dependencies, acceptance criteria, and verification.
 Order prerequisites first, preserve existing tasks without duplicates, and reserve task-report-template.md, tasks-report.md, and *-report.md for engine reports.
-Plan only; do not implement. Run in standard mode, then execute the queue with --mission tasks --mode tasks.
+Plan only; do not implement. Run in standard mode, then execute the queue with --tasks.
 ```
 
 Completion criteria: The supplied idea is covered by actionable, ordered Markdown assignments in the workspace tasks directory, with explicit scope, dependencies, acceptance criteria, and verification.

@@ -11,21 +11,21 @@ private struct NamedHarness: HarnessAdapter, @unchecked Sendable {
 final class MissionExecutionTests: RepositoryTestCase {
     func testDiscoveryResolutionAndCriteria() async throws {
         XCTAssertThrowsError(try Missions.named("unknown"))
-        XCTAssertNotNil(try Missions.named("planning").completionCriteria)
+        XCTAssertNotNil(try Missions.named("planning").completion)
         var config = Configuration()
         XCTAssertEqual(
             try config.mission(workspace: Workspace(at: checkout), agent: .testAgent), AgentDefinition.testAgent.mission)
         config.mission.name = "translation"
         XCTAssertEqual(try config.mission(workspace: Workspace(at: checkout)), try Missions.named("translation").markdown)
-        XCTAssertNotNil(try config.resolvedMission(workspace: Workspace(at: checkout)).completionCriteria)
+        XCTAssertNotNil(try config.resolvedMission(workspace: Workspace(at: checkout)).completion)
         try write("custom.md", "Custom assignment")
         config.mission.prompt = "custom.md"
         XCTAssertEqual(try config.mission(workspace: Workspace(at: checkout), agent: .testAgent), "Custom assignment")
-        XCTAssertNil(try config.resolvedMission(workspace: Workspace(at: checkout)).completionCriteria)
-        config.mission.completionCriteria = "Reviewed"
-        XCTAssertEqual(try config.resolvedMission(workspace: Workspace(at: checkout)).completionCriteria, "Reviewed")
+        XCTAssertNil(try config.resolvedMission(workspace: Workspace(at: checkout)).completion)
+        config.mission.completion = "Reviewed"
+        XCTAssertEqual(try config.resolvedMission(workspace: Workspace(at: checkout)).completion, "Reviewed")
         let decoded = try JSONDecoder().decode(Configuration.self, from: JSONEncoder().encode(config))
-        XCTAssertEqual(decoded.mission.completionCriteria, "Reviewed")
+        XCTAssertEqual(decoded.mission.completion, "Reviewed")
     }
 
     func testRotationFiniteIOAndNewSessionReset() async throws {
@@ -66,7 +66,7 @@ final class MissionExecutionTests: RepositoryTestCase {
 
     func testGitCompletionVerifiesWithoutCreatingCommit() async throws {
         var config = Configuration(agent: .testAgent)
-        config.mission.completionCriteria = "Value is present"
+        config.mission.completion = "Value is present"
         config.verification = ["test -s value.txt"]
         let record = try await Runner(agent: .testAgent).run(
             at: checkout, configuration: config,
@@ -89,7 +89,7 @@ final class MissionExecutionTests: RepositoryTestCase {
     func testUnchangedCompletionRejectsConcurrentLocalEdits() async throws {
         var config = Configuration(agent: .testAgent)
         config.workspace.delivery = .local
-        config.mission.completionCriteria = "Value is present"
+        config.mission.completion = "Value is present"
         config.verification = []
         let record = try await Runner(agent: .testAgent).run(
             at: checkout, configuration: config,

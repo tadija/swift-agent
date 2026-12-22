@@ -38,8 +38,8 @@ A minimal hand-written configuration also works (`//` and `/* ... */` comments a
 | `verification` | Ordered shell commands to validate the proposed change, including any setup they need. Standard Swift workspaces default to `swift test`. Set `[]` to skip explicitly. |
 | `mission.name` | Optional workspace, user, or bundled mission name (`--mission NAME`). |
 | `mission.prompt` | `null` falls back to `mission.name` or an embedded mission; the generic executable requires a selected mission. A UTF-8 Markdown path replaces the mission. Override for one run with `--mission PATH`. Configured relative paths use the original repository root (including global config); CLI relative paths use the invocation directory. Explicit missing, unreadable, invalid UTF-8, or whitespace-only files fail. |
-| `mission.completionCriteria` | Optional completion criteria for finite missions (`--completion TEXT`). |
-| `workspace.mode` | `standard` (default), `io`, or `tasks`; override with `--mode`, independently of delivery. |
+| `mission.completion` | Optional completion criteria for finite missions (`--completion TEXT`). |
+| `workspace.mode` | `standard` (default) or `io`; override with `--mode`, independently of delivery and `--tasks`. |
 | `workspace.delivery` | `local` by default, or an application default. `local` or `git`; override with `--delivery`. |
 | `workspace.sandbox` | `off` (default), `workspace` (OS write confinement via `sandbox-exec` on macOS or `bwrap` with isolated `/tmp` on Linux across CLI harnesses, checks, and native `run_command`, plus sensitive environment variable scrubbing on checks and `run_command`), `strict` (adds credential read denylist across all wrapped subprocesses, and network denial on checks and native `run_command`; external CLI harnesses retain host environment variables and network access so they can reach their model APIs), or `container` (hardened Docker/Podman/Apple `container` isolation using `workspace.sandboxImage` with `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--read-only`, `--tmpfs /tmp`, `--pids-limit 256`, non-root `--user` on Linux, read-only linked `.git` mounts, explicit `workspace.sandboxEnv` forwarding, and `--network none` on checks and native `run_command` while CLI harnesses retain container network access); override with `--sandbox`. |
 | `workspace.sandboxImage` | `null`; required when `workspace.sandbox` is `"container"`. Container image name (e.g. `"swift:6.1"`) used to run harnesses and checks. |
@@ -50,10 +50,10 @@ A minimal hand-written configuration also works (`//` and `/* ... */` comments a
 | `workspace.protectedPaths` | Additional case-sensitive POSIX glob patterns against repository-relative paths. `*` can match slashes, e.g. `vendor/*`. Standard mode also applies built-in protections; IO honors explicit globs while allowing arbitrary artifacts. |
 | `workspace.inventorySkips` | `null`; optional array of additional filenames or glob patterns to skip during ordinary-directory `inventory` scans (beyond `.git`, `.build`, `.swiftpm`, `node_modules`, and `DerivedData`). |
 | `workspace.secretAllowlist` | `[]`; optional array of POSIX path globs (`fnmatch`) or line-level regex patterns exempted from built-in secret scanning. |
-| `modes.standard` | `{}`; reserved section for standard-mode settings (rejects unknown keys). |
-| `modes.io.inputDir`, `modes.io.outputDir` | `input` and `output`; defaults auto-discover case-insensitive, optionally dot-prefixed variants. Other values select exact paths. Nonoverlapping relative directories without traversal or symlinks. IO and task directory paths reject empty, `.`, `..`, and `.git` components, including repeated or trailing slashes. The IO harness sees conventional `input/` and `output/` regardless of overrides. |
-| `modes.tasks.tasksDir` | `tasks`; auto-discovers a case-insensitive, optionally dot-prefixed workspace variant. Other values select an exact relative queue directory for tasks mode, with engine-managed `wip/` and `done/`. |
-| `modes.tasks.generateReports` | `true` by default. Set `false` to disable per-task and directory report generation and skip report template loading. Existing reports are preserved. |
+| `tasks.enabled` | `false` by default; set `true` or pass `--tasks` to process queued Markdown assignments in `tasks.dir` (orthogonal to `workspace.mode`, so `standard` and `io` both compose with tasks). |
+| `tasks.dir` | `tasks`; auto-discovers a case-insensitive, optionally dot-prefixed workspace variant. Other values select an exact relative queue directory with engine-managed `wip/` and `done/`. |
+| `tasks.generateReports` | `true` by default. Set `false` to disable per-task and directory report generation and skip report template loading. Existing reports are preserved. |
+| `io.inputDir`, `io.outputDir` | `input` and `output`; defaults auto-discover case-insensitive, optionally dot-prefixed variants. Other values select exact paths. Nonoverlapping relative directories without traversal or symlinks. IO and task directory paths reject empty, `.`, `..`, and `.git` components, including repeated or trailing slashes. The IO harness sees conventional `input/` and `output/` regardless of overrides. |
 | `git.action` | `commit` (default), `push`, `pr`, or `squash`; override with `--action`. Used by Git delivery (`squash` commits verified attempts on a topic branch and atomically squashes onto `git.base` on mission completion). |
 | `git.forge` | `auto` (default), `github` (`gh`), or `gitlab` (`glab`); override with `--forge`. Used by PR/MR delivery. |
 | `git.branch` | Working branch for local/commit/push, topic branch for PRs. Defaults to the current branch (application defaults may override commit/push); PRs generate a topic branch. Override with `--branch`. |
@@ -467,7 +467,7 @@ and schedules from their definition. See [creating an agent](API.md).
 Default workspace directories accept any letter case and an optional leading dot,
 for example `Input/` and `.OUTPUT/`. An existing variant is reused; absent directories
 use `input/` and `output/`. Multiple matching variants are an ambiguity error.
-Nondefault `modes.io.inputDir` and `modes.io.outputDir` values select exact paths. The harness still
+Nondefault `io.inputDir` and `io.outputDir` values select exact paths. The harness still
 sees canonical `input/` and `output/`; verification commands use the resolved workspace
 paths (for example `test -s .OUTPUT/report.md`).
 
@@ -509,7 +509,7 @@ Mission text precedence is configured `mission.prompt` > `mission.name` > embedd
 mission. Configuration layers remain product defaults < global < workspace < CLI.
 `--mission NAME` clears a configured prompt; `--mission PATH` replaces the named
 mission including its built-in completion criteria.
-`--completion TEXT` overrides runtime `mission.completionCriteria`, which explicitly
+`--completion TEXT` overrides runtime `mission.completion`, which explicitly
 overrides built-in criteria and can accompany custom or embedded missions.
 AgentDefinition also accepts optional completion criteria.
 Custom prompts should supply criteria appropriate to their own assignment.
@@ -545,9 +545,9 @@ before an objective is fulfilled. To run a custom finite assignment, use
 
 See [workflows](Workflows.md) for `reviewer`, `tools`,
 `--format jsonl` (a CLI output option, not runtime configuration), and
-`workspace.mode: "tasks"` / `modes.tasks.tasksDir`. Reviewer settings are runtime configuration;
+`tasks.enabled: true` / `tasks.dir`. Reviewer settings are runtime configuration;
 product metadata remains concerned with identity and delivery defaults.
 
-## Workspace, modes, and Git setting names
+## Workspace, tasks, IO, and Git setting names
 
-Runtime JSON groups workspace rules under `workspace` (`mode`, `delivery`, `sandbox`, `sandboxImage`, `sandboxEnv`, `sandboxWritablePaths`, `sandboxMemory`, `sandboxCPUs`, `protectedPaths`, `inventorySkips`, `secretAllowlist`), mode-specific settings under `modes` (`standard`, `io.{inputDir,outputDir}`, `tasks.{tasksDir,generateReports}`), and Git settings under `git` (`identity`, `branch`, `base`, `action`, `forge`, `includeHarness`). CLI equivalents are `--mode`, `--delivery`, `--sandbox`, `--identity`, `--branch`, `--base`, `--action`, and `--forge`. Configuration Swift properties mirror this structure (`config.workspace.*`, `config.modes.*`, `config.git.*`). Build-time product metadata (`agent.json`) remains flat (`gitIdentity`, `gitBranch`, `gitAction`), and history/event `branch` fields are unchanged.
+Runtime JSON groups workspace rules under `workspace` (`mode`, `delivery`, `sandbox`, `sandboxImage`, `sandboxEnv`, `sandboxWritablePaths`, `sandboxMemory`, `sandboxCPUs`, `protectedPaths`, `inventorySkips`, `secretAllowlist`), task queue settings under `tasks` (`enabled`, `dir`, `generateReports`), IO paths under `io` (`inputDir`, `outputDir`), and Git settings under `git` (`identity`, `branch`, `base`, `action`, `forge`, `includeHarness`). CLI equivalents are `--mode`, `--tasks`, `--delivery`, `--sandbox`, `--identity`, `--branch`, `--base`, `--action`, and `--forge`. Configuration Swift properties mirror this structure (`config.workspace.*`, `config.tasks.*`, `config.io.*`, `config.git.*`). Build-time product metadata (`agent.json`) remains flat (`gitIdentity`, `gitBranch`, `gitAction`, `mode`, `tasks`), and history/event `branch` fields are unchanged.

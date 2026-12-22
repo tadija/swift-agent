@@ -14,8 +14,9 @@ public struct FlowStage: Codable, Sendable, Equatable {
     public var mission: String?
     public var prompt: String?
     public var instructions: String?
-    public var completionCriteria: String?
+    public var completion: String?
     public var mode: ExecutionMode?
+    public var tasks: Bool
     public var maxIterations: Int
     public var harness: [String]?
     public var reviewer: String?
@@ -23,21 +24,22 @@ public struct FlowStage: Codable, Sendable, Equatable {
     public var allowIncomplete: Bool
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case name, mission, prompt, instructions, completionCriteria, mode, maxIterations, harness, reviewer, skipChecks,
+        case name, mission, prompt, instructions, completion, mode, tasks, maxIterations, harness, reviewer, skipChecks,
             allowIncomplete
     }
 
     public init(
-        name: String, mission: String? = nil, prompt: String? = nil, instructions: String? = nil,
-        completionCriteria: String? = nil, mode: ExecutionMode? = nil, maxIterations: Int = 1, harness: [String]? = nil,
+        name: String, mission: String? = nil, prompt: String? = nil, instructions: String? = nil, completion: String? = nil,
+        mode: ExecutionMode? = nil, tasks: Bool = false, maxIterations: Int = 1, harness: [String]? = nil,
         reviewer: String? = nil, skipChecks: Bool? = nil, allowIncomplete: Bool = false
     ) {
         self.name = name
         self.mission = mission
         self.prompt = prompt
         self.instructions = instructions
-        self.completionCriteria = completionCriteria
+        self.completion = completion
         self.mode = mode
+        self.tasks = tasks
         self.maxIterations = maxIterations
         self.harness = harness
         self.reviewer = reviewer
@@ -52,8 +54,9 @@ public struct FlowStage: Codable, Sendable, Equatable {
         mission = try values.decodeIfPresent(String.self, forKey: .mission)
         prompt = try values.decodeIfPresent(String.self, forKey: .prompt)
         instructions = try values.decodeIfPresent(String.self, forKey: .instructions)
-        completionCriteria = try values.decodeIfPresent(String.self, forKey: .completionCriteria)
+        completion = try values.decodeIfPresent(String.self, forKey: .completion)
         mode = try values.decodeIfPresent(ExecutionMode.self, forKey: .mode)
+        tasks = try values.decodeIfPresent(Bool.self, forKey: .tasks) ?? false
         maxIterations = try values.decodeIfPresent(Int.self, forKey: .maxIterations) ?? 1
         if values.contains(.harness) {
             if try values.decodeNil(forKey: .harness) {
@@ -77,8 +80,9 @@ public struct FlowStage: Codable, Sendable, Equatable {
         try container.encodeIfPresent(mission, forKey: .mission)
         try container.encodeIfPresent(prompt, forKey: .prompt)
         try container.encodeIfPresent(instructions, forKey: .instructions)
-        try container.encodeIfPresent(completionCriteria, forKey: .completionCriteria)
+        try container.encodeIfPresent(completion, forKey: .completion)
         try container.encodeIfPresent(mode, forKey: .mode)
+        if tasks { try container.encode(tasks, forKey: .tasks) }
         try container.encode(maxIterations, forKey: .maxIterations)
         if let harness {
             if harness.count == 1 {
@@ -105,11 +109,11 @@ public struct FlowStage: Codable, Sendable, Equatable {
         if let prompt, prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw AgentError.message("Flow stage '\(name)' prompt must not be empty")
         }
-        if mission == nil && prompt == nil && mode != .tasks {
-            throw AgentError.message("Flow stage '\(name)' must specify a mission, inline prompt, or mode 'tasks'")
+        if mission == nil && prompt == nil && !tasks {
+            throw AgentError.message("Flow stage '\(name)' must specify a mission, inline prompt, or tasks: true")
         }
-        if let completionCriteria, completionCriteria.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            throw AgentError.message("Flow stage '\(name)' completionCriteria must not be empty")
+        if let completion, completion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw AgentError.message("Flow stage '\(name)' completion must not be empty")
         }
         if let harness,
             harness.isEmpty || harness.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
@@ -210,7 +214,7 @@ public enum Flows {
                         Read `AUDIT.md` in the repository root and implement its unchecked `- [ ]` roadmap items step by step.
                         On each iteration, pick the next unchecked `- [ ]` item (or tightly cohesive group), implement it cleanly with tests and docs as needed, verify everything passes, and mark completed items `- [x]` in `AUDIT.md` with brief notes.
                         Only once every roadmap item in `AUDIT.md` is checked `- [x]`, end your final response with the standalone line SWIFT_AGENT_MISSION_COMPLETE.
-                        """, completionCriteria: "Every roadmap item in AUDIT.md is implemented, verified, and marked [x].",
+                        """, completion: "Every roadmap item in AUDIT.md is implemented, verified, and marked [x].",
                     maxIterations: defaultWorkStageMaxIterations),
                 FlowStage(
                     name: "refine",
@@ -220,7 +224,7 @@ public enum Flows {
                         Fix any remaining rough edges, missing tests, or documentation/schema drift, and append a `## Refinement Pass` section to `AUDIT.md` with `- [x]` items confirming resolution.
                         Once all weak points are verified resolved, end your final response with the standalone line SWIFT_AGENT_MISSION_COMPLETE.
                         """,
-                    completionCriteria:
+                    completion:
                         "All weak points in AUDIT.md have been verified as resolved and recorded under ## Refinement Pass.",
                     maxIterations: 3, allowIncomplete: true),
                 FlowStage(
@@ -230,7 +234,7 @@ public enum Flows {
                         Confirm that formatting, tests, and documentation are clean and every weak point in `AUDIT.md` is resolved.
                         Remove `AUDIT.md` from the repository root (SwiftAgent automatically archives the final copy outside Git before deletion).
                         Summarize the finished work concisely and end your final response with the standalone line SWIFT_AGENT_MISSION_COMPLETE.
-                        """, completionCriteria: "AUDIT.md has been removed from the repository root and verification passes.",
+                        """, completion: "AUDIT.md has been removed from the repository root and verification passes.",
                     maxIterations: 2),
             ], delivery: .git, onComplete: .squash, origin: "bundled")
     }
@@ -241,7 +245,7 @@ public enum Flows {
             summary: "Turn an idea (--instructions) into ordered tasks, execute the queue, and squash onto base",
             stages: [
                 FlowStage(name: "plan", mission: "planning", mode: .standard, maxIterations: 2),
-                FlowStage(name: "build", mission: "tasks", mode: .tasks, maxIterations: defaultWorkStageMaxIterations),
+                FlowStage(name: "build", tasks: true, maxIterations: defaultWorkStageMaxIterations),
             ], delivery: .git, onComplete: .squash, origin: "bundled")
     }
 
@@ -695,6 +699,7 @@ extension Runner {
                 stageConfig.limits.maxIterations = effectiveMaxIterations
                 if baseConfig.workspace.delivery == .git { stageConfig.git.action = .commit }
                 if let mode = stage.mode { stageConfig.workspace.mode = mode }
+                stageConfig.tasks.enabled = stage.tasks
                 if let stageHarness = stage.harness { stageConfig.executor = stageHarness }
                 if let stageReviewer = stage.reviewer { stageConfig.reviewer = stageReviewer }
                 if let stageInstructions = stage.instructions {
@@ -709,17 +714,17 @@ extension Runner {
                 if let inlinePrompt = stage.prompt {
                     stageConfig.mission.name = nil
                     stageConfig.mission.prompt = nil
-                    stageConfig.mission.completionCriteria = stage.completionCriteria
+                    stageConfig.mission.completion = stage.completion
                     missionOverride = Mission(
                         name: "\(request.flow.name):\(stage.name)", summary: stage.name, markdown: inlinePrompt,
-                        completionCriteria: stage.completionCriteria, origin: request.flow.origin,
-                        sourcePath: request.flow.sourcePath, mode: stage.mode)
+                        completion: stage.completion, origin: request.flow.origin, sourcePath: request.flow.sourcePath,
+                        mode: stage.mode)
                 } else {
                     if let stageMission = stage.mission {
                         stageConfig.mission.name = stageMission
                         stageConfig.mission.prompt = nil
                     }
-                    if let criteria = stage.completionCriteria { stageConfig.mission.completionCriteria = criteria }
+                    if let criteria = stage.completion { stageConfig.mission.completion = criteria }
                     missionOverride = nil
                 }
 

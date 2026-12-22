@@ -248,8 +248,8 @@ extension Runner {
         defer { if isIO { try? fm.removeItem(at: stage) } }
         if isIO, let config = configuration {
             try fm.createDirectory(at: stage, withIntermediateDirectories: true)
-            for path in [config.modes.io.inputDir, config.modes.io.outputDir] {
-                let root = path == config.modes.io.inputDir ? (sourceRoot ?? directory) : directory
+            for path in [config.io.inputDir, config.io.outputDir] {
+                let root = path == config.io.inputDir ? (sourceRoot ?? directory) : directory
                 let source = root.appendingPathComponent(path)
                 try WorkspaceFiles.validatePath(source, within: root)
                 let destination = stage.appendingPathComponent(path)
@@ -293,8 +293,8 @@ extension Runner {
         let stage = staging.resolvingSymlinksInPath().appendingPathComponent("io-" + UUID().uuidString)
         try fm.createDirectory(at: stage, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: stage) }
-        let input = (sourceRoot ?? workspace).appendingPathComponent(config.modes.io.inputDir)
-        let output = workspace.appendingPathComponent(config.modes.io.outputDir)
+        let input = (sourceRoot ?? workspace).appendingPathComponent(config.io.inputDir)
+        let output = workspace.appendingPathComponent(config.io.outputDir)
         // Resolve existing parents too, so path overrides cannot traverse a symlink.
         try WorkspaceFiles.validatePath(input, within: sourceRoot ?? workspace)
         try WorkspaceFiles.validatePath(output, within: workspace)
@@ -303,7 +303,7 @@ extension Runner {
         if fm.fileExists(atPath: output.path) {
             seedOutput = output
         } else if let sourceRoot {
-            seedOutput = sourceRoot.appendingPathComponent(config.modes.io.outputDir)
+            seedOutput = sourceRoot.appendingPathComponent(config.io.outputDir)
             try WorkspaceFiles.validatePath(seedOutput, within: sourceRoot)
         } else {
             seedOutput = output
@@ -385,7 +385,7 @@ final class DirectIterationBackend: IterationBackend {
         let fm = FileManager.default
         if config.workspace.mode == .io {
             try fm.createDirectory(at: proposal, withIntermediateDirectories: true)
-            for path in [config.modes.io.inputDir, config.modes.io.outputDir] {
+            for path in [config.io.inputDir, config.io.outputDir] {
                 let destination = proposal.appendingPathComponent(path)
                 try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try WorkspaceFiles.validatePath(repo.root.appendingPathComponent(path), within: repo.root)
@@ -705,9 +705,9 @@ final class DirectIterationBackend: IterationBackend {
         response: CommandResult, hasCandidate: Bool, deadline: TimeInterval, beginPublication: () throws -> Void
     ) async throws {
         if config.workspace.mode == .io, !record.paths.isEmpty {
-            let output = repo.root.appendingPathComponent(config.modes.io.outputDir)
+            let output = repo.root.appendingPathComponent(config.io.outputDir)
             try WorkspaceFiles.validatePath(output, within: repo.root)
-            try WorkspaceFiles.deliver(proposal.appendingPathComponent(config.modes.io.outputDir), to: output)
+            try WorkspaceFiles.deliver(proposal.appendingPathComponent(config.io.outputDir), to: output)
         }
         if !record.paths.isEmpty {
             record.archivedFiles = AuditArchive.archiveDirectChanges(

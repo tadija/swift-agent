@@ -6,7 +6,8 @@ public struct TemplateCatalog: Sendable {
     struct Metadata: Decodable, Sendable {
         let placeholders: Set<String>
         let summary: String?
-        let completionCriteria: String?
+        let completion: String?
+        let mode: String?
     }
     static let metadata = try! JSONDecoder().decode(
         [String: Metadata].self, from: Data(EmbeddedTemplateSources.metadataJSON.utf8))

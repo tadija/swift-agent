@@ -15,6 +15,7 @@ public struct LocalSchedule: Codable, Sendable {
     public let timezone: String
     public let days: [String]?
     public let mission: String?
+    public let tasks: Bool?
     public let flow: String?
     public let count: Int?
     public let mode: ExecutionMode?
@@ -33,10 +34,10 @@ public struct LocalSchedule: Codable, Sendable {
 
     public init(
         id: String, repository: String, executable: String, at: String, duration: String, timezone: String,
-        days: [String]? = nil, mission: String? = nil, flow: String? = nil, count: Int? = nil, mode: ExecutionMode? = nil,
-        delivery: Delivery? = nil, harness: String? = nil, envFile: String? = nil, reviewer: String? = nil,
-        sandbox: SandboxMode? = nil, action: GitAction? = nil, forge: GitForge? = nil, branch: String? = nil,
-        base: String? = nil, instructions: String? = nil, yolo: Bool? = nil, skipChecks: Bool? = nil
+        days: [String]? = nil, mission: String? = nil, tasks: Bool? = nil, flow: String? = nil, count: Int? = nil,
+        mode: ExecutionMode? = nil, delivery: Delivery? = nil, harness: String? = nil, envFile: String? = nil,
+        reviewer: String? = nil, sandbox: SandboxMode? = nil, action: GitAction? = nil, forge: GitForge? = nil,
+        branch: String? = nil, base: String? = nil, instructions: String? = nil, yolo: Bool? = nil, skipChecks: Bool? = nil
     ) {
         self.id = id
         self.repository = repository
@@ -46,6 +47,7 @@ public struct LocalSchedule: Codable, Sendable {
         self.timezone = timezone
         self.days = days
         self.mission = mission
+        self.tasks = tasks
         self.flow = flow
         self.count = count
         self.mode = mode
@@ -129,35 +131,35 @@ public struct Scheduler {
 
     public func add(
         repository: URL, executable: String, at: String, duration: String, days: String? = nil, mission: String? = nil,
-        flow: String? = nil, count: Int? = nil, mode: ExecutionMode? = nil, delivery: Delivery? = nil, harness: String? = nil,
-        envFile: String? = nil, reviewer: String? = nil, sandbox: SandboxMode? = nil, action: GitAction? = nil,
-        forge: GitForge? = nil, branch: String? = nil, base: String? = nil, instructions: String? = nil, yolo: Bool = false,
-        skipChecks: Bool = false
+        tasks: Bool = false, flow: String? = nil, count: Int? = nil, mode: ExecutionMode? = nil, delivery: Delivery? = nil,
+        harness: String? = nil, envFile: String? = nil, reviewer: String? = nil, sandbox: SandboxMode? = nil,
+        action: GitAction? = nil, forge: GitForge? = nil, branch: String? = nil, base: String? = nil,
+        instructions: String? = nil, yolo: Bool = false, skipChecks: Bool = false
     ) throws -> LocalSchedule {
         try add(
             workspace: try Workspace(at: repository), executable: executable, at: at, duration: duration, days: days,
-            mission: mission, flow: flow, count: count, mode: mode, delivery: delivery, harness: harness, envFile: envFile,
-            reviewer: reviewer, sandbox: sandbox, action: action, forge: forge, branch: branch, base: base,
+            mission: mission, tasks: tasks, flow: flow, count: count, mode: mode, delivery: delivery, harness: harness,
+            envFile: envFile, reviewer: reviewer, sandbox: sandbox, action: action, forge: forge, branch: branch, base: base,
             instructions: instructions, yolo: yolo, skipChecks: skipChecks)
     }
 
     public func addAsync(
         repository: URL, executable: String, at: String, duration: String, days: String? = nil, mission: String? = nil,
-        flow: String? = nil, count: Int? = nil, mode: ExecutionMode? = nil, delivery: Delivery? = nil, harness: String? = nil,
-        envFile: String? = nil, reviewer: String? = nil, sandbox: SandboxMode? = nil, action: GitAction? = nil,
-        forge: GitForge? = nil, branch: String? = nil, base: String? = nil, instructions: String? = nil, yolo: Bool = false,
-        skipChecks: Bool = false
+        tasks: Bool = false, flow: String? = nil, count: Int? = nil, mode: ExecutionMode? = nil, delivery: Delivery? = nil,
+        harness: String? = nil, envFile: String? = nil, reviewer: String? = nil, sandbox: SandboxMode? = nil,
+        action: GitAction? = nil, forge: GitForge? = nil, branch: String? = nil, base: String? = nil,
+        instructions: String? = nil, yolo: Bool = false, skipChecks: Bool = false
     ) async throws -> LocalSchedule {
         try add(
             workspace: try await Workspace.open(at: repository), executable: executable, at: at, duration: duration, days: days,
-            mission: mission, flow: flow, count: count, mode: mode, delivery: delivery, harness: harness, envFile: envFile,
-            reviewer: reviewer, sandbox: sandbox, action: action, forge: forge, branch: branch, base: base,
+            mission: mission, tasks: tasks, flow: flow, count: count, mode: mode, delivery: delivery, harness: harness,
+            envFile: envFile, reviewer: reviewer, sandbox: sandbox, action: action, forge: forge, branch: branch, base: base,
             instructions: instructions, yolo: yolo, skipChecks: skipChecks)
     }
 
     private func add(
         workspace repo: Workspace, executable: String, at: String, duration: String, days: String?, mission: String?,
-        flow: String?, count: Int?, mode: ExecutionMode?, delivery: Delivery?, harness: String?, envFile: String?,
+        tasks: Bool, flow: String?, count: Int?, mode: ExecutionMode?, delivery: Delivery?, harness: String?, envFile: String?,
         reviewer: String?, sandbox: SandboxMode?, action: GitAction?, forge: GitForge?, branch: String?, base: String?,
         instructions: String?, yolo: Bool, skipChecks: Bool
     ) throws -> LocalSchedule {
@@ -165,6 +167,7 @@ public struct Scheduler {
         _ = try ExecutionWindow.duration(duration)
         let parsedDays = try days.flatMap { try Self.parseDays($0) }
         if mission != nil, flow != nil { throw AgentError.message("Choose only one of --mission or --flow") }
+        if tasks, flow != nil { throw AgentError.message("Choose either --tasks or --flow, not both") }
         if let mission { try Missions.validateName(mission) }
         let resolvedFlow: String?
         if let flow {
@@ -209,10 +212,10 @@ public struct Scheduler {
         }
         let schedule = LocalSchedule(
             id: UUID().uuidString.lowercased(), repository: repo.root.path, executable: executable, at: at, duration: duration,
-            timezone: TimeZone.current.identifier, days: parsedDays, mission: mission, flow: resolvedFlow, count: count,
-            mode: mode, delivery: delivery, harness: harness, envFile: resolvedEnvFile, reviewer: reviewer, sandbox: sandbox,
-            action: action, forge: forge, branch: branch, base: base, instructions: instructions, yolo: yolo ? true : nil,
-            skipChecks: skipChecks ? true : nil)
+            timezone: TimeZone.current.identifier, days: parsedDays, mission: mission, tasks: tasks ? true : nil,
+            flow: resolvedFlow, count: count, mode: mode, delivery: delivery, harness: harness, envFile: resolvedEnvFile,
+            reviewer: reviewer, sandbox: sandbox, action: action, forge: forge, branch: branch, base: base,
+            instructions: instructions, yolo: yolo ? true : nil, skipChecks: skipChecks ? true : nil)
         let stem = directory.appendingPathComponent(schedule.id)
         try JSONEncoder().encode(schedule).write(to: stem.appendingPathExtension("json"), options: .atomic)
         func quote(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
@@ -234,6 +237,7 @@ public struct Scheduler {
         }
         var arguments = ["run", "--duration", quote(duration)]
         if let mission { arguments += ["--mission", quote(mission)] }
+        if tasks { arguments.append("--tasks") }
         if let resolvedFlow { arguments += ["--flow", quote(resolvedFlow)] }
         if let count { arguments += ["--count", quote(String(count))] }
         if let mode { arguments += ["--mode", quote(mode.rawValue)] }

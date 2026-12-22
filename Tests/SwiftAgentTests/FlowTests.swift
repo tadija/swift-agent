@@ -186,8 +186,8 @@ final class FlowTests: XCTestCase {
             name: "stop-test", summary: "Verify incomplete stage halts flow",
             stages: [
                 FlowStage(
-                    name: "first", prompt: "Never claim complete", completionCriteria: "Done", maxIterations: 1,
-                    allowIncomplete: false), FlowStage(name: "second", prompt: "Should not run", maxIterations: 1),
+                    name: "first", prompt: "Never claim complete", completion: "Done", maxIterations: 1, allowIncomplete: false),
+                FlowStage(name: "second", prompt: "Should not run", maxIterations: 1),
             ], delivery: .git, onComplete: .squash)
 
         final class NeverCompleteHarness: HarnessAdapter, @unchecked Sendable {
@@ -223,7 +223,7 @@ final class FlowTests: XCTestCase {
             name: "allow-incomplete", summary: "Proceed past bounded first stage",
             stages: [
                 FlowStage(name: "first", prompt: "Stage one", maxIterations: 1, allowIncomplete: true),
-                FlowStage(name: "second", prompt: "Stage two", completionCriteria: "Done", maxIterations: 1),
+                FlowStage(name: "second", prompt: "Stage two", completion: "Done", maxIterations: 1),
             ], delivery: .git, onComplete: .squash)
 
         final class TwoStageHarness: HarnessAdapter, @unchecked Sendable {
@@ -297,7 +297,7 @@ final class FlowTests: XCTestCase {
         XCTAssertEqual(
             Set(stageProps.keys),
             [
-                "name", "mission", "prompt", "instructions", "completionCriteria", "mode", "maxIterations", "harness",
+                "name", "mission", "prompt", "instructions", "completion", "mode", "tasks", "maxIterations", "harness",
                 "reviewer", "skipChecks", "allowIncomplete",
             ])
     }
@@ -345,8 +345,8 @@ final class FlowTests: XCTestCase {
 
         let flow = Flow(
             name: "pr-body-test", summary: "Verify private PR body location",
-            stages: [FlowStage(name: "work", prompt: "Update app", completionCriteria: "Done", maxIterations: 1)],
-            delivery: .git, onComplete: .pr)
+            stages: [FlowStage(name: "work", prompt: "Update app", completion: "Done", maxIterations: 1)], delivery: .git,
+            onComplete: .pr)
         var config = Configuration(agent: .generic)
         config.workspace.delivery = .git
         config.git.branch = "feature/pr-body"
@@ -428,8 +428,8 @@ final class FlowTests: XCTestCase {
         let flow = Flow(
             name: "lock-test", summary: "Verify continuous lock across stages and squash",
             stages: [
-                FlowStage(name: "first", prompt: "Stage one", completionCriteria: "Done", maxIterations: 1),
-                FlowStage(name: "second", prompt: "Stage two", completionCriteria: "Done", maxIterations: 1),
+                FlowStage(name: "first", prompt: "Stage one", completion: "Done", maxIterations: 1),
+                FlowStage(name: "second", prompt: "Stage two", completion: "Done", maxIterations: 1),
             ], delivery: .git, onComplete: .squash)
 
         var config = Configuration(agent: .generic)
@@ -523,9 +523,9 @@ final class FlowTests: XCTestCase {
         let flow = Flow(
             name: "resume-stages", summary: "Verify stage checkpoint resume",
             stages: [
-                FlowStage(name: "s1", prompt: "Do S1", completionCriteria: "Done", maxIterations: 1),
-                FlowStage(name: "s2", prompt: "Do S2", completionCriteria: "Done", maxIterations: 1),
-                FlowStage(name: "s3", prompt: "Do S3", completionCriteria: "Done", maxIterations: 1),
+                FlowStage(name: "s1", prompt: "Do S1", completion: "Done", maxIterations: 1),
+                FlowStage(name: "s2", prompt: "Do S2", completion: "Done", maxIterations: 1),
+                FlowStage(name: "s3", prompt: "Do S3", completion: "Done", maxIterations: 1),
             ], delivery: .git, onComplete: .squash)
 
         final class ResumableHarness: HarnessAdapter, @unchecked Sendable {
@@ -689,8 +689,8 @@ final class FlowTests: XCTestCase {
 
         let flow = Flow(
             name: "pr-resume", summary: "Retry PR publication on resume",
-            stages: [FlowStage(name: "work", prompt: "Update app", completionCriteria: "Done", maxIterations: 1)],
-            delivery: .git, onComplete: .pr)
+            stages: [FlowStage(name: "work", prompt: "Update app", completion: "Done", maxIterations: 1)], delivery: .git,
+            onComplete: .pr)
         var config = Configuration(agent: .generic)
         config.workspace.delivery = .git
         config.git.branch = "feature/pr-resume"
@@ -776,9 +776,9 @@ final class FlowTests: XCTestCase {
         let flow = Flow(
             name: "staged", summary: "Three-stage test flow",
             stages: [
-                FlowStage(name: "one", prompt: "Stage one", completionCriteria: "done", maxIterations: 1),
-                FlowStage(name: "two", prompt: "Stage two", completionCriteria: "done", maxIterations: 1),
-                FlowStage(name: "three", prompt: "Stage three", completionCriteria: "done", maxIterations: 1),
+                FlowStage(name: "one", prompt: "Stage one", completion: "done", maxIterations: 1),
+                FlowStage(name: "two", prompt: "Stage two", completion: "done", maxIterations: 1),
+                FlowStage(name: "three", prompt: "Stage three", completion: "done", maxIterations: 1),
             ], delivery: .git, onComplete: .none, origin: "file")
 
         final class StageRecorderHarness: HarnessAdapter, @unchecked Sendable {
@@ -834,7 +834,7 @@ final class FlowTests: XCTestCase {
             name: "budgeted", summary: "Verify stage budget override",
             stages: [
                 FlowStage(name: "prep", prompt: "Prep", maxIterations: 1, allowIncomplete: true),
-                FlowStage(name: "work", prompt: "Work", completionCriteria: "Done", maxIterations: 1),
+                FlowStage(name: "work", prompt: "Work", completion: "Done", maxIterations: 1),
             ], delivery: .git, onComplete: .none, origin: "file")
 
         final class CountingHarness: HarnessAdapter, @unchecked Sendable {

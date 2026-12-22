@@ -16,8 +16,8 @@ final class TasksTests: RepositoryTestCase {
         try write("tasks/task-report-template.md", "{{invalid}}")
         try write("tasks/tasks-report.md", "Existing summary")
         var config = Configuration()
-        config.workspace.mode = .tasks
-        config.modes.tasks.generateReports = false
+        config.tasks.enabled = true
+        config.tasks.generateReports = false
         config.verification = []
         config.limits.maxIterations = 3
         let records = try await Runner().execute(
@@ -56,7 +56,7 @@ final class TasksTests: RepositoryTestCase {
             "tasks/task-report-template.md",
             "# {{task_id}}\n{{outcome}} / {{attempts}}\n{{summary}}\n{{git_message}}\n{{verification}}\n{{detail}}")
         var config = Configuration()
-        config.workspace.mode = .tasks
+        config.tasks.enabled = true
         config.verification = []
         config.limits.maxIterations = 3
         let records = try await Runner().execute(
@@ -106,7 +106,7 @@ final class TasksTests: RepositoryTestCase {
                 at: checkout.appendingPathComponent(name), withIntermediateDirectories: true)
             try write(name + "/001.md", "Verify existing workspace")
             var config = Configuration()
-            config.workspace.mode = .tasks
+            config.tasks.enabled = true
             config.verification = []
             let record = try await Runner().run(
                 at: checkout, configuration: config,
@@ -141,7 +141,7 @@ final class TasksTests: RepositoryTestCase {
             }
             try setupTasks(["002-second", "001-first", "003-third"], tracked: backend == "git")
             var config = Configuration()
-            config.workspace.mode = .tasks
+            config.tasks.enabled = true
             config.workspace.delivery = backend == "git" ? .git : .local
             config.verification = ["test -s value.txt"]
             config.limits.maxIterations = 10
@@ -182,7 +182,7 @@ final class TasksTests: RepositoryTestCase {
     func testMultiIterationTaskResumesAfterLimitAndFailure() async throws {
         try setupTasks(["001-first", "002-second"])
         var config = Configuration()
-        config.workspace.mode = .tasks
+        config.tasks.enabled = true
         config.verification = []
         let partial = try await Runner().execute(
             RunRequest(directory: checkout, configuration: config, dataDirectory: data),
@@ -226,7 +226,7 @@ final class TasksTests: RepositoryTestCase {
     func testPushFailurePreservesActiveTask() async throws {
         try setupTasks(["001-first"])
         var config = Configuration()
-        config.workspace.mode = .tasks
+        config.tasks.enabled = true
         config.workspace.delivery = .git
         config.git.action = .push
         config.verification = []
@@ -245,7 +245,7 @@ final class TasksTests: RepositoryTestCase {
     func testCancellationAndRejectionKeepActiveTask() async throws {
         try setupTasks(["001-first"])
         var config = Configuration()
-        config.workspace.mode = .tasks
+        config.tasks.enabled = true
         config.verification = []
         let cancelled = try await withCLISignals {
             try await Runner().run(
@@ -274,7 +274,7 @@ final class TasksTests: RepositoryTestCase {
     func testUnchangedCompletedTasksDoNotTriggerSaturation() async throws {
         try setupTasks(["001-first", "002-second", "003-third"])
         var config = Configuration()
-        config.workspace.mode = .tasks
+        config.tasks.enabled = true
         config.verification = []
         config.limits.maxIterations = 5
         let records = try await Runner().execute(
@@ -296,7 +296,7 @@ final class TasksTests: RepositoryTestCase {
         try git(["init", "--bare", remote.path])
         try git(["remote", "add", "origin", remote.path])
         var config = Configuration()
-        config.workspace.mode = .tasks
+        config.tasks.enabled = true
         config.workspace.delivery = .git
         config.git.action = .push
         config.git.branch = "task-results"
@@ -319,7 +319,7 @@ final class TasksTests: RepositoryTestCase {
             at: checkout.appendingPathComponent("tasks/done"), withIntermediateDirectories: true)
         try write("tasks/done/001-first.md", "Previously completed")
         var config = Configuration()
-        config.workspace.mode = .tasks
+        config.tasks.enabled = true
         config.verification = []
         let record = try await Runner().run(
             at: checkout, configuration: config,
@@ -341,8 +341,8 @@ final class TasksTests: RepositoryTestCase {
         try FileManager.default.createDirectory(at: checkout.appendingPathComponent(path), withIntermediateDirectories: true)
         try write(path + "/001.md", "Fulfill assignment")
         var config = Configuration()
-        config.workspace.mode = .tasks
-        config.modes.tasks.tasksDir = path
+        config.tasks.enabled = true
+        config.tasks.dir = path
         config.workspace.delivery = .git
         config.verification = []
         let record = try await Runner().run(
@@ -425,5 +425,42 @@ final class TasksTests: RepositoryTestCase {
         try FileManager.default.removeItem(at: checkout.appendingPathComponent("tasks/002-existing.md"))
         XCTAssertEqual(try queue.add(title: "Follow up"), "004-follow-up.md")
         XCTAssertThrowsError(try queue.add(title: "  "))
+    }
+
+    func testTasksQueueComposesWithIOWorkspaceMode() async throws {
+        try setupTasks(["001-translate"])
+        try FileManager.default.createDirectory(at: checkout.appendingPathComponent("input"), withIntermediateDirectories: true)
+        try write("input/source.txt", "hello world\n")
+
+        var config = Configuration(agent: .testAgent)
+        config.workspace.mode = .io
+        config.workspace.delivery = .local
+        config.tasks.enabled = true
+        config.tasks.generateReports = false
+        config.limits.maxIterations = 2
+        config.verification = ["test -s output/translated.txt"]
+        config.baseline = []
+
+        let rendered = try Runner(agent: .testAgent).prompt(at: checkout, configuration: config)
+        XCTAssertTrue(rendered.contains("Only output artifacts are delivered"))
+        XCTAssertTrue(rendered.contains("configured queue is tasks/"))
+
+        let result = try await Runner(agent: .testAgent).execute(
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
+            harnesses: [
+                FakeHarness { cwd in
+                    let source = try String(contentsOf: cwd.appendingPathComponent("input/source.txt"), encoding: .utf8)
+                    try self.write("output/translated.txt", source.uppercased(), at: cwd)
+                    return CommandResult(
+                        status: 0, output: "Translate input file\nSWIFT_AGENT_MISSION_COMPLETE", timedOut: false)
+                }
+            ])
+        XCTAssertEqual(result.stopReason, .queueEmpty)
+        XCTAssertEqual(result.records.map(\.mode), [.io])
+        XCTAssertEqual(result.records.map(\.outcome), [.completed])
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: checkout.appendingPathComponent("tasks/done/001-translate.md").path))
+        XCTAssertEqual(
+            try String(contentsOf: checkout.appendingPathComponent("output/translated.txt"), encoding: .utf8), "HELLO WORLD\n")
     }
 }
