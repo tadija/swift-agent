@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import XCTest
 import SwiftAgentKit
 
@@ -222,5 +223,198 @@ extension PublicAPITests {
             if [.reviewFinished, .taskCompleted].contains(event.type) { lifecycle.append(event.type) }
         }
         XCTAssertEqual(lifecycle, [.reviewFinished, .taskCompleted, .reviewFinished, .taskCompleted])
+    }
+
+    func testStartFlowStreamsEventsStageCallbacksOutputAndSquashes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let checkout = root.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: checkout, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let commands = CommandRunner()
+        func git(_ args: [String]) throws -> String {
+            let result = try commands.run("/usr/bin/env", ["git"] + args, cwd: checkout)
+            XCTAssertEqual(result.status, 0, result.output)
+            return result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        _ = try git(["init", "-b", "main"])
+        _ = try git(["config", "user.name", "Fixture"])
+        _ = try git(["config", "user.email", "fixture@example.invalid"])
+        try Data("Initial\n".utf8).write(to: checkout.appendingPathComponent("README.md"))
+        _ = try git(["add", "."])
+        _ = try git(["commit", "-m", "Initial"])
+
+        let flow = Flow(
+            name: "two-stage-session", summary: "Run two stages and squash",
+            stages: [
+                FlowStage(name: "prepare", prompt: "Create part1", maxIterations: 1, allowIncomplete: true),
+                FlowStage(name: "finish", prompt: "Create part2", completion: "Part2 created", maxIterations: 1),
+            ], delivery: .git, onComplete: .squash)
+        var config = Configuration()
+        config.workspace.delivery = .git
+        config.git.branch = "flow/session-test"
+        config.git.base = "main"
+        config.executor = ["fixture-sh"]
+        config.tools["fixture-sh"] = [
+            "/bin/sh", "-c",
+            """
+            if [ ! -f README.md ]; then
+              echo "Squash two-stage session changes"
+              exit 0
+            fi
+            if [ ! -f part1.txt ]; then
+              echo "stage-one-output"
+              echo "one" > part1.txt
+              echo "Add part1"
+            else
+              echo "stage-two-output"
+              echo "two" > part2.txt
+              echo "Add part2"
+              echo "SWIFT_AGENT_MISSION_COMPLETE"
+            fi
+            """, "{prompt}",
+        ]
+        config.baseline = []
+        config.verification = []
+
+        let startedStages = Mutex<[String]>([])
+        let streamedOutput = Mutex("")
+        let session = Runner().startFlow(
+            FlowRunRequest(
+                directory: checkout, flow: flow, configuration: config, dataDirectory: root.appendingPathComponent("state")),
+            onStageStart: { stage, index, total in startedStages.withLock { $0.append("\(index)/\(total):\(stage.name)") } },
+            onOutput: { chunk in streamedOutput.withLock { $0 += chunk } })
+
+        var events: [ExecutionEvent.Kind] = []
+        for await event in session.events { events.append(event.type) }
+        let result = try await session.result.value
+
+        XCTAssertTrue(result.succeeded)
+        XCTAssertEqual(startedStages.withLock { $0 }, ["1/2:prepare", "2/2:finish"])
+        XCTAssertEqual(result.stages.map(\.name), ["prepare", "finish"])
+        XCTAssertNotNil(result.squashResult)
+        XCTAssertEqual(result.checkpoint?.status, .completed)
+        XCTAssertEqual(events.filter { $0 == .runStarted }.count, 2)
+        XCTAssertEqual(events.filter { $0 == .runFinished }.count, 2)
+        XCTAssertTrue(events.contains(.squashed))
+        let output = streamedOutput.withLock { $0 }
+        XCTAssertTrue(output.contains("stage-one-output"))
+        XCTAssertTrue(output.contains("stage-two-output"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("part1.txt").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: checkout.appendingPathComponent("part2.txt").path))
+    }
+
+    func testConcurrentFlowSessionCancellationAndEvents() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let agent = AgentDefinition(name: "Flow Session Test", executableName: "flow-session-test")
+
+        func startFlow(_ name: String, command: String) throws -> FlowSession {
+            let workspace = root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+            let flow = Flow(
+                name: "cancel-flow", summary: "Two stages for cancellation",
+                stages: [
+                    FlowStage(name: "first", prompt: "Stage one", maxIterations: 1, allowIncomplete: true),
+                    FlowStage(name: "second", prompt: "Stage two", maxIterations: 1, allowIncomplete: true),
+                ], delivery: .local, onComplete: .none)
+            var config = Configuration(agent: agent)
+            config.workspace.delivery = .local
+            config.executor = ["fixture-sh"]
+            config.tools["fixture-sh"] = ["/bin/sh", "-c", command, "{prompt}"]
+            config.baseline = []
+            config.verification = []
+            return Runner(agent: agent).startFlow(
+                FlowRunRequest(
+                    directory: workspace, flow: flow, configuration: config, dataDirectory: root.appendingPathComponent("state")
+                ))
+        }
+
+        let slow = try startFlow("slow", command: "sleep 15")
+        let other = try startFlow("other", command: "if [ ! -f one.txt ]; then echo 1 > one.txt; else echo 2 > two.txt; fi")
+
+        var slowEvents: [ExecutionEvent.Kind] = []
+        for await event in slow.events {
+            slowEvents.append(event.type)
+            if event.type == .harnessStarted { slow.cancel() }
+        }
+        let cancelled = try await slow.result.value
+        let completed = try await other.result.value
+
+        XCTAssertEqual(slowEvents.first, .runStarted)
+        XCTAssertEqual(slowEvents.last, .runFinished)
+        XCTAssertFalse(cancelled.succeeded)
+        XCTAssertEqual(cancelled.stages.map(\.name), ["first"])
+        XCTAssertEqual(cancelled.stages.first?.result.stopReason, .cancelled)
+        XCTAssertEqual(cancelled.stages.first?.result.records.last?.outcome, .cancelled)
+        XCTAssertEqual(cancelled.checkpoint?.status, .stopped)
+
+        XCTAssertTrue(completed.succeeded)
+        XCTAssertEqual(completed.stages.map(\.name), ["first", "second"])
+        XCTAssertEqual(completed.checkpoint?.status, .completed)
+    }
+
+    func testStartFlowPreservesCustomPullRequestProvider() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let origin = root.appendingPathComponent("origin.git")
+        let checkout = root.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: checkout, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let commands = CommandRunner()
+        func git(_ args: [String], at cwd: URL = checkout) throws {
+            let result = try commands.run("/usr/bin/env", ["git"] + args, cwd: cwd)
+            XCTAssertEqual(result.status, 0, result.output)
+        }
+        try git(["init", "--bare", origin.path], at: root)
+        try git(["init", "-b", "main"])
+        try git(["config", "user.name", "Fixture"])
+        try git(["config", "user.email", "fixture@example.invalid"])
+        try git(["remote", "add", "origin", origin.path])
+        try Data("Initial\n".utf8).write(to: checkout.appendingPathComponent("README.md"))
+        try git(["add", "."])
+        try git(["commit", "-m", "Initial"])
+        try git(["push", "-u", "origin", "main"])
+
+        let flow = Flow(
+            name: "pr-flow", summary: "Run one stage and open a PR",
+            stages: [FlowStage(name: "docs", prompt: "Improve documentation.", maxIterations: 1, allowIncomplete: true)],
+            delivery: .git, onComplete: .pr)
+        let agent = AgentDefinition(name: "Doc Agent", executableName: "doc-agent")
+        var config = Configuration(agent: agent)
+        config.workspace.delivery = .git
+        config.git.branch = "doc-agent/flow-pr-test"
+        config.git.base = "main"
+        config.baseline = []
+        config.verification = ["test -s README.md"]
+
+        let runner = Runner(agent: agent)
+        runner.pullRequestProvider = StubPRProvider(url: "https://example.com/org/repo/pull/99")
+        let session = runner.startFlow(
+            FlowRunRequest(
+                directory: checkout, flow: flow, configuration: config, dataDirectory: root.appendingPathComponent("state")),
+            harnesses: [DocumentationHarness(mission: "Improve documentation.", path: "README.md")])
+        var events: [ExecutionEvent.Kind] = []
+        for await event in session.events { events.append(event.type) }
+        let result = try await session.result.value
+        XCTAssertTrue(result.succeeded)
+        XCTAssertEqual(result.pullRequest, "https://example.com/org/repo/pull/99")
+        XCTAssertEqual(result.checkpoint?.pullRequest, "https://example.com/org/repo/pull/99")
+        XCTAssertTrue(events.contains(.runStarted))
+        XCTAssertTrue(events.contains(.runFinished))
+    }
+
+    func testStartFlowSetupErrorPropagatesAndFinishesEventStream() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let invalidFlow = Flow(name: "empty-flow", summary: "Invalid", stages: [])
+        let session = Runner().startFlow(FlowRunRequest(directory: root, flow: invalidFlow))
+        var events: [ExecutionEvent] = []
+        for await event in session.events { events.append(event) }
+        XCTAssertTrue(events.isEmpty)
+        do {
+            _ = try await session.result.value
+            XCTFail("Expected invalid flow error")
+        } catch { XCTAssertTrue(String(describing: error).contains("at least one stage")) }
     }
 }

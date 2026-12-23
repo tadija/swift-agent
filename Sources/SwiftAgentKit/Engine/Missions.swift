@@ -159,7 +159,7 @@ extension Configuration {
             guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw AgentError.message("Prompt path must not be empty")
             }
-            let url = URL(fileURLWithPath: prompt, relativeTo: workspace.root).standardizedFileURL
+            let url = workspace.root.resolvingPath(prompt)
             let parsed = try Missions.parseFrontmatter(try Missions.read(url), path: url.path)
             selected = Mission(
                 name: url.deletingPathExtension().lastPathComponent, summary: parsed.summary ?? "Custom prompt",

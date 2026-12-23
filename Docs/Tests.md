@@ -2,6 +2,18 @@
 
 Requires Swift 6.1+, Git, and macOS or Linux.
 
+Run local verification through `Scripts/verify.sh`, which mirrors `.github/workflows/test.yml` in a single command:
+
+```sh
+sh Scripts/verify.sh --quick   # format lint + unit test suite
+sh Scripts/verify.sh           # PR CI parity: format lint, DocC check, unit tests, debug CLI, core smoke suites
+sh Scripts/verify.sh --full    # release CI parity: adds integration tests, release CLI, and all smoke suites
+```
+
+Pass `--workers N` to override the default 4 test workers, `--xunit-output PATH` to record JUnit XML timings, or `--dry-run` to print the planned commands without running them.
+
+To run individual checks directly (equivalent to `sh Scripts/verify.sh --full` plus manual staging):
+
 ```sh
 SWIFT_AGENT_INTEGRATION_TESTS=1 swift test --parallel --num-workers 4
 sh Tests/Integration/build-tool-smoke.sh
@@ -21,8 +33,8 @@ swift Tests/Integration/workflows-smoke.swift /tmp/swag-bin/swag
 ```
 
 `swift test` skips the two opt-in clean-build fixtures: automatic Swift-package
-verification and real source updates through a tag, branch, and commit. The full
-command above includes both. Tests use local Git repositories, temporary directories, fake
+verification and real source updates through a tag, branch, and commit. `Scripts/verify.sh --full`
+(and the explicit commands above) includes both. Tests use local Git repositories, temporary directories, fake
 harnesses, simulated Ollama conversations, and mock HTTP transport. No live
 models, paid APIs, installed agent CLIs, or Ollama server are needed.
 
@@ -169,7 +181,7 @@ Prompt tests compare previews with actual Git and ordinary IO harness prompts.
 
 ## Release verification
 
-Run every command at the top of this guide against the release candidate. Record
+Run `sh Scripts/verify.sh --full` against the release candidate. Record
 the toolchain, platform, test totals, failures/skips, and smoke-check results in
 the release report rather than keeping historical results in this guide.
 Local fixtures exercise Git pushes and PR behavior without external publication.

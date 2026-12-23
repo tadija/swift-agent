@@ -26,17 +26,34 @@ jobs:
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: swift --version
       - name: Format lint
         run: swift format lint --strict --recursive Package.swift Sources Tests Plugins
+      - name: DocC catalog check
+        run: |
+          docc_bin=$(command -v docc || xcrun --find docc)
+          sg_output=$(swift package dump-symbol-graph)
+          sg_dir=$(printf '%s\n' "$sg_output" | sed -n 's/^Files written to //p' | tail -n 1)
+          test -n "$sg_dir"
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          mkdir -p "$tmp/sg"
+          cp "$sg_dir"/SwiftAgentKit*.symbols.json "$tmp/sg/"
+          "$docc_bin" convert Sources/SwiftAgentKit/SwiftAgentKit.docc \
+            --fallback-display-name SwiftAgentKit \
+            --fallback-bundle-identifier SwiftAgentKit \
+            --fallback-bundle-version 0.1.0 \
+            --additional-symbol-graph-dir "$tmp/sg" \
+            --output-dir "$tmp/out" \
+            --warnings-as-errors
       - name: Test suite
         env:
           SWIFT_AGENT_INTEGRATION_TESTS: ${{ inputs.full && '1' || '0' }}
         run: swift test --parallel --num-workers 4 --xunit-output "$RUNNER_TEMP/swag-tests.xml"
       - name: Save test timings
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: test-results-${{ matrix.os }}
           path: ${{ runner.temp }}/swag-tests.xml
@@ -73,7 +90,7 @@ jobs:
           mkdir -p dist/swag
           cp /tmp/swag-bin/swag README.md LICENSE dist/swag/
           tar -czf "dist/swag-$(uname -s)-$(uname -m).tar.gz" -C dist swag
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: inputs.full
         with:
           name: swag-${{ matrix.os }}

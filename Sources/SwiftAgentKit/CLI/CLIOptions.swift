@@ -5,6 +5,27 @@ enum OutputFormat: String {
     case json
 }
 
+struct WorkspaceTrustPolicy: Equatable, Sendable {
+    let trustWorkspace: Bool
+    let ignoreWorkspaceConfig: Bool
+    let requireTrustedEnvironment: Bool
+
+    var includeWorkspaceConfig: Bool { !ignoreWorkspaceConfig }
+    var requireTrustedWorkspaceConfig: Bool { requireTrustedEnvironment && !trustWorkspace }
+    var suppressRiskWarnings: Bool { ignoreWorkspaceConfig || trustWorkspace }
+
+    static func resolve(
+        trustWorkspace: Bool, ignoreWorkspaceConfig: Bool, environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> WorkspaceTrustPolicy {
+        if ignoreWorkspaceConfig && trustWorkspace {
+            throw AgentError.message("Choose either --trust-workspace or --no-workspace-config, not both")
+        }
+        return WorkspaceTrustPolicy(
+            trustWorkspace: trustWorkspace, ignoreWorkspaceConfig: ignoreWorkspaceConfig,
+            requireTrustedEnvironment: environment["SWAG_REQUIRE_TRUSTED_WORKSPACE"] == "1")
+    }
+}
+
 enum CLIOptions {
     /// Expand `--option=value` into `["--option", "value"]` until a bare `--` separator is reached.
     static func normalize(_ arguments: [String]) -> [String] {
@@ -33,29 +54,9 @@ enum CLIOptions {
         return result
     }
 
-    static let workspaceCommands: Set<String> = [
-        "run", "flow", "squash", "status", "history", "logs", "stop", "config", "doctor", "mission", "task", "harness",
-        "schedule", "clean", "init",
-    ]
+    static var workspaceCommands: Set<String> { CLICommandSpec.workspaceCommands }
 
-    private static func valueOptions(for command: String) -> Set<String> {
-        switch command {
-        case "run": return AgentCLI.runValueOptions
-        case "flow", "status", "doctor", "mission", "harness", "clean": return ["--format"]
-        case "squash": return ["--branch", "--into", "--base", "--message", "-m", "--harness", "--format"]
-        case "history": return ["--limit", "--prune", "--format"]
-        case "logs": return ["--tail"]
-        case "task": return ["--body", "--format"]
-        case "schedule":
-            return [
-                "--at", "--duration", "--days", "--mission", "--flow", "--count", "--mode", "--delivery", "--action", "--forge",
-                "--branch", "--base", "--harness", "--reviewer", "--sandbox", "--instructions", "--env-file", "--tail",
-                "--format",
-            ]
-        case "init": return ["--preset", "--name", "--directory", "--repository"]
-        default: return []
-        }
-    }
+    static func valueOptions(for command: String) -> Set<String> { CLICommandSpec.valueOptions(for: command) }
 
     /// Extract global or per-command `-C DIR` / `--workspace DIR` / `--workspace=DIR` without consuming values of other options.
     static func extractWorkspace(from arguments: [String]) throws -> (workspace: String?, remaining: [String]) {
@@ -141,8 +142,7 @@ enum CLIOptions {
         } else {
             expanded = rawPath
         }
-        let baseDirectory = URL(fileURLWithPath: currentDirectory.path, isDirectory: true)
-        let resolved = URL(fileURLWithPath: expanded, relativeTo: baseDirectory).standardizedFileURL
+        let resolved = currentDirectory.resolvingPath(expanded)
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDirectory), isDirectory.boolValue else {
             throw AgentError.message("Workspace directory does not exist: \(resolved.path)")

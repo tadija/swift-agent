@@ -121,18 +121,36 @@ extension AgentCLI {
         }
     }
 
-    static func doctorCommand(args: [String], directory: URL, agent: AgentDefinition, runner: Runner) async throws -> Int32 {
+    static func doctorCommand(
+        args: [String], directory: URL, agent: AgentDefinition, runner: Runner, userDirectory: URL? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) async throws -> Int32 {
         let (format, remaining) = try CLIOptions.extractFormat(from: Array(args.dropFirst()))
-        let runChecks = remaining == ["--check"]
-        guard remaining.isEmpty || runChecks else { throw AgentError.message("Use doctor [--check] [--format json]") }
-        let diagnostics = try await runner.diagnose(at: directory)
+        var runChecks = false
+        var trustWorkspace = false
+        var ignoreWorkspaceConfig = false
+        for token in remaining {
+            switch token {
+            case "--check": runChecks = true
+            case "--trust-workspace": trustWorkspace = true
+            case "--no-workspace-config": ignoreWorkspaceConfig = true
+            default:
+                throw AgentError.message("Use doctor [--check] [--trust-workspace | --no-workspace-config] [--format json]")
+            }
+        }
+        let trust = try WorkspaceTrustPolicy.resolve(
+            trustWorkspace: trustWorkspace, ignoreWorkspaceConfig: ignoreWorkspaceConfig, environment: environment)
+        let diagnostics = try await runner.diagnose(
+            at: directory, userDirectory: userDirectory, includeWorkspaceConfig: trust.includeWorkspaceConfig,
+            requireTrustedWorkspaceConfig: runChecks && trust.requireTrustedWorkspaceConfig)
         let workspaceRoot = diagnostics.workspaceRoot
         let configuration = diagnostics.configuration
+        let workspaceConfigWarnings = trust.suppressRiskWarnings ? [] : diagnostics.workspaceConfigWarnings
         if format == .text {
             if let missionWarning = diagnostics.missionWarning {
                 FileHandle.standardError.write(Data("Warning: \(missionWarning)\n".utf8))
             }
-            warnIfWorkspaceConfigHasRisks(diagnostics.workspaceConfigWarnings, agent: agent)
+            warnIfWorkspaceConfigHasRisks(workspaceConfigWarnings, agent: agent)
             warnIfVerificationIsUnset(configuration, directory: workspaceRoot, agent: agent)
         }
         let verificationCommands = configuration.verificationCommands(at: workspaceRoot)
@@ -149,7 +167,7 @@ extension AgentCLI {
         if format == .json {
             let report = DoctorReport(
                 workspace: workspaceRoot.path, isGit: diagnostics.isGit, missionConfigured: diagnostics.missionConfigured,
-                missionWarning: diagnostics.missionWarning, workspaceConfigWarnings: diagnostics.workspaceConfigWarnings,
+                missionWarning: diagnostics.missionWarning, workspaceConfigWarnings: workspaceConfigWarnings,
                 harnesses: diagnostics.harnesses, reviewer: diagnostics.reviewer, baseline: baselineCommands,
                 verification: verificationCommands,
                 baselineResults: baselineResults?.map {

@@ -6,7 +6,7 @@ Run bounded workspace automation from Swift or package a standalone agent execut
 
 Create an ``AgentDefinition`` describing your product identity and defaults, build a
 ``Configuration`` (or load layered user and workspace settings via
-``Configuration/load(workspace:agent:userDirectory:)``), and launch an asynchronous
+``Configuration/load(workspace:agent:userDirectory:includeWorkspaceConfig:requireTrustedWorkspaceConfig:)``), and launch an asynchronous
 session with ``Runner/start(_:harnesses:reviewer:onOutput:)``:
 
 ```swift
@@ -40,7 +40,9 @@ print("Stopped: \(result.stopReason.rawValue), records: \(result.records.count)"
 ```
 
 Call ``RunSession/cancel()`` from another task to cooperatively cancel running
-subprocesses and native HTTP turns immediately.
+subprocesses and native HTTP turns immediately. For multi-stage flows, launch a
+``FlowSession`` with ``Runner/startFlow(_:harnesses:reviewer:onStageStart:onOutput:)``
+and cancel it cooperatively via ``FlowSession/cancel()``.
 
 ## Packaging a Standalone Product
 

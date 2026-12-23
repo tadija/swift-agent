@@ -34,6 +34,7 @@
   "git": {
     "action": "commit",
     "forge": "auto",
+    "remote": "origin",
     "branch": null,
     "base": null,
     "identity": "Swift Agent <swag@localhost>",

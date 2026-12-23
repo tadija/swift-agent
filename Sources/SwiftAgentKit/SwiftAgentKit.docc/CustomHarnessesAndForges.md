@@ -5,8 +5,9 @@ Extend `SwiftAgentKit` with custom executors, pull request providers, and prompt
 ## Implementing a Custom Harness
 
 Conform a `Sendable` type to ``HarnessAdapter`` and pass it to
-``Runner/execute(_:harnesses:reviewer:onEvent:onHarnessesSelected:onProgress:onOutput:onIteration:)``
-or ``Runner/start(_:harnesses:reviewer:onOutput:)``:
+``Runner/execute(_:harnesses:reviewer:onEvent:onHarnessesSelected:onProgress:onOutput:onIteration:)``,
+``Runner/start(_:harnesses:reviewer:onOutput:)``, or
+``Runner/startFlow(_:harnesses:reviewer:onStageStart:onOutput:)``:
 
 ```swift
 import Foundation
@@ -30,8 +31,9 @@ struct MyHarness: HarnessAdapter {
 
 Set ``Runner/pullRequestProvider`` to a ``PullRequestProvider`` implementation to
 integrate internal or custom Git forges beyond GitHub (`gh`) and GitLab (`glab`).
-The configured provider is preserved across both ``Runner/execute(_:harnesses:reviewer:onEvent:onHarnessesSelected:onProgress:onOutput:onIteration:)``
-and ``Runner/start(_:harnesses:reviewer:onOutput:)``.
+The configured provider is preserved across ``Runner/execute(_:harnesses:reviewer:onEvent:onHarnessesSelected:onProgress:onOutput:onIteration:)``,
+``Runner/start(_:harnesses:reviewer:onOutput:)``, and
+``Runner/startFlow(_:harnesses:reviewer:onStageStart:onOutput:)``.
 
 ## Overriding Templates
 

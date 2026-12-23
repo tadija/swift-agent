@@ -30,7 +30,7 @@ public final class Runner: Sendable {
         }
     }
 
-    private let commands = CommandRunner()
+    let commands = CommandRunner()
     private let pullRequestsState = Mutex(PullRequests())
     var pullRequests: PullRequests {
         get { pullRequestsState.withLock { $0 } }
@@ -44,9 +44,8 @@ public final class Runner: Sendable {
     public init(agent: AgentDefinition = .generic) { self.agent = agent }
 
     private func configuredTargetBranch(for configuration: Configuration) -> String? {
-        if let branch = configuration.git.branch { return branch }
-        if configuration.workspace.delivery != .local, let branch = agent.gitBranch { return branch }
-        return nil
+        GitDelivery.configuredTargetBranch(
+            branch: configuration.git.branch, delivery: configuration.workspace.delivery, agent: agent)
     }
 
     private func preparePromptConfiguration(
@@ -87,8 +86,8 @@ public final class Runner: Sendable {
     }
 
     private func targetBranchAsync(configuration: Configuration, repository: Workspace) async throws -> String {
-        if let branch = configuredTargetBranch(for: configuration) { return branch }
-        return try await repository.currentBranchAsync()
+        try await GitDelivery.targetBranchAsync(
+            branch: configuration.git.branch, delivery: configuration.workspace.delivery, repository: repository, agent: agent)
     }
 
     private func resolve(_ configuration: Configuration, repository: Workspace) async throws -> Configuration {
@@ -104,32 +103,19 @@ public final class Runner: Sendable {
             }
             try configuration.validate()
         }
-        if configuration.workspace.delivery == .git && [.pr, .squash].contains(configuration.git.action) {
-            let base: String
-            if let configuredBase = configuration.git.base {
-                base = configuredBase
-            } else {
-                base = try await repository.currentBranchAsync()
-            }
-            _ = try await repository.gitAsync(["check-ref-format", "--branch", base])
-            configuration.git.base = base
-            if configuration.git.branch == nil {
-                // Use a sibling name to avoid collisions with an existing default branch.
-                let prefix = (agent.gitBranch ?? agent.executableName).replacingOccurrences(of: "/", with: "-")
-                let tag = configuration.git.action == .squash ? "squash" : "change"
-                configuration.git.branch = "\(prefix)-\(tag)-\(UUID().uuidString.lowercased().prefix(8))"
-            }
-            guard configuration.git.branch != base else {
-                let kind = configuration.git.action == .squash ? "squash" : "PR"
-                throw AgentError.message("A \(kind) topic branch must differ from its base")
-            }
-            if configuration.git.action == .pr {
-                try await pullRequests.check(
-                    repository: repository, forge: configuration.git.forge, timeout: configuration.limits.timeoutSeconds)
-            }
-        } else {
-            configuration.git.branch = try await targetBranchAsync(configuration: configuration, repository: repository)
-        }
+        let action = configuration.git.action
+        let resolved = try await GitDelivery.resolveBranches(
+            configuredBranch: configuration.git.branch, configuredBase: configuration.git.base,
+            delivery: configuration.workspace.delivery, requiresDistinctBase: [.pr, .squash].contains(action),
+            requiresPullRequestCheck: action == .pr, generatedBranchTag: action == .squash ? "squash" : "change",
+            fallbackToTargetBranch: true,
+            distinctBranchError: { _, _ in
+                let kind = action == .squash ? "squash" : "PR"
+                return "A \(kind) topic branch must differ from its base"
+            }, repository: repository, agent: agent, forge: configuration.git.forge, remote: configuration.git.remote,
+            timeout: configuration.limits.timeoutSeconds, pullRequests: pullRequests)
+        configuration.git.branch = resolved.branch
+        configuration.git.base = resolved.base
         return configuration
     }
 
@@ -190,7 +176,7 @@ public final class Runner: Sendable {
         let ownsStopFile = existingStopFile == nil
         let stop = existingStopFile ?? repo.commonDirectory.appendingPathComponent(agent.executableName + ".stop")
         if ownsStopFile { try? FileManager.default.removeItem(at: stop) }
-        defer { if ownsStopFile { try? FileManager.default.removeItem(at: stop) } }
+        defer { if ownsStopFile { FileManager.default.removeIfPresent(at: stop) } }
         return try await ExecutionContext.withRuntimeContext(
             stopFile: stop, workspace: configuration.workspace, onOutput: onOutput
         ) {
@@ -347,10 +333,7 @@ public final class Runner: Sendable {
             if configuration.workspace.delivery == .git && configuration.git.action == .squash,
                 stopReason == .missionCompleted || (stopReason == .queueEmpty && !records.isEmpty),
                 let sourceBranch = configuration.git.branch, let targetBranch = configuration.git.base,
-                let sourceSHA = await repo.refAsync("refs/heads/" + sourceBranch),
-                let targetSHA = await repo.refAsync("refs/heads/" + targetBranch),
-                (try? await repo.gitAsync(["rev-parse", sourceSHA + "^{tree}"]))
-                    != (try? await repo.gitAsync(["rev-parse", targetSHA + "^{tree}"]))
+                await GitDelivery.branchHasTreeChanges(sourceBranch: sourceBranch, targetBranch: targetBranch, in: repo)
             {
                 let squashBudget = min(configuration.limits.timeoutSeconds, deadline?.timeIntervalSinceNow ?? .infinity)
                 let squashResult = try await squashLocked(

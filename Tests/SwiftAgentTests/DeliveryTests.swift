@@ -420,4 +420,209 @@ final class DeliveryTests: RepositoryTestCase {
         XCTAssertEqual(untagged.outcome, .committed, untagged.detail ?? "")
         XCTAssertEqual(try git(["log", "-1", "--format=%s", untagged.branch]), "swag: Correct the value fixture")
     }
+
+    func testGitDeliveryHelpersResolveBranchesPushAndWritePrivatePRBody() async throws {
+        let bare = try remote()
+        let workspace = try await Workspace.open(at: checkout)
+        let store = try await StateStore.openAsync(repository: workspace, dataDirectory: data, agent: .testAgent)
+
+        // Branch resolution generates a distinct topic branch and invokes PR check when requested.
+        let checked = Mutex(false)
+        var pullRequests = PullRequests()
+        pullRequests.command = { args, _, _ in
+            if args == ["auth", "status"] {
+                checked.withLock { $0 = true }
+                return CommandResult(status: 0, output: "ok", timedOut: false)
+            }
+            return CommandResult(status: 0, output: "https://github.com/fixture/repo/pull/77\n", timedOut: false)
+        }
+
+        let resolved = try await GitDelivery.resolveBranches(
+            configuredBranch: nil, configuredBase: nil, delivery: .git, requiresDistinctBase: true,
+            requiresPullRequestCheck: true, generatedBranchTag: "change", fallbackToTargetBranch: true,
+            distinctBranchError: { _, _ in "distinct required" }, repository: workspace, agent: .testAgent, forge: .github,
+            timeout: 10, pullRequests: pullRequests)
+        XCTAssertEqual(resolved.base, "main")
+        XCTAssertTrue(try XCTUnwrap(resolved.branch).hasPrefix("swag-project-change-"))
+        XCTAssertTrue(checked.withLock { $0 })
+
+        // Rejects identical branch and base.
+        await assertThrowsAsync {
+            _ = try await GitDelivery.resolveBranches(
+                configuredBranch: "main", configuredBase: "main", delivery: .git, requiresDistinctBase: true,
+                requiresPullRequestCheck: false, generatedBranchTag: nil, fallbackToTargetBranch: false,
+                distinctBranchError: { branch, base in "same: \(branch ?? "") == \(base)" }, repository: workspace,
+                agent: .testAgent, forge: .auto, timeout: 10, pullRequests: pullRequests)
+        }
+
+        // Tree comparison and push helper.
+        try git(["checkout", "-b", "topic-helper"])
+        let beforeChanges = await GitDelivery.branchHasTreeChanges(
+            sourceBranch: "topic-helper", targetBranch: "main", in: workspace)
+        XCTAssertFalse(beforeChanges)
+        try write("value.txt", "helper-push\n")
+        try git(["add", "value.txt"])
+        try git(["commit", "-m", "Helper push commit"])
+        let topicSHA = try git(["rev-parse", "HEAD"])
+        try git(["checkout", "main"])
+        let afterChanges = await GitDelivery.branchHasTreeChanges(
+            sourceBranch: "topic-helper", targetBranch: "main", in: workspace)
+        XCTAssertTrue(afterChanges)
+
+        try await GitDelivery.pushBranch("topic-helper", in: workspace, timeout: 10)
+        XCTAssertEqual(try git(["--git-dir=" + bare.path, "rev-parse", "refs/heads/topic-helper"]), topicSHA)
+
+        // Shared PR publisher writes a private 0o600 body file in store.directory and cleans it up.
+        final class ModeCapturingProvider: PullRequestProvider {
+            let captured = Mutex((file: nil as URL?, mode: nil as Int?, content: nil as String?))
+            func check(repository: Workspace, timeout: TimeInterval) async throws {}
+            func publish(
+                repository: Workspace, branch: String, base: String, title: String, bodyFile: URL, timeout: TimeInterval
+            ) async throws -> String {
+                let attrs = try FileManager.default.attributesOfItem(atPath: bodyFile.path)
+                let mode = (attrs[.posixPermissions] as? NSNumber)?.intValue
+                let content = try String(contentsOf: bodyFile, encoding: .utf8)
+                captured.withLock { $0 = (bodyFile, mode, content) }
+                return "https://example.invalid/org/repo/pull/12"
+            }
+        }
+        let provider = ModeCapturingProvider()
+        var customPR = PullRequests()
+        customPR.provider = provider
+        let url = try await GitDelivery.publishPullRequest(
+            pullRequests: customPR, repository: workspace, store: store, branch: "topic-helper", base: "main", title: "Test PR",
+            body: GitDelivery.iterationPullRequestBody(summary: "Fix fixture", agentName: "Swift Agent", passedChecks: 2),
+            bodyFilename: "pr-helper-test.md", forge: .auto, timeout: 10)
+        XCTAssertEqual(url, "https://example.invalid/org/repo/pull/12")
+        let observed = provider.captured.withLock { $0 }
+        let bodyFile = try XCTUnwrap(observed.file)
+        XCTAssertEqual(
+            bodyFile.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath().path,
+            store.directory.standardizedFileURL.resolvingSymlinksInPath().path)
+        XCTAssertEqual(observed.mode, 0o600)
+        XCTAssertTrue(observed.content?.contains("Verification: 2 checks passed.") == true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: bodyFile.path))
+    }
+
+    func testCustomGitRemoteRoutesPushForgeDetectionAndPRRepoSelection() async throws {
+        // Configuration defaults, JSON round-trip, and validation for git.remote.
+        XCTAssertEqual(Configuration().git.remote, "origin")
+        let decoded = try JSONDecoder().decode(Configuration.self, from: Data(#"{"git":{"remote":"upstream"}}"#.utf8))
+        XCTAssertEqual(decoded.git.remote, "upstream")
+        let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded)) as? [String: Any])
+        XCTAssertEqual((encoded["git"] as? [String: Any])?["remote"] as? String, "upstream")
+        for valid in ["origin", "upstream", "my-fork", "team_gitlab", "mirror.eu", "team/upstream"] {
+            var candidate = Configuration()
+            candidate.git.remote = valid
+            XCTAssertNoThrow(try candidate.validate(), "Rejected valid git.remote: \(valid)")
+        }
+        for invalid in [
+            "", " ", "origin ", "-u", "--all", "/tmp/bare.git", "./bare.git", "../bare.git", ".", "..", "origin/", "origin.",
+            "origin.lock", "a..b", "a@{b}", "a//b", "a~1", "a^2", "a?b", "a*b", "a[0]", "a\\b",
+            "https://example.invalid/org/repo.git", "git@github.com:org/repo.git", "file:///tmp/repo.git", "origin\npush",
+        ] {
+            var candidate = Configuration()
+            candidate.git.remote = invalid
+            XCTAssertThrowsError(try candidate.validate(), "Accepted invalid git.remote: \(invalid)")
+        }
+
+        let originBare = try remote()
+        let upstreamBare = temporary.appendingPathComponent("upstream.git")
+        try git(["init", "--bare", upstreamBare.path])
+        try git(["remote", "add", "upstream", upstreamBare.path])
+
+        // Pushing with git.remote = "upstream" updates upstream without touching origin.
+        var pushConfig = config(.git, action: .push, branch: "upstream-push")
+        pushConfig.git.remote = "upstream"
+        let pushed = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: pushConfig, harness: edit("upstream\n"), dataDirectory: data)
+        XCTAssertEqual(pushed.outcome, .pushed, pushed.detail ?? "")
+        XCTAssertEqual(try git(["--git-dir=" + upstreamBare.path, "rev-parse", "refs/heads/upstream-push"]), pushed.commit)
+        let originHasBranch = try CommandRunner().run(
+            "/usr/bin/env", ["git", "--git-dir=" + originBare.path, "rev-parse", "--verify", "refs/heads/upstream-push"],
+            cwd: checkout)
+        XCTAssertNotEqual(originHasBranch.status, 0)
+
+        // Multi-stage flow final push action also honors non-origin git.remote.
+        let flow = Flow(
+            name: "upstream-flow", summary: "Push flow stage to custom remote",
+            stages: [FlowStage(name: "work", prompt: "Update value.txt", completion: "Updated", maxIterations: 1)],
+            delivery: .git, onComplete: .push)
+        var flowConfig = config(.git, action: .commit, branch: "upstream-flow-branch")
+        flowConfig.git.remote = "upstream"
+        let flowResult = try await Runner(agent: .testAgent).executeFlow(
+            FlowRunRequest(directory: checkout, flow: flow, configuration: flowConfig, dataDirectory: data),
+            harnesses: [
+                FakeHarness { cwd in
+                    try self.write("value.txt", "flow-upstream\n", at: cwd)
+                    return CommandResult(status: 0, output: "Update value\n\nSWIFT_AGENT_MISSION_COMPLETE\n", timedOut: false)
+                }
+            ])
+        XCTAssertTrue(flowResult.succeeded)
+        let flowLocalSHA = try git(["rev-parse", "refs/heads/upstream-flow-branch"])
+        XCTAssertEqual(
+            try git(["--git-dir=" + upstreamBare.path, "rev-parse", "refs/heads/upstream-flow-branch"]), flowLocalSHA)
+        let originHasFlowBranch = try CommandRunner().run(
+            "/usr/bin/env",
+            ["git", "--git-dir=" + originBare.path, "rev-parse", "--verify", "refs/heads/upstream-flow-branch"], cwd: checkout)
+        XCTAssertNotEqual(originHasFlowBranch.status, 0)
+
+        // Missing configured remote fails cleanly even if a local directory with the same name exists.
+        try FileManager.default.createDirectory(
+            at: checkout.appendingPathComponent("shadow-remote"), withIntermediateDirectories: true)
+        var missingRemoteConfig = config(.git, action: .push, branch: "shadow-branch")
+        missingRemoteConfig.git.remote = "shadow-remote"
+        let missingResult = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: missingRemoteConfig, harness: edit("shadow\n"), dataDirectory: data)
+        XCTAssertEqual(missingResult.outcome, .committed)
+        XCTAssertTrue(missingResult.terminal)
+        XCTAssertTrue(missingResult.detail?.contains("Git remote 'shadow-remote' is not configured") == true)
+
+        // Auto forge resolution inspects the configured remote rather than always reading origin.
+        try git(["remote", "set-url", "origin", "https://github.com/example/fork.git"])
+        try git(["remote", "add", "gitlab-up", "git@gitlab.example.com:team/sub/project.git"])
+        let workspace = try await Workspace.open(at: checkout)
+        let originForge = await PullRequests.resolveForgeAsync(.auto, repository: workspace, remote: "origin")
+        let upstreamForge = await PullRequests.resolveForgeAsync(.auto, repository: workspace, remote: "gitlab-up")
+        XCTAssertEqual(originForge, .github)
+        XCTAssertEqual(upstreamForge, .gitlab)
+
+        // Forge slug extraction covers HTTPS, SSH, SCP-like, and rejects local paths or explicit ports.
+        XCTAssertEqual(
+            PullRequests.forgeRepositorySlug(from: "https://github.com/org/repo.git", forge: .github), "github.com/org/repo")
+        XCTAssertEqual(
+            PullRequests.forgeRepositorySlug(from: "git@github.com:org/repo.git", forge: .github), "github.com/org/repo")
+        XCTAssertEqual(
+            PullRequests.forgeRepositorySlug(from: "ssh://git@gitlab.example.com/group/sub/repo.git", forge: .gitlab),
+            "gitlab.example.com/group/sub/repo")
+        XCTAssertNil(PullRequests.forgeRepositorySlug(from: "https://github.com/group/sub/repo.git", forge: .github))
+        XCTAssertNil(PullRequests.forgeRepositorySlug(from: "ssh://git@gitlab.example.com:2222/group/repo.git", forge: .gitlab))
+        XCTAssertNil(PullRequests.forgeRepositorySlug(from: upstreamBare.path, forge: .github))
+
+        // Publishing a PR against a non-origin remote passes `--repo <slug>` to the forge CLI.
+        let store = try await StateStore.openAsync(repository: workspace, dataDirectory: data, agent: .testAgent)
+        let capturedCalls = Mutex([[String]]())
+        var pullRequests = PullRequests()
+        pullRequests.command = { args, _, _ in
+            capturedCalls.withLock { $0.append(args) }
+            if args.prefix(2) == ["mr", "list"] { return CommandResult(status: 0, output: "[]", timedOut: false) }
+            return CommandResult(
+                status: 0, output: "https://gitlab.example.com/team/sub/project/-/merge_requests/19\n", timedOut: false)
+        }
+        let mrURL = try await GitDelivery.publishPullRequest(
+            pullRequests: pullRequests, repository: workspace, store: store, branch: "upstream-push", base: "main",
+            title: "Upstream MR", body: "Summary", bodyFilename: "upstream-mr.md", forge: .auto, remote: "gitlab-up",
+            timeout: 10)
+        XCTAssertEqual(mrURL, "https://gitlab.example.com/team/sub/project/-/merge_requests/19")
+        let calls = capturedCalls.withLock { $0 }
+        XCTAssertEqual(calls.count, 2)
+        for call in calls {
+            let repoIndex = try XCTUnwrap(call.firstIndex(of: "--repo"))
+            XCTAssertEqual(call[repoIndex + 1], "https://gitlab.example.com/team/sub/project")
+        }
+        XCTAssertEqual(PullRequests.forgeRepositoryArgument(slug: "github.com/org/repo", forge: .github), "github.com/org/repo")
+        XCTAssertEqual(
+            PullRequests.forgeRepositoryArgument(slug: "gitlab.example.com/group/repo", forge: .gitlab),
+            "https://gitlab.example.com/group/repo")
+    }
 }

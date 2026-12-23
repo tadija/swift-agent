@@ -1,4 +1,13 @@
 import Foundation
+
+extension URL {
+    /// Resolves `path` against this URL treated as a directory. `URL(fileURLWithPath:relativeTo:)` resolves against the
+    /// base's *parent* when the base lacks a trailing slash, which swift-corelibs-foundation drops after
+    /// `resolvingSymlinksInPath()`, so relative paths silently escaped one level on Linux.
+    func resolvingPath(_ path: String) -> URL {
+        URL(fileURLWithPath: path, relativeTo: URL(fileURLWithPath: self.path, isDirectory: true)).standardizedFileURL
+    }
+}
 #if os(Linux)
     import Glibc
 #else
@@ -9,12 +18,18 @@ import Foundation
 enum WorkspaceFiles {
     /// Validate a workspace-relative edit before native writes or final delivery.
     static func validateChange(path: String, protectedPaths: [String]) throws {
-        for pattern in protectedPaths where fnmatch(pattern, path, 0) == 0 {
+        // Ignore leading "./"; nested .git directories are ordinary project files.
+        let components = path.split(separator: "/").filter { $0 != "." }
+        let normalized = components.joined(separator: "/")
+        #if os(macOS)
+            let flags = FNM_CASEFOLD
+        #else
+            let flags: Int32 = 0
+        #endif
+        for pattern in protectedPaths where fnmatch(pattern, path, flags) == 0 || fnmatch(pattern, normalized, flags) == 0 {
             throw AgentError.message("Configured protected path: " + path)
         }
 
-        // Ignore leading "./"; nested .git directories are ordinary project files.
-        let components = path.split(separator: "/").filter { $0 != "." }
         let rootEntry = components.first?.lowercased()
         if rootEntry == ".git" { throw AgentError.message("Git metadata path: " + path) }
     }
@@ -57,15 +72,12 @@ enum WorkspaceFiles {
                 at: source, includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
         else { return }
         for case let url as URL in entries {
-            if [".git", ".build"].contains(url.lastPathComponent) {
-                entries.skipDescendants();
-                continue
-            }
             let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
-            guard values.isSymbolicLink != true else {
-                entries.skipDescendants();
+            if [".git", ".build"].contains(url.lastPathComponent) {
+                if values.isSymbolicLink != true, values.isDirectory == true { entries.skipDescendants() }
                 continue
             }
+            guard values.isSymbolicLink != true else { continue }
             let canonical = url.standardizedFileURL.resolvingSymlinksInPath()
             let relative = String(canonical.path.dropFirst(source.path.count + 1))
             let destination = target.appendingPathComponent(relative)
@@ -156,12 +168,17 @@ enum WorkspaceFiles {
         else { return result }
         for case let url as URL in entries {
             let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey])
-            let path = String(url.path.dropFirst(root.path.count + 1))
             if excludingMetadata && Self.defaultInventoryExclusions.contains(url.lastPathComponent) {
-                entries.skipDescendants();
+                if values.isSymbolicLink != true, values.isDirectory == true { entries.skipDescendants() }
                 continue
             }
             if values.isSymbolicLink == true {
+                let parentCanonical = url.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
+                let entryPath = parentCanonical.appendingPathComponent(url.lastPathComponent).path
+                guard entryPath.hasPrefix(root.path + "/") else {
+                    throw AgentError.message("File enumeration escaped workspace")
+                }
+                let path = String(entryPath.dropFirst(root.path.count + 1))
                 guard excludingMetadata else { throw AgentError.message("Symlinks are unsupported in IO material: \(path)") }
                 result[path] = try fm.destinationOfSymbolicLink(atPath: url.path).hashValue
                 continue
@@ -174,7 +191,7 @@ enum WorkspaceFiles {
                     fnmatch(pattern, url.lastPathComponent, 0) == 0 || fnmatch(pattern, relative, 0) == 0
                 })
             {
-                entries.skipDescendants();
+                if values.isDirectory == true { entries.skipDescendants() }
                 continue
             }
             if values.isRegularFile == true {
@@ -341,6 +358,7 @@ final class DirectIterationBackend: IterationBackend {
     private var beforeText: [String: String] = [:]
     private var beforeFileSizes: [String: Int] = [:]
     private var beforeLargeVerificationCounts: [String: PatchGuard.VerificationMarkerCounts] = [:]
+    private var beforeSymlinks: Set<String> = []
     private var candidateDiff: String = ""
     let recent: [Record]
     var record: Record
@@ -402,12 +420,17 @@ final class DirectIterationBackend: IterationBackend {
         beforeText = [:]
         beforeFileSizes = [:]
         beforeLargeVerificationCounts = [:]
+        beforeSymlinks = []
         let trackVerification = config.limits.strictVerificationGuard
         for path in paths.sorted() where !path.hasSuffix("/") {
             let url = workspace.appendingPathComponent(path)
-            guard let attrs = try? fm.attributesOfItem(atPath: url.path), attrs[.type] as? FileAttributeType == .typeRegular,
-                let size = (attrs[.size] as? NSNumber)?.intValue
-            else { continue }
+            guard let attrs = try? fm.attributesOfItem(atPath: url.path) else { continue }
+            let fileType = attrs[.type] as? FileAttributeType
+            if fileType == .typeSymbolicLink {
+                beforeSymlinks.insert(path)
+                continue
+            }
+            guard fileType == .typeRegular, let size = (attrs[.size] as? NSNumber)?.intValue else { continue }
             beforeFileSizes[path] = size
             if size <= perFileSnapshotLimit, total + size <= totalSnapshotLimit, let data = try? Data(contentsOf: url) {
                 if data.contains(0) { continue }
@@ -610,9 +633,13 @@ final class DirectIterationBackend: IterationBackend {
             if !isIO {
                 for path in paths where !path.hasSuffix("/") {
                     let url = workspace.appendingPathComponent(path)
-                    if fm.fileExists(atPath: url.path), let attrs = try? fm.attributesOfItem(atPath: url.path),
-                        attrs[.type] as? FileAttributeType == .typeRegular, let handle = try? FileHandle(forReadingFrom: url)
-                    {
+                    // Use lstat-backed attributesOfItem without fileExists so dangling symlinks are still detected.
+                    let attrs = try? fm.attributesOfItem(atPath: url.path)
+                    let fileType = attrs?[.type] as? FileAttributeType
+                    if fileType == .typeSymbolicLink || beforeSymlinks.contains(path) {
+                        throw AgentError.message("Symlink or submodule changes require human review")
+                    }
+                    if fileType == .typeRegular, let handle = try? FileHandle(forReadingFrom: url) {
                         defer { try? handle.close() }
                         if let sample = try? handle.read(upToCount: 8192), sample.contains(0) {
                             throw AgentError.message("Binary changes require human review")

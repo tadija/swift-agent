@@ -223,4 +223,81 @@ final class ProcessTests: XCTestCase {
 
         XCTAssertThrowsError(try commands.run("/nonexistent-swag-binary-check", [], cwd: directory, stdinData: payload))
     }
+
+    func testPrivateFilesReplaceFileAtomicallyWritesPrivatePermissionsAndDoesNotFollowSymlinks() throws {
+        let target = directory.appendingPathComponent("state.json")
+        try Data("public".utf8).write(to: target)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: target.path)
+
+        try PrivateFiles.replaceFile(Data("private".utf8), at: target)
+        XCTAssertEqual(try Data(contentsOf: target), Data("private".utf8))
+        let attrs = try FileManager.default.attributesOfItem(atPath: target.path)
+        XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+
+        let script = directory.appendingPathComponent("run.sh")
+        try PrivateFiles.replaceFile(Data("#!/bin/sh\n".utf8), at: script, permissions: mode_t(0o700))
+        let scriptAttrs = try FileManager.default.attributesOfItem(atPath: script.path)
+        XCTAssertEqual((scriptAttrs[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+
+        let external = directory.appendingPathComponent("external.txt")
+        try Data("untouched".utf8).write(to: external)
+        let link = directory.appendingPathComponent("link.json")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: external)
+        try PrivateFiles.replaceFile(Data("replaced".utf8), at: link)
+        XCTAssertEqual(try Data(contentsOf: external), Data("untouched".utf8))
+        XCTAssertEqual(try Data(contentsOf: link), Data("replaced".utf8))
+        let linkAttrs = try FileManager.default.attributesOfItem(atPath: link.path)
+        XCTAssertEqual(linkAttrs[.type] as? FileAttributeType, .typeRegular)
+        XCTAssertEqual((linkAttrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+    }
+
+    func testCLISignalsInstallUsesPersistentSigaction() throws {
+        var previousInt = sigaction()
+        var previousTerm = sigaction()
+        XCTAssertEqual(sigaction(SIGINT, nil, &previousInt), 0)
+        XCTAssertEqual(sigaction(SIGTERM, nil, &previousTerm), 0)
+        defer {
+            _ = sigaction(SIGINT, &previousInt, nil)
+            _ = sigaction(SIGTERM, &previousTerm, nil)
+            CLISignals.requested = 0
+        }
+
+        CLISignals.requested = SIGTERM
+        CLISignals.install()
+        XCTAssertEqual(CLISignals.requested, 0)
+
+        for sig in [SIGINT, SIGTERM] {
+            var current = sigaction()
+            XCTAssertEqual(sigaction(sig, nil, &current), 0)
+            let flags = UInt32(bitPattern: current.sa_flags)
+            XCTAssertEqual(flags & UInt32(truncatingIfNeeded: SA_RESETHAND), 0)
+            // Preserve legacy signal() semantics: interrupted syscalls restart instead of surfacing EINTR.
+            XCTAssertNotEqual(flags & UInt32(truncatingIfNeeded: SA_RESTART), 0)
+            let handler: (@convention(c) (Int32) -> Void)?
+            #if os(Linux)
+                handler = current.__sigaction_handler.sa_handler
+            #else
+                handler = current.__sigaction_u.__sa_handler
+            #endif
+            let sigDfl: (@convention(c) (Int32) -> Void)? = SIG_DFL
+            let sigIgn: (@convention(c) (Int32) -> Void)? = SIG_IGN
+            XCTAssertNotEqual(unsafeBitCast(handler, to: UInt.self), unsafeBitCast(sigDfl, to: UInt.self))
+            XCTAssertNotEqual(unsafeBitCast(handler, to: UInt.self), unsafeBitCast(sigIgn, to: UInt.self))
+        }
+    }
+
+    #if os(macOS)
+        func testSpawnedChildDoesNotInheritExtraDescriptorsOnMacOS() throws {
+            let probe = directory.appendingPathComponent("secret-fd.txt")
+            let fd = open(probe.path, O_CREAT | O_RDWR, mode_t(0o600))
+            XCTAssertGreaterThanOrEqual(fd, 0)
+            defer { close(fd) }
+            XCTAssertEqual(fcntl(fd, F_SETFD, 0), 0)
+
+            let result = try commands.run(
+                "/bin/sh", ["-c", "if ( : <&\(fd) ) 2>/dev/null; then printf LEAKED; else printf CLOSED; fi"], cwd: directory)
+            XCTAssertEqual(result.status, 0)
+            XCTAssertEqual(result.stdout, "CLOSED")
+        }
+    #endif
 }

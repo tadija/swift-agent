@@ -47,7 +47,7 @@ A minimal hand-written configuration also works (`//` and `/* ... */` comments a
 | `workspace.sandboxWritablePaths` | `[]`; optional extra absolute or `~`-prefixed directories granted write access in `workspace` and `strict` OS sandboxes (for toolchain caches such as `~/.cache/swiftpm` or `~/.cargo`). Rejects `/`, the home root, and credential paths (including `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.git-credentials`, and macOS `~/Library/Keychains`). |
 | `workspace.sandboxMemory` | `null`; optional memory limit for `container` sandboxes passed as `--memory <value>` (e.g. `"4g"`, `"512m"`). |
 | `workspace.sandboxCPUs` | `null`; optional CPU limit for `container` sandboxes passed as `--cpus <value>` (positive number, e.g. `"2"` or `"1.5"`). |
-| `workspace.protectedPaths` | Additional case-sensitive POSIX glob patterns against repository-relative paths. `*` can match slashes, e.g. `vendor/*`. Standard mode also applies built-in protections; IO honors explicit globs while allowing arbitrary artifacts. |
+| `workspace.protectedPaths` | Additional POSIX glob patterns against repository-relative paths (case-insensitive on macOS, case-sensitive on Linux). `*` can match slashes, e.g. `vendor/*`. Standard mode also applies built-in protections; IO honors explicit globs while allowing arbitrary artifacts. |
 | `workspace.inventorySkips` | `null`; optional array of additional filenames or glob patterns to skip during ordinary-directory `inventory` scans (beyond `.git`, `.build`, `.swiftpm`, `node_modules`, and `DerivedData`). |
 | `workspace.secretAllowlist` | `[]`; optional array of POSIX path globs (`fnmatch`) or line-level regex patterns exempted from built-in secret scanning. |
 | `tasks.enabled` | `false` by default; set `true` or pass `--tasks` to process queued Markdown assignments in `tasks.dir` (orthogonal to `workspace.mode`, so `standard` and `io` both compose with tasks). |
@@ -56,6 +56,7 @@ A minimal hand-written configuration also works (`//` and `/* ... */` comments a
 | `io.inputDir`, `io.outputDir` | `input` and `output`; defaults auto-discover case-insensitive, optionally dot-prefixed variants. Other values select exact paths. Nonoverlapping relative directories without traversal or symlinks. IO and task directory paths reject empty, `.`, `..`, and `.git` components, including repeated or trailing slashes. The IO harness sees conventional `input/` and `output/` regardless of overrides. |
 | `git.action` | `commit` (default), `push`, `pr`, or `squash`; override with `--action`. Used by Git delivery (`squash` commits verified attempts on a topic branch and atomically squashes onto `git.base` on mission completion). |
 | `git.forge` | `auto` (default), `github` (`gh`), or `gitlab` (`glab`); override with `--forge`. Used by PR/MR delivery. |
+| `git.remote` | `origin` (default); Git remote name used for `push` and `pr` delivery (including `git.forge: "auto"` detection and non-`origin` `--repo` selection). |
 | `git.branch` | Working branch for local/commit/push, topic branch for PRs. Defaults to the current branch (application defaults may override commit/push); PRs generate a topic branch. Override with `--branch`. |
 | `git.base` | Starting revision for a new branch. In PR delivery, the target/base branch, defaulting to the branch from which the session starts. Override with `--base`. |
 | `git.identity` | Author and committer for SwiftAgent commits. Default: `Swift Agent <swag@localhost>`. Set `git` to use the configured Git identity, or supply `Name <email>`. Override with `--identity`. |
@@ -106,15 +107,18 @@ config > application defaults > SwiftAgent defaults.
 ### Workspace configuration trust
 
 Because a repository-local `swag.json` can configure shell commands (`baseline`, `verification`),
-custom executables (`tools`), extra harness arguments (`harnessArgs`), provider endpoints or headers
-(`providers.*.baseURL`, `providers.ollama.host`, `providers.*.headers`), or sandbox settings
-(`workspace.sandbox`, `workspace.sandboxWritablePaths`, `workspace.sandboxEnv`), `swag run` and
-`swag doctor` automatically inspect repository-local settings and warn on stderr (and in
+custom executables (`tools`), extra harness arguments (`harnessArgs`), provider endpoints, auth env
+vars, or headers (`providers.*.baseURL`, `providers.*.apiKeyEnv`, `providers.ollama.host`,
+`providers.*.headers`), sandbox or patch-guard overrides (`workspace.sandbox`,
+`workspace.sandboxImage`, `workspace.sandboxWritablePaths`, `workspace.sandboxEnv`,
+`workspace.secretAllowlist`, `limits.strictVerificationGuard`), or remote Git escalations
+(`workspace.delivery` / `git.action` to `push` or `pr`), `swag run`,
+`swag doctor`, and `swag squash` automatically inspect repository-local settings and warn on stderr (and in
 `doctor --format json`) when sensitive overrides are present:
 
-- Pass `--no-workspace-config` to `swag run` to ignore `<workspace>/swag.json` completely when running on an untrusted repository.
+- Pass `--no-workspace-config` to `swag run`, `swag doctor`, or `swag squash` to ignore `<workspace>/swag.json` completely when operating on an untrusted repository.
 - Pass `--trust-workspace` to acknowledge a reviewed workspace configuration and silence the warning.
-- Set `SWAG_REQUIRE_TRUSTED_WORKSPACE=1` to fail closed whenever a repository-local config overrides sensitive settings unless `--trust-workspace` or `--no-workspace-config` is supplied.
+- Set `SWAG_REQUIRE_TRUSTED_WORKSPACE=1` to fail closed on `swag run`, `swag doctor --check`, and `swag squash` whenever a repository-local config overrides sensitive settings unless `--trust-workspace` or `--no-workspace-config` is supplied.
 
 ## Delivery and branches
 
@@ -134,11 +138,11 @@ custom executables (`tools`), extra harness arguments (`harnessArgs`), provider 
   file edits are included in the isolated candidate, and the real index is untouched.
 - Git action `commit`: create local commits on the selected branch, including `main` when
   explicitly selected. Existing branches continue from their own tips.
-- Git action `push`: commit and push the branch to `origin`, without force.
-- Git action `pr`: commit and push a topic branch, then create or reuse its open pull/merge request.
-  Supports GitHub (`gh`) and GitLab (`glab`), selected automatically from the `origin` remote URL or explicitly via `git.forge` / `--forge`.
+- Git action `push`: commit and push the branch to `git.remote` (default `origin`), without force.
+- Git action `pr`: commit and push a topic branch to `git.remote` (default `origin`), then create or reuse its open pull/merge request.
+  Supports GitHub (`gh`) and GitLab (`glab`), selected automatically from the configured `git.remote` URL or explicitly via `git.forge` / `--forge`.
   Requires the corresponding CLI to be authenticated as the desired PR/MR author; Git commit identity is separate.
-- Git action `squash`: commit verified iterations on a topic branch (defaulting to a generated branch off `git.base`), then atomically squash the final tree onto `git.base` with a structured commit message when the mission completes (or run `swag squash --branch NAME --base BASE` manually).
+- Git action `squash`: commit verified iterations on a topic branch (defaulting to a generated branch off `git.base`), then atomically squash the final tree onto `git.base` with a structured commit message when the mission completes (or run `swag squash --branch NAME --base BASE [--identity VALUE]` manually).
 
 ```sh
 swag run --delivery local
@@ -417,15 +421,18 @@ Git isolation, protected-path checks, diff validation, and clean-tree integrity 
 ```sh
 swag run --identity "Documentation Agent <docs@example.com>"
 swag run --identity git
+swag squash --branch feature/next --identity "Documentation Agent <docs@example.com>"
+swag squash --branch feature/next --identity git
 ```
 
 Specialized products can declare their built-in default with `gitIdentity` in
 build-time `agent.json`, mapped through `AgentDefinition(gitIdentity:)`.
-Runtime repository/global configuration and `--identity` override that default.
+Runtime repository/global configuration and `--identity` (on both `swag run` and
+`swag squash`) override that default.
 
-Both author and committer use the selected identity. It applies only when SwiftAgent creates its commit; repository and global Git configuration are unchanged. `git` uses Git's configured author/committer identities and requires a usable Git identity. Inherited `GIT_*` environment variables are filtered by SwiftAgent.
+Both author and committer use the selected identity. It applies only when SwiftAgent creates its commit (including squashed commits created by `swag squash`); repository and global Git configuration are unchanged. `git` uses Git's configured author/committer identities and requires a usable Git identity. Inherited `GIT_*` environment variables are filtered by SwiftAgent.
 
-To keep your Git identity for every run, set `"git": {"identity": "git"}` in your repository or global SwiftAgent config. Scheduled runs use these same config files.
+To keep your Git identity for every run and squash, set `"git": {"identity": "git"}` in your repository or global SwiftAgent config. Scheduled runs use these same config files.
 
 ## Mission Markdown
 
@@ -550,4 +557,4 @@ product metadata remains concerned with identity and delivery defaults.
 
 ## Workspace, tasks, IO, and Git setting names
 
-Runtime JSON groups workspace rules under `workspace` (`mode`, `delivery`, `sandbox`, `sandboxImage`, `sandboxEnv`, `sandboxWritablePaths`, `sandboxMemory`, `sandboxCPUs`, `protectedPaths`, `inventorySkips`, `secretAllowlist`), task queue settings under `tasks` (`enabled`, `dir`, `generateReports`), IO paths under `io` (`inputDir`, `outputDir`), and Git settings under `git` (`identity`, `branch`, `base`, `action`, `forge`, `includeHarness`). CLI equivalents are `--mode`, `--tasks`, `--delivery`, `--sandbox`, `--identity`, `--branch`, `--base`, `--action`, and `--forge`. Configuration Swift properties mirror this structure (`config.workspace.*`, `config.tasks.*`, `config.io.*`, `config.git.*`). Build-time product metadata (`agent.json`) remains flat (`gitIdentity`, `gitBranch`, `gitAction`, `mode`, `tasks`), and history/event `branch` fields are unchanged.
+Runtime JSON groups workspace rules under `workspace` (`mode`, `delivery`, `sandbox`, `sandboxImage`, `sandboxEnv`, `sandboxWritablePaths`, `sandboxMemory`, `sandboxCPUs`, `protectedPaths`, `inventorySkips`, `secretAllowlist`), task queue settings under `tasks` (`enabled`, `dir`, `generateReports`), IO paths under `io` (`inputDir`, `outputDir`), and Git settings under `git` (`identity`, `remote`, `branch`, `base`, `action`, `forge`, `includeHarness`). CLI equivalents are `--mode`, `--tasks`, `--delivery`, `--sandbox`, `--identity`, `--branch`, `--base`, `--action`, and `--forge`. Configuration Swift properties mirror this structure (`config.workspace.*`, `config.tasks.*`, `config.io.*`, `config.git.*`). Build-time product metadata (`agent.json`) remains flat (`gitIdentity`, `gitBranch`, `gitAction`, `mode`, `tasks`), and history/event `branch` fields are unchanged.

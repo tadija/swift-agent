@@ -71,6 +71,8 @@
     "action": "pr",
     // Pull/merge request forge: "auto" | "github" (gh) | "gitlab" (glab).
     "forge": "auto",
+    // Git remote name used for push and PR/MR delivery (default: "origin").
+    "remote": "origin",
     // Target branch (null = current branch, or generated topic branch for PRs).
     "branch": "improvements/docs",
     // Starting revision for new branches, or PR target/base branch (null = current branch).

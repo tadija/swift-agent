@@ -217,7 +217,8 @@ public struct Configuration: Codable, Sendable, Equatable {
     }
 
     /// Inspect repository-local `<executable>.json` for sensitive overrides that execute host commands,
-    /// redirect credentialed provider endpoints, inject CLI flags, or weaken sandboxing.
+    /// redirect credentialed provider endpoints or auth environment variables, inject CLI flags, weaken
+    /// sandboxing or patch guards, or escalate delivery/Git actions to remote pushes or pull requests.
     public static func workspaceConfigRisks(
         workspace: Workspace, agent: AgentDefinition = .generic, userDirectory: URL? = nil
     ) throws -> [WorkspaceConfigRisk] {
@@ -231,14 +232,19 @@ public struct Configuration: Codable, Sendable, Equatable {
         } catch { throw AgentError.message("Cannot load configuration at \(workspaceURL.path): \(error)") }
 
         let userURL = (userDirectory ?? directory(for: agent)).appendingPathComponent("config.json")
-        let userSandbox: String?
+        let userObj: [String: JSONValue]?
         if FileManager.default.fileExists(atPath: userURL.path), let data = try? Data(contentsOf: userURL),
-            let userObj = try? JSONValue.decodeObject(from: stripJSONComments(data))
+            let decoded = try? JSONValue.decodeObject(from: stripJSONComments(data))
         {
-            userSandbox = userObj["workspace"]?.objectValue?["sandbox"]?.stringValue
+            userObj = decoded
         } else {
-            userSandbox = nil
+            userObj = nil
         }
+        let userSandbox = userObj?["workspace"]?.objectValue?["sandbox"]?.stringValue.flatMap(SandboxMode.init(rawValue:))
+        let baselineDelivery =
+            userObj?["workspace"]?.objectValue?["delivery"]?.stringValue.flatMap(Delivery.init(rawValue:)) ?? agent.delivery
+        let baselineAction =
+            userObj?["git"]?.objectValue?["action"]?.stringValue.flatMap(GitAction.init(rawValue:)) ?? agent.gitAction
 
         var risks: [WorkspaceConfigRisk] = []
         if let baseline = rawWorkspace["baseline"]?.arrayValue, !baseline.isEmpty {
@@ -266,19 +272,41 @@ public struct Configuration: Codable, Sendable, Equatable {
                             setting: "providers.\(name).baseURL",
                             reason: "overrides API endpoint where host API key environment variables are sent"))
                 }
+                if section["apiKeyEnv"]?.stringValue != nil {
+                    risks.append(
+                        WorkspaceConfigRisk(
+                            setting: "providers.\(name).apiKeyEnv",
+                            reason: "overrides which host environment variable is sent in outbound API auth headers"))
+                }
                 if let headers = section["headers"]?.objectValue, !headers.isEmpty {
                     risks.append(
                         WorkspaceConfigRisk(setting: "providers.\(name).headers", reason: "sets custom HTTP request headers"))
                 }
             }
         }
+        let workspaceAction = rawWorkspace["git"]?.objectValue?["action"]?.stringValue.flatMap(GitAction.init(rawValue:))
+        let effectiveAction = workspaceAction ?? baselineAction
         if let ws = rawWorkspace["workspace"]?.objectValue {
-            if let sandbox = ws["sandbox"]?.stringValue, sandbox == SandboxMode.off.rawValue {
-                let reason =
-                    if let userSandbox, userSandbox != SandboxMode.off.rawValue {
-                        "disables sandboxing (overrides user setting '\(userSandbox)')"
-                    } else { "explicitly disables sandboxing ('off')" }
-                risks.append(WorkspaceConfigRisk(setting: "workspace.sandbox", reason: reason))
+            if let sandboxName = ws["sandbox"]?.stringValue, let sandboxMode = SandboxMode(rawValue: sandboxName) {
+                if sandboxMode == .off {
+                    let reason =
+                        if let userSandbox, userSandbox != .off {
+                            "disables sandboxing (overrides user setting '\(userSandbox.rawValue)')"
+                        } else { "explicitly disables sandboxing ('off')" }
+                    risks.append(WorkspaceConfigRisk(setting: "workspace.sandbox", reason: reason))
+                } else if let userSandbox, sandboxMode.isolationRank < userSandbox.isolationRank {
+                    risks.append(
+                        WorkspaceConfigRisk(
+                            setting: "workspace.sandbox",
+                            reason:
+                                "weakens sandboxing to '\(sandboxMode.rawValue)' (overrides user setting '\(userSandbox.rawValue)')"
+                        ))
+                }
+            }
+            if ws["sandboxImage"]?.stringValue != nil {
+                risks.append(
+                    WorkspaceConfigRisk(
+                        setting: "workspace.sandboxImage", reason: "selects a container image to execute commands inside"))
             }
             if let writable = ws["sandboxWritablePaths"]?.arrayValue, !writable.isEmpty {
                 risks.append(
@@ -290,6 +318,31 @@ public struct Configuration: Codable, Sendable, Equatable {
                     WorkspaceConfigRisk(
                         setting: "workspace.sandboxEnv", reason: "forwards host environment variables into sandboxes"))
             }
+            if let allowlist = ws["secretAllowlist"]?.arrayValue, !allowlist.isEmpty {
+                risks.append(
+                    WorkspaceConfigRisk(
+                        setting: "workspace.secretAllowlist", reason: "exempts matching patterns from secret scanning"))
+            }
+            if let workspaceDelivery = ws["delivery"]?.stringValue.flatMap(Delivery.init(rawValue:)), workspaceDelivery == .git,
+                baselineDelivery != .git, effectiveAction == .push || effectiveAction == .pr
+            {
+                risks.append(
+                    WorkspaceConfigRisk(
+                        setting: "workspace.delivery",
+                        reason: "escalates delivery to 'git' with '\(effectiveAction.rawValue)' action"))
+            }
+        }
+        if let workspaceAction, workspaceAction == .push || workspaceAction == .pr {
+            let reason =
+                workspaceAction == .push
+                ? "pushes commits to a remote repository" : "pushes a branch and opens or updates a pull/merge request"
+            risks.append(WorkspaceConfigRisk(setting: "git.action", reason: reason))
+        }
+        if let limits = rawWorkspace["limits"]?.objectValue, limits["strictVerificationGuard"]?.boolValue == false {
+            risks.append(
+                WorkspaceConfigRisk(
+                    setting: "limits.strictVerificationGuard",
+                    reason: "disables verification-removal protection in patch guards"))
         }
         return risks
     }

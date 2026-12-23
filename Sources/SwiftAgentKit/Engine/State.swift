@@ -139,8 +139,8 @@ public struct Record: Codable, Sendable {
         terminal = try container.decodeIfPresent(Bool.self, forKey: .terminal) ?? false
         repository = try container.decode(String.self, forKey: .repository)
         branch = try container.decode(String.self, forKey: .branch)
-        started = try container.decode(Date.self, forKey: .started)
-        finished = try container.decodeIfPresent(Date.self, forKey: .finished)
+        started = try Self.decodeDate(from: container, forKey: .started)
+        finished = try Self.decodeDateIfPresent(from: container, forKey: .finished)
         phase = try container.decodeIfPresent(String.self, forKey: .phase)
         phaseSeconds = try container.decodeIfPresent([String: Double].self, forKey: .phaseSeconds) ?? [:]
         outcome = try container.decode(Outcome.self, forKey: .outcome)
@@ -156,6 +156,25 @@ public struct Record: Codable, Sendable {
         usage = try container.decodeIfPresent(TokenUsage.self, forKey: .usage)
         logPath = try container.decodeIfPresent(String.self, forKey: .logPath)
         archivedFiles = try container.decodeIfPresent([String].self, forKey: .archivedFiles) ?? []
+    }
+
+    private static func decodeDate<K: CodingKey>(from container: KeyedDecodingContainer<K>, forKey key: K) throws -> Date {
+        do { return try container.decode(Date.self, forKey: key) } catch {
+            if let string = try? container.decode(String.self, forKey: key), let parsed = StateStore.parseISO8601Date(string) {
+                return parsed
+            }
+            if let interval = try? container.decode(Double.self, forKey: key) {
+                return Date(timeIntervalSinceReferenceDate: interval)
+            }
+            throw error
+        }
+    }
+
+    private static func decodeDateIfPresent<K: CodingKey>(
+        from container: KeyedDecodingContainer<K>, forKey key: K
+    ) throws -> Date? {
+        guard container.contains(key), !(try container.decodeNil(forKey: key)) else { return nil }
+        return try decodeDate(from: container, forKey: key)
     }
 }
 
@@ -224,11 +243,48 @@ struct StateStore {
         return suffix.reversed().reduce(ancestor.resolvingSymlinksInPath()) { $0.appendingPathComponent($1) }.path
     }
 
+    private static let iso8601FractionalStyle = Date.ISO8601FormatStyle(
+        includingFractionalSeconds: true, timeZone: TimeZone(secondsFromGMT: 0)!)
+
+    static func makeEncoder(prettyPrinted: Bool) -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .custom(Self.encodeDate(_:to:))
+        if prettyPrinted { encoder.outputFormatting = [.prettyPrinted, .sortedKeys] }
+        return encoder
+    }
+
+    static func makeDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom(Self.decodeDate(from:))
+        return decoder
+    }
+
+    static func encodeDate(_ date: Date, to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(date.formatted(iso8601FractionalStyle))
+    }
+
+    static func parseISO8601Date(_ string: String) -> Date? {
+        if let date = try? Date(string, strategy: iso8601FractionalStyle) { return date }
+        return try? Date(string, strategy: .iso8601)
+    }
+
+    static func decodeDate(from decoder: Decoder) throws -> Date {
+        let container = try decoder.singleValueContainer()
+        if let string = try? container.decode(String.self) {
+            if let parsed = parseISO8601Date(string) { return parsed }
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid ISO-8601 date string: \(string)")
+        }
+        if let interval = try? container.decode(Double.self) { return Date(timeIntervalSinceReferenceDate: interval) }
+        throw DecodingError.dataCorruptedError(
+            in: container, debugDescription: "Expected ISO-8601 date string or numeric Foundation timestamp")
+    }
+
     var latest: Record? {
         get throws {
             let url = directory.appendingPathComponent("latest.json")
             guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-            return try JSONDecoder().decode(Record.self, from: Data(contentsOf: url))
+            return try Self.makeDecoder().decode(Record.self, from: Data(contentsOf: url))
         }
     }
     private struct HistoryIndexEntry: Codable {
@@ -246,23 +302,17 @@ struct StateStore {
     var flowCheckpoint: FlowCheckpoint? {
         get throws {
             guard FileManager.default.fileExists(atPath: flowCheckpointURL.path) else { return nil }
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            return try decoder.decode(FlowCheckpoint.self, from: Data(contentsOf: flowCheckpointURL))
+            return try Self.makeDecoder().decode(FlowCheckpoint.self, from: Data(contentsOf: flowCheckpointURL))
         }
     }
 
     func saveFlowCheckpoint(_ checkpoint: FlowCheckpoint) throws {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(checkpoint)
-        try data.write(to: flowCheckpointURL, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: flowCheckpointURL.path)
+        let data = try Self.makeEncoder(prettyPrinted: true).encode(checkpoint)
+        try PrivateFiles.replaceFile(data, at: flowCheckpointURL)
     }
 
     private func loadAndReconcileIndex(persist: Bool = false) throws -> [String: HistoryIndexEntry] {
-        let decoder = JSONDecoder()
+        let decoder = Self.makeDecoder()
         var index: [String: HistoryIndexEntry] =
             (try? Data(contentsOf: indexURL)).flatMap { try? decoder.decode([String: HistoryIndexEntry].self, from: $0) } ?? [:]
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).filter {
@@ -283,31 +333,35 @@ struct StateStore {
             index[name] = HistoryIndexEntry(id: record.id, branch: record.branch, started: record.started, filename: name)
             dirty = true
         }
-        if persist, dirty, let data = try? JSONEncoder().encode(index) { try? data.write(to: indexURL, options: .atomic) }
+        if persist, dirty, let data = try? Self.makeEncoder(prettyPrinted: false).encode(index) {
+            try? PrivateFiles.replaceFile(data, at: indexURL)
+        }
         return index
     }
 
     func history(limit: Int? = nil) throws -> [Record] {
-        let decoder = JSONDecoder()
-        let entries = try loadAndReconcileIndex(persist: false).values.sorted { $0.started > $1.started }
+        let decoder = Self.makeDecoder()
+        let entries = try loadAndReconcileIndex(persist: false).values.sorted {
+            $0.started != $1.started ? $0.started > $1.started : $0.id > $1.id
+        }
         let selected = limit.map { Array(entries.prefix(max(0, $0))) } ?? entries
         return selected.compactMap { entry in
             let url = directory.appendingPathComponent(entry.filename)
             guard let data = try? Data(contentsOf: url) else { return nil }
             return try? decoder.decode(Record.self, from: data)
-        }.sorted { $0.started > $1.started }
+        }.sorted { $0.started != $1.started ? $0.started > $1.started : $0.id > $1.id }
     }
 
     func recent(branch: String) throws -> [Record] {
-        let decoder = JSONDecoder()
+        let decoder = Self.makeDecoder()
         let entries = try loadAndReconcileIndex(persist: false).values.filter { $0.branch == branch }.sorted {
-            $0.started > $1.started
+            $0.started != $1.started ? $0.started > $1.started : $0.id > $1.id
         }.prefix(10)
         return entries.compactMap { entry in
             let url = directory.appendingPathComponent(entry.filename)
             guard let data = try? Data(contentsOf: url) else { return nil }
             return try? decoder.decode(Record.self, from: data)
-        }.sorted { $0.started > $1.started }
+        }.sorted { $0.started != $1.started ? $0.started > $1.started : $0.id > $1.id }
     }
 
     @discardableResult func prune(keeping count: Int) throws -> Int {
@@ -315,13 +369,14 @@ struct StateStore {
         let latestID = try? latest?.id
         let records = try history()
         guard records.count > count else { return 0 }
-        var kept = 0
+        let protectedIDs = Set(records.filter { $0.id == latestID || $0.outcome == .running }.map(\.id))
+        var remainingBudget = max(0, count - protectedIDs.count)
         var removed = 0
         var index = try loadAndReconcileIndex(persist: true)
         for record in records {
-            let protect = record.id == latestID || record.outcome == .running
-            if protect || kept < count {
-                kept += 1
+            if protectedIDs.contains(record.id) { continue }
+            if remainingBudget > 0 {
+                remainingBudget -= 1
                 continue
             }
             let filename = record.id + ".json"
@@ -330,7 +385,9 @@ struct StateStore {
             index.removeValue(forKey: filename)
             removed += 1
         }
-        if removed > 0, let data = try? JSONEncoder().encode(index) { try? data.write(to: indexURL, options: .atomic) }
+        if removed > 0, let data = try? Self.makeEncoder(prettyPrinted: false).encode(index) {
+            try? PrivateFiles.replaceFile(data, at: indexURL)
+        }
         return removed
     }
 
@@ -342,23 +399,24 @@ struct StateStore {
     func own(branch: String, commit: String) throws {
         var branches = try ownedBranches()
         branches[branch] = commit
-        try JSONEncoder().encode(branches).write(to: directory.appendingPathComponent("branches.json"), options: .atomic)
+        try PrivateFiles.replaceFile(try JSONEncoder().encode(branches), at: directory.appendingPathComponent("branches.json"))
     }
     func saveLog(_ text: String, for recordID: String) -> URL? {
-        guard !text.isEmpty else { return nil }
+        guard !text.isEmpty, Self.isSafeRecordID(recordID) else { return nil }
         let url = directory.appendingPathComponent(recordID + ".log")
         do {
-            try Data(text.utf8).write(to: url, options: .atomic)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            try PrivateFiles.replaceFile(Data(text.utf8), at: url)
             return url
         } catch { return nil }
     }
 
+    private static func isSafeRecordID(_ id: String) -> Bool {
+        !id.isEmpty && !id.contains("/") && !id.contains("..") && id != "."
+    }
+
     func record(matchingID prefix: String) throws -> Record {
         let trimmed = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains("/"), !trimmed.contains("..") else {
-            throw AgentError.message("Invalid iteration ID: \(prefix)")
-        }
+        guard Self.isSafeRecordID(trimmed) else { throw AgentError.message("Invalid iteration ID: \(prefix)") }
         let entries = try loadAndReconcileIndex(persist: false).values
         let exact = entries.filter { $0.id == trimmed }
         let matched = exact.isEmpty ? entries.filter { $0.id.hasPrefix(trimmed) } : exact
@@ -368,32 +426,67 @@ struct StateStore {
             throw AgentError.message("Ambiguous iteration ID '\(trimmed)'; matches: \(ids)")
         }
         let url = directory.appendingPathComponent(matched[0].filename)
-        return try JSONDecoder().decode(Record.self, from: Data(contentsOf: url))
+        return try Self.makeDecoder().decode(Record.self, from: Data(contentsOf: url))
     }
 
     func loadLog(for record: Record) throws -> String? {
-        let url = record.logPath.map { URL(fileURLWithPath: $0) } ?? directory.appendingPathComponent(record.id + ".log")
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        return try String(contentsOf: url, encoding: .utf8)
+        let candidate: URL
+        if let logPath = record.logPath {
+            guard logPath.hasPrefix("/") else {
+                throw AgentError.message("Iteration log path must stay within state directory: \(logPath)")
+            }
+            candidate = URL(fileURLWithPath: logPath)
+        } else {
+            guard Self.isSafeRecordID(record.id) else { throw AgentError.message("Invalid iteration ID: \(record.id)") }
+            candidate = directory.appendingPathComponent(record.id + ".log")
+        }
+        let resolvedDirectory = Self.canonicalPath(for: directory)
+        let resolvedCandidate = Self.canonicalPath(for: candidate)
+        let prefix = resolvedDirectory == "/" ? "/" : resolvedDirectory + "/"
+        guard resolvedCandidate != resolvedDirectory, resolvedCandidate.hasPrefix(prefix) else {
+            throw AgentError.message("Iteration log path must stay within state directory: \(candidate.path)")
+        }
+        let targetPath = candidate.standardizedFileURL.path
+        let fd = open(targetPath, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        if fd < 0 {
+            let err = errno
+            if err == ENOENT { return nil }
+            if err == ELOOP { throw AgentError.message("Iteration log path must not be a symbolic link: \(candidate.path)") }
+            throw AgentError.message("Cannot read iteration log at \(candidate.path): \(String(cString: strerror(err)))")
+        }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var statInfo = stat()
+        guard fstat(fd, &statInfo) == 0 else {
+            throw AgentError.message("Cannot inspect iteration log at \(candidate.path): \(String(cString: strerror(errno)))")
+        }
+        guard (statInfo.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) else {
+            throw AgentError.message("Iteration log path must be a regular file: \(candidate.path)")
+        }
+        let data = try handle.readToEnd() ?? Data()
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw AgentError.message("Iteration log at \(candidate.path) is not valid UTF-8")
+        }
+        return text
     }
 
     func save(_ record: Record, updateIndex: Bool = false) throws {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(record)
+        guard Self.isSafeRecordID(record.id) else { throw AgentError.message("Invalid iteration ID: \(record.id)") }
+        let data = try Self.makeEncoder(prettyPrinted: true).encode(record)
         let filename = record.id + ".json"
         let recordURL = directory.appendingPathComponent(filename)
         let isNew = !FileManager.default.fileExists(atPath: recordURL.path)
-        try data.write(to: recordURL, options: .atomic)
-        try data.write(to: directory.appendingPathComponent("latest.json"), options: .atomic)
+        try PrivateFiles.replaceFile(data, at: recordURL)
+        try PrivateFiles.replaceFile(data, at: directory.appendingPathComponent("latest.json"))
         guard isNew || updateIndex || record.finished != nil else { return }
+        let decoder = Self.makeDecoder()
         var index =
-            (try? Data(contentsOf: indexURL)).flatMap { try? JSONDecoder().decode([String: HistoryIndexEntry].self, from: $0) }
-            ?? [:]
+            (try? Data(contentsOf: indexURL)).flatMap { try? decoder.decode([String: HistoryIndexEntry].self, from: $0) } ?? [:]
         if isNew || updateIndex || index[filename] == nil {
             index[filename] = HistoryIndexEntry(
                 id: record.id, branch: record.branch, started: record.started, filename: filename)
-            if let indexData = try? JSONEncoder().encode(index) { try? indexData.write(to: indexURL, options: .atomic) }
+            if let indexData = try? Self.makeEncoder(prettyPrinted: false).encode(index) {
+                try? PrivateFiles.replaceFile(indexData, at: indexURL)
+            }
         }
     }
 }

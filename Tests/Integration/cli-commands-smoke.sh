@@ -406,11 +406,22 @@ prefix_id=$(printf '%s' "$latest_id" | cut -c1-8)
 [ "$(wc -l < "$fixture/logs-tail" | tr -d ' ')" = 1 ]
 "$agent" logs "$prefix_id" --checks > "$fixture/logs-checks"
 grep -q 'No checks recorded for iteration' "$fixture/logs-checks"
-# `swag squash` atomically squashes a topic branch onto main with --no-ai and --format json.
+# `swag squash` atomically squashes a topic branch onto main (deterministic by default) with --identity and --format json.
 git checkout -- value.txt
-"$agent" squash --branch swag/cli --into main --no-ai --format json > "$fixture/squash-json"
+"$agent" squash --branch swag/cli --into main --identity "Squash CLI <squash-cli@example.invalid>" --format json > "$fixture/squash-json"
 grep -q '"sourceBranch" : "swag/cli"' "$fixture/squash-json"
 grep -q '"targetBranch" : "main"' "$fixture/squash-json"
+[ "$(git show -s --format='%an <%ae>|%cn <%ce>' main)" = 'Squash CLI <squash-cli@example.invalid>|Squash CLI <squash-cli@example.invalid>' ]
+# `swag squash --identity git` overrides configured `git.identity` in swag.json, and invalid values fail cleanly.
+git checkout -q -b swag/cli-id-git main
+printf 'squash-git-id\n' > squash-git-id.txt
+git add squash-git-id.txt
+git commit -qm 'Add squash-git-id'
+git checkout -q main
+if "$agent" squash --branch swag/cli-id-git --into main --identity "Invalid Identity" > "$fixture/squash-bad-id" 2>&1; then exit 1; fi
+grep -q "Commit identity must be 'git' or 'Name <email>'" "$fixture/squash-bad-id"
+"$agent" squash --branch swag/cli-id-git --into main --identity git > "$fixture/squash-git-id-out"
+[ "$(git show -s --format='%an <%ae>|%cn <%ce>' main)" = 'Fixture User <fixture@example.invalid>|Fixture User <fixture@example.invalid>' ]
 # `swag flow` lists bundled flows, exports JSON definitions, and `swag run --flow` executes them.
 "$agent" flow list --format json > "$fixture/flow-list"
 grep -q '"name" : "audit"' "$fixture/flow-list"
@@ -479,16 +490,38 @@ grep -q '\[completed\] stage-two' "$fixture/flow-status-text"
 "$agent" flow status --format json > "$fixture/flow-status-json"
 grep -q '"flowName" : "smoke-flow"' "$fixture/flow-status-json"
 grep -q '"status" : "completed"' "$fixture/flow-status-json"
-# `swag completion` generates zsh, bash, and fish scripts and rejects unknown shells.
+# `swag completion` generates zsh, bash, and fish scripts (including dynamic mission/flow helpers) and rejects unknown shells.
 "$agent" completion zsh > "$fixture/completion-zsh"
 grep -q '^#compdef swag$' "$fixture/completion-zsh"
 grep -q "'clean:" "$fixture/completion-zsh"
 grep -q -- '--sandbox' "$fixture/completion-zsh"
+grep -q -- "'-C'" "$fixture/completion-zsh"
+grep -q -- "'-m'" "$fixture/completion-zsh"
+grep -q '_swag_missions' "$fixture/completion-zsh"
+grep -q '_swag_flows' "$fixture/completion-zsh"
+if command -v zsh >/dev/null 2>&1; then
+  zsh -n "$fixture/completion-zsh"
+fi
 "$agent" completion bash > "$fixture/completion-bash"
 grep -q 'complete -F _swag_completions swag' "$fixture/completion-bash"
 grep -q 'completion' "$fixture/completion-bash"
+grep -q -- '-m' "$fixture/completion-bash"
+grep -q '_swag_missions' "$fixture/completion-bash"
+grep -q '_swag_flows' "$fixture/completion-bash"
+bash -n "$fixture/completion-bash"
+PATH="$(dirname "$agent"):$PATH" bash -ec '
+  . "'"$fixture/completion-bash"'"
+  COMP_WORDS=(swag run --flow "")
+  COMP_CWORD=3
+  _swag_completions
+  printf "%s\n" "${COMPREPLY[*]}"
+' > "$fixture/completion-dynamic-flow"
+grep -q 'smoke-flow' "$fixture/completion-dynamic-flow"
 "$agent" completion fish > "$fixture/completion-fish"
 grep -q "complete -c swag -n '__fish_use_subcommand' -a 'clean'" "$fixture/completion-fish"
+grep -q -- "-s m -l 'message'" "$fixture/completion-fish"
+grep -q '__swag_missions' "$fixture/completion-fish"
+grep -q '__swag_flows' "$fixture/completion-fish"
 if "$agent" completion tcsh > "$fixture/completion-invalid" 2>&1; then exit 1; fi
 grep -q 'Use completion <zsh|bash|fish>' "$fixture/completion-invalid"
 # `swag clean` previews (--dry-run) and removes abandoned worktrees and staging artifacts.
@@ -591,4 +624,120 @@ BWRAPSHIM
     fi
     ;;
 esac
+# Workspace trust enforcement (`SWAG_REQUIRE_TRUSTED_WORKSPACE=1`, `--trust-workspace`, `--no-workspace-config`)
+# across `doctor --check` and `squash`.
+printf '%s\n' '{"executor":"codex","baseline":[],"verification":[]}' > "$XDG_CONFIG_HOME/swag/config.json"
+cat > "$fixture/bin/untrusted-squash-tool" <<'UNTRUSTEDTOOL'
+#!/bin/sh
+printf 'ran\n' > "$SWIFT_AGENT_TEST_TRUST_SENTINEL"
+printf 'Trusted custom squash summary\n'
+UNTRUSTEDTOOL
+chmod +x "$fixture/bin/untrusted-squash-tool"
+export SWIFT_AGENT_TEST_TRUST_SENTINEL="$fixture/squash-tool-sentinel"
+doctor_sentinel="$fixture/doctor-check-sentinel"
+printf '{"executor":"untrusted-squash-tool","tools":{"untrusted-squash-tool":["untrusted-squash-tool","{prompt}"]},"baseline":[],"verification":["touch '\''%s'\''"]}\n' "$doctor_sentinel" > swag.json
+# `doctor --check` fails closed before executing repo verification commands.
+if SWAG_REQUIRE_TRUSTED_WORKSPACE=1 "$agent" doctor --check > "$fixture/trust-doctor-out" 2> "$fixture/trust-doctor-err"; then exit 1; fi
+[ ! -e "$doctor_sentinel" ]
+grep -q 'Untrusted workspace configuration' "$fixture/trust-doctor-err"
+grep -q -- '--trust-workspace' "$fixture/trust-doctor-err"
+grep -q -- '--no-workspace-config' "$fixture/trust-doctor-err"
+# Plain `doctor` without `--check` remains usable to inspect reported risk warnings.
+SWAG_REQUIRE_TRUSTED_WORKSPACE=1 "$agent" doctor > "$fixture/trust-doctor-inspect-out" 2> "$fixture/trust-doctor-inspect-err"
+[ ! -e "$doctor_sentinel" ]
+grep -q 'Warning: Workspace configuration' "$fixture/trust-doctor-inspect-err"
+# `doctor --check --no-workspace-config` ignores repo swag.json and does not run its checks.
+SWAG_REQUIRE_TRUSTED_WORKSPACE=1 "$agent" doctor --check --no-workspace-config > "$fixture/trust-doctor-ignore-out" 2> "$fixture/trust-doctor-ignore-err"
+[ ! -e "$doctor_sentinel" ]
+if grep -q 'Warning: Workspace configuration' "$fixture/trust-doctor-ignore-err"; then exit 1; fi
+# `doctor --check --trust-workspace` explicitly allows repo checks and silences the trust warning.
+SWAG_REQUIRE_TRUSTED_WORKSPACE=1 "$agent" doctor --check --trust-workspace > "$fixture/trust-doctor-allow-out" 2> "$fixture/trust-doctor-allow-err"
+[ -f "$doctor_sentinel" ]
+if grep -q 'Warning: Workspace configuration' "$fixture/trust-doctor-allow-err"; then exit 1; fi
+if SWAG_REQUIRE_TRUSTED_WORKSPACE=1 "$agent" doctor --trust-workspace --no-workspace-config > "$fixture/trust-doctor-conflict" 2>&1; then exit 1; fi
+grep -q 'Choose either --trust-workspace or --no-workspace-config' "$fixture/trust-doctor-conflict"
+# `squash` enforces `SWAG_REQUIRE_TRUSTED_WORKSPACE=1` and supports `--no-workspace-config` / `--trust-workspace`.
+git checkout -q -b swag/trust-squash-1 main
+printf 'trust-1\n' > trust1.txt
+git add trust1.txt
+git commit -qm 'Add trust1'
+git checkout -q main
+main_before=$(git rev-parse refs/heads/main)
+if SWAG_REQUIRE_TRUSTED_WORKSPACE=1 "$agent" squash --branch swag/trust-squash-1 --into main > "$fixture/trust-squash-out" 2> "$fixture/trust-squash-err"; then exit 1; fi
+[ ! -e "$SWIFT_AGENT_TEST_TRUST_SENTINEL" ]
+[ "$(git rev-parse refs/heads/main)" = "$main_before" ]
+grep -q 'Untrusted workspace configuration' "$fixture/trust-squash-err"
+SWAG_REQUIRE_TRUSTED_WORKSPACE=1 "$agent" squash --branch swag/trust-squash-1 --into main --no-workspace-config > "$fixture/trust-squash-ignore-out" 2> "$fixture/trust-squash-ignore-err"
+[ ! -e "$SWIFT_AGENT_TEST_TRUST_SENTINEL" ]
+[ "$(git show main:trust1.txt)" = trust-1 ]
+if grep -q 'Warning: Workspace configuration' "$fixture/trust-squash-ignore-err"; then exit 1; fi
+git checkout -q -b swag/trust-squash-2 main
+printf 'trust-2\n' > trust2.txt
+git add trust2.txt
+git commit -qm 'Add trust2'
+git checkout -q main
+SWAG_REQUIRE_TRUSTED_WORKSPACE=1 "$agent" squash --branch swag/trust-squash-2 --into main --trust-workspace --harness untrusted-squash-tool > "$fixture/trust-squash-allow-out" 2> "$fixture/trust-squash-allow-err"
+# Squash message synthesis confines CLI tools (blocking external host writes or falling back deterministically).
+[ ! -e "$SWIFT_AGENT_TEST_TRUST_SENTINEL" ]
+[ "$(git show main:trust2.txt)" = trust-2 ]
+if [ "$(uname -s)" = Darwin ] || (command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / -- true >/dev/null 2>&1); then
+  [ "$(git log -1 --format=%s main)" = 'Trusted custom squash summary' ]
+else
+  [ "$(git log -1 --format=%s main)" = 'Add trust2' ]
+fi
+if grep -q 'Warning: Workspace configuration' "$fixture/trust-squash-allow-err"; then exit 1; fi
+if SWAG_REQUIRE_TRUSTED_WORKSPACE=1 "$agent" squash --branch swag/trust-squash-2 --trust-workspace --no-workspace-config > "$fixture/trust-squash-conflict" 2>&1; then exit 1; fi
+grep -q 'Choose either --trust-workspace or --no-workspace-config' "$fixture/trust-squash-conflict"
+unset SWIFT_AGENT_TEST_TRUST_SENTINEL
+# `run` enforces `SWAG_REQUIRE_TRUSTED_WORKSPACE=1` and supports `--no-workspace-config` / `--trust-workspace`.
+cat > "$fixture/bin/user-trust-tool" <<'USERTRUSTTOOL'
+#!/bin/sh
+printf 'user-trusted\n' > user-run.txt
+printf 'Apply user trusted run change\n'
+USERTRUSTTOOL
+chmod +x "$fixture/bin/user-trust-tool"
+cat > "$fixture/bin/untrusted-run-tool" <<'UNTRUSTEDRUNTOOL'
+#!/bin/sh
+printf 'ran\n' > "$SWIFT_AGENT_TEST_RUN_TOOL_SENTINEL"
+printf 'repo-untrusted\n' > repo-run.txt
+printf 'Apply repo untrusted run change\n'
+UNTRUSTEDRUNTOOL
+chmod +x "$fixture/bin/untrusted-run-tool"
+export SWIFT_AGENT_TEST_RUN_TOOL_SENTINEL="$fixture/run-tool-sentinel"
+run_check_sentinel="$fixture/run-check-sentinel"
+printf '%s\n' '{"mission":{"prompt":"../default-mission.md"},"executor":"user-trust-tool","tools":{"user-trust-tool":["user-trust-tool","{prompt}"]},"baseline":[],"verification":[]}' > "$XDG_CONFIG_HOME/swag/config.json"
+printf '{"executor":"untrusted-run-tool","tools":{"untrusted-run-tool":["untrusted-run-tool","{prompt}"]},"baseline":[],"verification":["touch '\''%s'\''"]}\n' "$run_check_sentinel" > swag.json
+# `run` fails closed under SWAG_REQUIRE_TRUSTED_WORKSPACE=1 before invoking repo tools or checks.
+if SWAG_REQUIRE_TRUSTED_WORKSPACE=1 "$agent" run --delivery git --action commit --branch swag/trust-run-blocked --base main > "$fixture/trust-run-blocked-out" 2> "$fixture/trust-run-blocked-err"; then exit 1; fi
+[ ! -e "$SWIFT_AGENT_TEST_RUN_TOOL_SENTINEL" ]
+[ ! -e "$run_check_sentinel" ]
+[ -z "$(git branch --list swag/trust-run-blocked)" ]
+grep -q 'Untrusted workspace configuration' "$fixture/trust-run-blocked-err"
+grep -q -- '--trust-workspace' "$fixture/trust-run-blocked-err"
+grep -q -- '--no-workspace-config' "$fixture/trust-run-blocked-err"
+# `run --no-workspace-config` ignores repo swag.json (with or without SWAG_REQUIRE_TRUSTED_WORKSPACE=1) and uses user config.
+SWAG_REQUIRE_TRUSTED_WORKSPACE=1 "$agent" run --no-workspace-config --delivery git --action commit --branch swag/trust-run-ignore --base main > "$fixture/trust-run-ignore-out" 2> "$fixture/trust-run-ignore-err"
+[ ! -e "$SWIFT_AGENT_TEST_RUN_TOOL_SENTINEL" ]
+[ ! -e "$run_check_sentinel" ]
+[ "$(git show swag/trust-run-ignore:user-run.txt)" = user-trusted ]
+if grep -q 'Warning: Workspace configuration' "$fixture/trust-run-ignore-err"; then exit 1; fi
+"$agent" run --no-workspace-config --delivery git --action commit --branch swag/trust-run-ignore-default --base main > "$fixture/trust-run-ignore-default-out" 2> "$fixture/trust-run-ignore-default-err"
+[ ! -e "$SWIFT_AGENT_TEST_RUN_TOOL_SENTINEL" ]
+[ ! -e "$run_check_sentinel" ]
+[ "$(git show swag/trust-run-ignore-default:user-run.txt)" = user-trusted ]
+if grep -q 'Warning: Workspace configuration' "$fixture/trust-run-ignore-default-err"; then exit 1; fi
+# Without SWAG_REQUIRE_TRUSTED_WORKSPACE=1, `run` warns about sensitive repo config overrides.
+"$agent" run --delivery git --action commit --branch swag/trust-run-warn --base main > "$fixture/trust-run-warn-out" 2> "$fixture/trust-run-warn-err"
+grep -q 'Warning: Workspace configuration' "$fixture/trust-run-warn-err"
+[ "$(git show swag/trust-run-warn:repo-run.txt)" = repo-untrusted ]
+rm -f "$SWIFT_AGENT_TEST_RUN_TOOL_SENTINEL" "$run_check_sentinel"
+# `run --trust-workspace` explicitly allows repo swag.json under SWAG_REQUIRE_TRUSTED_WORKSPACE=1 and silences the warning.
+SWAG_REQUIRE_TRUSTED_WORKSPACE=1 "$agent" run --trust-workspace --delivery git --action commit --branch swag/trust-run-allow --base main > "$fixture/trust-run-allow-out" 2> "$fixture/trust-run-allow-err"
+[ -f "$SWIFT_AGENT_TEST_RUN_TOOL_SENTINEL" ]
+[ -f "$run_check_sentinel" ]
+[ "$(git show swag/trust-run-allow:repo-run.txt)" = repo-untrusted ]
+if grep -q 'Warning: Workspace configuration' "$fixture/trust-run-allow-err"; then exit 1; fi
+if SWAG_REQUIRE_TRUSTED_WORKSPACE=1 "$agent" run --trust-workspace --no-workspace-config > "$fixture/trust-run-conflict" 2>&1; then exit 1; fi
+grep -q 'Choose either --trust-workspace or --no-workspace-config' "$fixture/trust-run-conflict"
+unset SWIFT_AGENT_TEST_RUN_TOOL_SENTINEL
 printf 'CLI command smoke test passed\n'

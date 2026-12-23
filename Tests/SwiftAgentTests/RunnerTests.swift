@@ -1,3 +1,4 @@
+import Synchronization
 import XCTest
 @testable import SwiftAgentKit
 
@@ -317,28 +318,24 @@ final class RunnerTests: RepositoryTestCase {
         config.verification = []
         config.limits.maxIterations = 5
         config.limits.maxTokens = 1000
-        let count = Box(0)
-        struct UsageHarness: HarnessAdapter {
+        final class UsageHarness: HarnessAdapter {
             let name = "usage-fixture"
-            let counter: Box<Int>
+            private let counter = Mutex(0)
             func detect(in directory: URL) async throws {}
             func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult {
-                counter.value += 1
-                try Data("iter-\(counter.value)\n".utf8).write(to: cwd.appendingPathComponent("value.txt"))
+                let iteration = counter.withLock {
+                    $0 += 1
+                    return $0
+                }
+                try Data("iter-\(iteration)\n".utf8).write(to: cwd.appendingPathComponent("value.txt"))
                 return CommandResult(
-                    status: 0, output: "Update iteration \(counter.value)", timedOut: false,
+                    status: 0, output: "Update iteration \(iteration)", timedOut: false,
                     usage: TokenUsage(inputTokens: 450, outputTokens: 100, turns: 1))
             }
         }
         let result = try await Runner(agent: .testAgent).execute(
-            RunRequest(directory: checkout, configuration: config, dataDirectory: data),
-            harnesses: [UsageHarness(counter: count)])
+            RunRequest(directory: checkout, configuration: config, dataDirectory: data), harnesses: [UsageHarness()])
         XCTAssertEqual(result.stopReason, .tokenBudget)
         XCTAssertEqual(result.records.count, 2)
     }
-}
-
-private final class Box<T>: @unchecked Sendable {
-    var value: T
-    init(_ value: T) { self.value = value }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import XCTest
 @testable import SwiftAgentKit
 
@@ -88,9 +89,9 @@ final class FlowTests: XCTestCase {
         let workspace = try Workspace(at: root)
         let auditFlow = try Flows.named("audit", workspace: workspace)
 
-        final class AuditFlowHarness: HarnessAdapter, @unchecked Sendable {
+        final class AuditFlowHarness: HarnessAdapter {
             let name = "flow-fixture"
-            var implementCount = 0
+            private let implementCount = Mutex(0)
             func detect(in directory: URL) async throws {}
             func run(prompt: String, cwd directory: URL, timeout: TimeInterval) async throws -> CommandResult {
                 // Scratch directory call for squash message synthesis.
@@ -112,8 +113,11 @@ final class FlowTests: XCTestCase {
                         status: 0, output: "Created AUDIT.md\n\nSWIFT_AGENT_MISSION_COMPLETE\n", timedOut: false)
                 }
                 if prompt.contains("# Implement audit roadmap") {
-                    implementCount += 1
-                    if implementCount == 1 {
+                    let attempt = implementCount.withLock {
+                        $0 += 1
+                        return $0
+                    }
+                    if attempt == 1 {
                         try Data("module A\n".utf8).write(to: directory.appendingPathComponent("module-a.txt"))
                         try Data("# Project Audit\n- [x] Add module A\n- [ ] Add module B\n".utf8).write(
                             to: directory.appendingPathComponent("AUDIT.md"))
@@ -190,7 +194,7 @@ final class FlowTests: XCTestCase {
                 FlowStage(name: "second", prompt: "Should not run", maxIterations: 1),
             ], delivery: .git, onComplete: .squash)
 
-        final class NeverCompleteHarness: HarnessAdapter, @unchecked Sendable {
+        final class NeverCompleteHarness: HarnessAdapter {
             let name = "never-complete"
             func detect(in directory: URL) async throws {}
             func run(prompt: String, cwd directory: URL, timeout: TimeInterval) async throws -> CommandResult {
@@ -226,7 +230,7 @@ final class FlowTests: XCTestCase {
                 FlowStage(name: "second", prompt: "Stage two", completion: "Done", maxIterations: 1),
             ], delivery: .git, onComplete: .squash)
 
-        final class TwoStageHarness: HarnessAdapter, @unchecked Sendable {
+        final class TwoStageHarness: HarnessAdapter {
             let name = "two-stage"
             func detect(in directory: URL) async throws {}
             func run(prompt: String, cwd directory: URL, timeout: TimeInterval) async throws -> CommandResult {
@@ -314,7 +318,7 @@ final class FlowTests: XCTestCase {
             try commands.run("/usr/bin/env", ["git", "remote", "add", "origin", bareRemote.path], cwd: root).status, 0)
         XCTAssertEqual(try commands.run("/usr/bin/env", ["git", "push", "-q", "-u", "origin", "main"], cwd: root).status, 0)
 
-        final class SingleStageHarness: HarnessAdapter, @unchecked Sendable {
+        final class SingleStageHarness: HarnessAdapter {
             let name = "pr-flow-fixture"
             func detect(in directory: URL) async throws {}
             func run(prompt: String, cwd directory: URL, timeout: TimeInterval) async throws -> CommandResult {
@@ -323,22 +327,35 @@ final class FlowTests: XCTestCase {
             }
         }
 
-        final class CapturingPRProvider: PullRequestProvider, @unchecked Sendable {
-            var capturedBodyFile: URL?
-            var capturedBodyContent: String?
-            var capturedFileMode: Int?
-            var capturedDirMode: Int?
+        final class CapturingPRProvider: PullRequestProvider {
+            private struct Captured: Sendable {
+                var bodyFile: URL?
+                var bodyContent: String?
+                var fileMode: Int?
+                var dirMode: Int?
+            }
+            private let captured = Mutex(Captured())
+
+            var capturedBodyFile: URL? { captured.withLock(\.bodyFile) }
+            var capturedBodyContent: String? { captured.withLock(\.bodyContent) }
+            var capturedFileMode: Int? { captured.withLock(\.fileMode) }
+            var capturedDirMode: Int? { captured.withLock(\.dirMode) }
 
             func check(repository: Workspace, timeout: TimeInterval) async throws {}
             func publish(
                 repository: Workspace, branch: String, base: String, title: String, bodyFile: URL, timeout: TimeInterval
             ) async throws -> String {
-                capturedBodyFile = bodyFile
-                capturedBodyContent = try String(contentsOf: bodyFile, encoding: .utf8)
+                let bodyContent = try String(contentsOf: bodyFile, encoding: .utf8)
                 let fileAttrs = try FileManager.default.attributesOfItem(atPath: bodyFile.path)
-                capturedFileMode = (fileAttrs[.posixPermissions] as? NSNumber)?.intValue
+                let fileMode = (fileAttrs[.posixPermissions] as? NSNumber)?.intValue
                 let dirAttrs = try FileManager.default.attributesOfItem(atPath: bodyFile.deletingLastPathComponent().path)
-                capturedDirMode = (dirAttrs[.posixPermissions] as? NSNumber)?.intValue
+                let dirMode = (dirAttrs[.posixPermissions] as? NSNumber)?.intValue
+                captured.withLock {
+                    $0.bodyFile = bodyFile
+                    $0.bodyContent = bodyContent
+                    $0.fileMode = fileMode
+                    $0.dirMode = dirMode
+                }
                 return "https://example.invalid/org/repo/pull/42"
             }
         }
@@ -450,12 +467,19 @@ final class FlowTests: XCTestCase {
         } catch AgentError.workspaceBusy { heldLock.release() }
         XCTAssertNil(try Runner(agent: .generic).flowStatus(at: root, dataDirectory: data))
 
-        final class LockCheckingHarness: HarnessAdapter, @unchecked Sendable {
+        final class LockCheckingHarness: HarnessAdapter {
+            private struct Checks: Sendable {
+                var stage1 = false
+                var stage2 = false
+                var squash = false
+            }
             let name = "lock-checker"
             let lockURL: URL
-            var checkedStage1 = false
-            var checkedStage2 = false
-            var checkedSquash = false
+            private let checks = Mutex(Checks())
+
+            var checkedStage1: Bool { checks.withLock(\.stage1) }
+            var checkedStage2: Bool { checks.withLock(\.stage2) }
+            var checkedSquash: Bool { checks.withLock(\.squash) }
 
             init(lockURL: URL) { self.lockURL = lockURL }
             func detect(in directory: URL) async throws {}
@@ -470,17 +494,17 @@ final class FlowTests: XCTestCase {
             func run(prompt: String, cwd directory: URL, timeout: TimeInterval) async throws -> CommandResult {
                 if !FileManager.default.fileExists(atPath: directory.appendingPathComponent("app.txt").path) {
                     assertBusy("final squash message generation")
-                    checkedSquash = true
+                    checks.withLock { $0.squash = true }
                     return CommandResult(status: 0, output: "Apply locked flow changes", timedOut: false)
                 }
                 if prompt.contains("Stage one") {
                     assertBusy("stage 1")
-                    checkedStage1 = true
+                    checks.withLock { $0.stage1 = true }
                     try Data("one\n".utf8).write(to: directory.appendingPathComponent("one.txt"))
                     return CommandResult(status: 0, output: "Done 1\n\nSWIFT_AGENT_MISSION_COMPLETE\n", timedOut: false)
                 }
                 assertBusy("stage 2")
-                checkedStage2 = true
+                checks.withLock { $0.stage2 = true }
                 try Data("two\n".utf8).write(to: directory.appendingPathComponent("two.txt"))
                 return CommandResult(status: 0, output: "Done 2\n\nSWIFT_AGENT_MISSION_COMPLETE\n", timedOut: false)
             }
@@ -528,9 +552,9 @@ final class FlowTests: XCTestCase {
                 FlowStage(name: "s3", prompt: "Do S3", completion: "Done", maxIterations: 1),
             ], delivery: .git, onComplete: .squash)
 
-        final class ResumableHarness: HarnessAdapter, @unchecked Sendable {
+        final class ResumableHarness: HarnessAdapter {
             let name = "resumable"
-            var s2Attempts = 0
+            private let s2Attempts = Mutex(0)
             func detect(in directory: URL) async throws {}
             func run(prompt: String, cwd directory: URL, timeout: TimeInterval) async throws -> CommandResult {
                 if !FileManager.default.fileExists(atPath: directory.appendingPathComponent("app.txt").path) {
@@ -541,8 +565,11 @@ final class FlowTests: XCTestCase {
                     return CommandResult(status: 0, output: "Done s1\n\nSWIFT_AGENT_MISSION_COMPLETE\n", timedOut: false)
                 }
                 if prompt.contains("Do S2") {
-                    s2Attempts += 1
-                    if s2Attempts == 1 {
+                    let attempt = s2Attempts.withLock {
+                        $0 += 1
+                        return $0
+                    }
+                    if attempt == 1 {
                         try Data("s2 partial\n".utf8).write(to: directory.appendingPathComponent("s2.txt"))
                         return CommandResult(status: 0, output: "Partial s2 without completion marker", timedOut: false)
                     }
@@ -654,34 +681,47 @@ final class FlowTests: XCTestCase {
             try commands.run("/usr/bin/env", ["git", "remote", "add", "origin", bareRemote.path], cwd: root).status, 0)
         XCTAssertEqual(try commands.run("/usr/bin/env", ["git", "push", "-q", "-u", "origin", "main"], cwd: root).status, 0)
 
-        final class FlakyPRProvider: PullRequestProvider, @unchecked Sendable {
+        final class FlakyPRProvider: PullRequestProvider {
+            private struct State: Sendable {
+                var publishCalls = 0
+                var sawBusyLock = false
+                var capturedBody: String?
+            }
             let lockURL: URL
-            var publishCalls = 0
-            var sawBusyLock = false
-            var capturedBody: String?
+            private let state = Mutex(State())
+
+            var sawBusyLock: Bool { state.withLock(\.sawBusyLock) }
+            var capturedBody: String? { state.withLock(\.capturedBody) }
 
             init(lockURL: URL) { self.lockURL = lockURL }
             func check(repository: Workspace, timeout: TimeInterval) async throws {}
             func publish(
                 repository: Workspace, branch: String, base: String, title: String, bodyFile: URL, timeout: TimeInterval
             ) async throws -> String {
+                var isBusy = false
                 do {
                     let lock = try RepositoryLock(at: lockURL)
                     lock.release()
-                } catch AgentError.workspaceBusy { sawBusyLock = true }
-                publishCalls += 1
-                if publishCalls == 1 { throw AgentError.message("Transient forge API outage") }
-                capturedBody = try String(contentsOf: bodyFile, encoding: .utf8)
+                } catch AgentError.workspaceBusy { isBusy = true }
+                let call = state.withLock {
+                    if isBusy { $0.sawBusyLock = true }
+                    $0.publishCalls += 1
+                    return $0.publishCalls
+                }
+                if call == 1 { throw AgentError.message("Transient forge API outage") }
+                let body = try String(contentsOf: bodyFile, encoding: .utf8)
+                state.withLock { $0.capturedBody = body }
                 return "https://example.invalid/org/repo/pull/99"
             }
         }
 
-        final class OneShotHarness: HarnessAdapter, @unchecked Sendable {
+        final class OneShotHarness: HarnessAdapter {
             let name = "one-shot"
-            var runs = 0
+            private let runCount = Mutex(0)
+            var runs: Int { runCount.withLock { $0 } }
             func detect(in directory: URL) async throws {}
             func run(prompt: String, cwd directory: URL, timeout: TimeInterval) async throws -> CommandResult {
-                runs += 1
+                runCount.withLock { $0 += 1 }
                 try Data("pr-change\n".utf8).write(to: directory.appendingPathComponent("app.txt"))
                 return CommandResult(status: 0, output: "Updated\n\nSWIFT_AGENT_MISSION_COMPLETE\n", timedOut: false)
             }
@@ -781,17 +821,19 @@ final class FlowTests: XCTestCase {
                 FlowStage(name: "three", prompt: "Stage three", completion: "done", maxIterations: 1),
             ], delivery: .git, onComplete: .none, origin: "file")
 
-        final class StageRecorderHarness: HarnessAdapter, @unchecked Sendable {
+        final class StageRecorderHarness: HarnessAdapter {
             let name = "stage-recorder"
-            var seenPrompts: [String] = []
+            private let seenPrompts = Mutex<[String]>([])
             func detect(in directory: URL) async throws {}
             func run(prompt: String, cwd directory: URL, timeout: TimeInterval) async throws -> CommandResult {
-                seenPrompts.append(prompt)
+                let step = seenPrompts.withLock {
+                    $0.append(prompt)
+                    return $0.count
+                }
                 let file = directory.appendingPathComponent("app.txt")
                 let existing = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
-                try Data((existing + "step-\(seenPrompts.count)\n").utf8).write(to: file)
-                return CommandResult(
-                    status: 0, output: "Run step \(seenPrompts.count)\n\nSWIFT_AGENT_MISSION_COMPLETE\n", timedOut: false)
+                try Data((existing + "step-\(step)\n").utf8).write(to: file)
+                return CommandResult(status: 0, output: "Run step \(step)\n\nSWIFT_AGENT_MISSION_COMPLETE\n", timedOut: false)
             }
         }
 
@@ -837,21 +879,25 @@ final class FlowTests: XCTestCase {
                 FlowStage(name: "work", prompt: "Work", completion: "Done", maxIterations: 1),
             ], delivery: .git, onComplete: .none, origin: "file")
 
-        final class CountingHarness: HarnessAdapter, @unchecked Sendable {
+        final class CountingHarness: HarnessAdapter {
             let name = "counting-fixture"
-            var workRuns = 0
+            private let workRunCount = Mutex(0)
+            var workRuns: Int { workRunCount.withLock { $0 } }
             func detect(in directory: URL) async throws {}
             func run(prompt: String, cwd directory: URL, timeout: TimeInterval) async throws -> CommandResult {
                 if prompt.contains("# Mission\nPrep") {
                     try Data("prep\n".utf8).write(to: directory.appendingPathComponent("prep.txt"))
                     return CommandResult(status: 0, output: "Prep done", timedOut: false)
                 }
-                workRuns += 1
-                try Data("work-\(workRuns)\n".utf8).write(to: directory.appendingPathComponent("work.txt"))
-                if workRuns == 3 {
+                let count = workRunCount.withLock {
+                    $0 += 1
+                    return $0
+                }
+                try Data("work-\(count)\n".utf8).write(to: directory.appendingPathComponent("work.txt"))
+                if count == 3 {
                     return CommandResult(status: 0, output: "Finish work\n\nSWIFT_AGENT_MISSION_COMPLETE\n", timedOut: false)
                 }
-                return CommandResult(status: 0, output: "Work iteration \(workRuns)", timedOut: false)
+                return CommandResult(status: 0, output: "Work iteration \(count)", timedOut: false)
             }
         }
 
@@ -871,5 +917,126 @@ final class FlowTests: XCTestCase {
         XCTAssertEqual(reportedMax["prep"], 1)
         XCTAssertEqual(reportedMax["work"], 4)
         XCTAssertEqual(harness.workRuns, 3)
+    }
+
+    func testFlowStageRunnerPlanAndSuccessEvaluation() throws {
+        let (root, data, _) = try makeRepo()
+        let flow = Flow(
+            name: "plan-unit", summary: "Stage plan helper checks",
+            stages: [
+                FlowStage(
+                    name: "inline", prompt: "Inline body", instructions: "Stage extra", completion: "All done", mode: .io,
+                    tasks: false, maxIterations: 5, harness: ["codex"], reviewer: "claude", skipChecks: true,
+                    allowIncomplete: true),
+                FlowStage(
+                    name: "named", mission: "documentation", completion: "Docs updated", maxIterations: 2,
+                    allowIncomplete: false),
+            ], delivery: .git, onComplete: .none, origin: "file")
+
+        var baseConfig = Configuration(agent: .generic)
+        baseConfig.workspace.delivery = .git
+        baseConfig.git.action = .pr
+        baseConfig.instructions = "Base guidance"
+        baseConfig.limits.maxFlowStageIterations = 10
+
+        let request = FlowRunRequest(directory: root, flow: flow, configuration: baseConfig, dataDirectory: data)
+
+        let firstPlan = FlowStageRunner.stagePlan(for: flow.stages[0], index: 0, request: request, baseConfig: baseConfig)
+        XCTAssertEqual(firstPlan.effectiveStage.maxIterations, 5)
+        XCTAssertEqual(firstPlan.runRequest.configuration?.limits.maxIterations, 5)
+        XCTAssertEqual(firstPlan.runRequest.configuration?.git.action, .commit)
+        XCTAssertEqual(firstPlan.runRequest.configuration?.workspace.mode, .io)
+        XCTAssertEqual(firstPlan.runRequest.configuration?.executor, ["codex"])
+        XCTAssertEqual(firstPlan.runRequest.configuration?.reviewer, "claude")
+        XCTAssertEqual(firstPlan.runRequest.configuration?.instructions, "Base guidance\n\nStage extra")
+        XCTAssertTrue(firstPlan.runRequest.skipChecks)
+        XCTAssertFalse(firstPlan.runRequest.force)
+        XCTAssertEqual(firstPlan.missionOverride?.name, "plan-unit:inline")
+        XCTAssertEqual(firstPlan.missionOverride?.markdown, "Inline body")
+        XCTAssertEqual(firstPlan.missionOverride?.completion, "All done")
+
+        let secondPlan = FlowStageRunner.stagePlan(for: flow.stages[1], index: 1, request: request, baseConfig: baseConfig)
+        XCTAssertEqual(secondPlan.effectiveStage.maxIterations, 10)
+        XCTAssertTrue(secondPlan.runRequest.force)
+        XCTAssertNil(secondPlan.missionOverride)
+        XCTAssertEqual(secondPlan.runRequest.configuration?.mission.name, "documentation")
+        XCTAssertEqual(secondPlan.runRequest.configuration?.mission.completion, "Docs updated")
+
+        let okRecord = Record(
+            id: "1", sessionID: "s", harness: "fake", repository: root.path, branch: "main", started: Date(),
+            outcome: .committed)
+        let failedRecord = Record(
+            id: "2", sessionID: "s", harness: "fake", repository: root.path, branch: "main", started: Date(),
+            outcome: .verificationFailed)
+
+        XCTAssertTrue(
+            FlowStageRunner.stageSucceeded(
+                flow.stages[0], result: RunResult(sessionID: "s", records: [okRecord], stopReason: .iterationLimit)))
+        XCTAssertFalse(
+            FlowStageRunner.stageSucceeded(
+                flow.stages[0], result: RunResult(sessionID: "s", records: [failedRecord], stopReason: .iterationLimit)))
+        XCTAssertFalse(
+            FlowStageRunner.stageSucceeded(
+                flow.stages[1], result: RunResult(sessionID: "s", records: [okRecord], stopReason: .iterationLimit)))
+        XCTAssertTrue(
+            FlowStageRunner.stageSucceeded(
+                flow.stages[1], result: RunResult(sessionID: "s", records: [okRecord], stopReason: .missionCompleted)))
+    }
+
+    func testFlowCheckpointLoaderAndPushFinalAction() async throws {
+        let (root, data, _) = try makeRepo()
+        let bareRemote = FileManager.default.temporaryDirectory.appendingPathComponent("swag-flow-push-" + UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: bareRemote) }
+        try FileManager.default.createDirectory(at: bareRemote, withIntermediateDirectories: true)
+
+        let commands = CommandRunner()
+        XCTAssertEqual(try commands.run("/usr/bin/env", ["git", "init", "--bare", "-q"], cwd: bareRemote).status, 0)
+        XCTAssertEqual(
+            try commands.run("/usr/bin/env", ["git", "remote", "add", "origin", bareRemote.path], cwd: root).status, 0)
+
+        let flow = Flow(
+            name: "push-only", summary: "Verify final push action via FlowFinalizer",
+            stages: [FlowStage(name: "work", prompt: "Update file", completion: "Done", maxIterations: 1)], delivery: .git,
+            onComplete: .push)
+
+        final class PushHarness: HarnessAdapter {
+            let name = "push-harness"
+            func detect(in directory: URL) async throws {}
+            func run(prompt: String, cwd directory: URL, timeout: TimeInterval) async throws -> CommandResult {
+                try Data("pushed-content\n".utf8).write(to: directory.appendingPathComponent("app.txt"))
+                return CommandResult(status: 0, output: "Done\n\nSWIFT_AGENT_MISSION_COMPLETE\n", timedOut: false)
+            }
+        }
+
+        var config = Configuration(agent: .generic)
+        config.workspace.delivery = .git
+        config.git.branch = "feature/flow-push"
+        config.baseline = []
+        config.verification = []
+
+        // Loader rejects --resume when no checkpoint exists.
+        let workspace = try await Workspace.open(at: root)
+        let store = try await StateStore.openAsync(repository: workspace, dataDirectory: data, agent: .generic)
+        let loader = FlowCheckpointLoader(agent: .generic, pullRequests: PullRequests())
+        do {
+            _ = try await loader.load(
+                request: FlowRunRequest(directory: root, flow: flow, configuration: config, dataDirectory: data, resume: true),
+                repository: workspace, store: store)
+            XCTFail("Expected missing checkpoint error")
+        } catch { XCTAssertTrue(String(describing: error).contains("No flow checkpoint found"), "\(error)") }
+
+        let result = try await Runner(agent: .generic).executeFlow(
+            FlowRunRequest(directory: root, flow: flow, configuration: config, dataDirectory: data), harnesses: [PushHarness()])
+        XCTAssertTrue(result.succeeded)
+        XCTAssertNil(result.squashResult)
+        XCTAssertNil(result.pullRequest)
+        XCTAssertEqual(result.checkpoint?.status, .completed)
+        XCTAssertEqual(result.checkpoint?.finalActionCompleted, true)
+
+        let localSHA = try workspace.git(["rev-parse", "refs/heads/feature/flow-push"])
+        let remoteSHA = try commands.run(
+            "/usr/bin/env", ["git", "--git-dir=" + bareRemote.path, "rev-parse", "refs/heads/feature/flow-push"], cwd: root
+        ).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(remoteSHA, localSHA)
     }
 }

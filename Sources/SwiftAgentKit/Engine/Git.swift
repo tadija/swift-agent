@@ -7,7 +7,7 @@ public struct Workspace: Sendable {
     public let commonDirectory: URL
     let commands: CommandRunner
 
-    private struct DiscoveryStep {
+    struct DiscoveryStep: Equatable {
         let arguments: [String]
         let cwd: URL
         let environment: [String: String]
@@ -15,84 +15,93 @@ public struct Workspace: Sendable {
     }
 
     /// Shared discovery state machine for both synchronous `init(at:)` and non-blocking `open(at:)`.
-    private struct DiscoverySession {
-        enum Phase {
+    struct DiscoverySession {
+        enum Transition {
+            case next(DiscoveryStep)
+            case finish(Workspace)
+        }
+
+        private enum Phase {
             case probe
             case toplevel
             case commonDir(root: URL)
             case verifyHead(workspace: Workspace)
-            case done(Workspace)
         }
 
         let directory: URL
         let commands: CommandRunner
-        var phase: Phase = .probe
+        private var phase: Phase = .probe
 
-        func nextStep() -> DiscoveryStep? {
+        init(directory: URL, commands: CommandRunner = CommandRunner()) {
+            self.directory = directory
+            self.commands = commands
+        }
+
+        var initialStep: DiscoveryStep { step(for: .probe) }
+
+        private func step(for phase: Phase) -> DiscoveryStep {
             switch phase {
             case .probe:
-                return DiscoveryStep(
+                DiscoveryStep(
                     arguments: ["git", "rev-parse", "--is-inside-work-tree"], cwd: directory, environment: [:],
                     cancellable: true)
             case .toplevel:
-                return DiscoveryStep(
+                DiscoveryStep(
                     arguments: ["git", "rev-parse", "--show-toplevel"], cwd: directory, environment: [:], cancellable: true)
             case .commonDir:
-                return DiscoveryStep(
+                DiscoveryStep(
                     arguments: ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd: directory,
                     environment: [:], cancellable: true)
             case .verifyHead(let workspace):
-                return DiscoveryStep(
+                DiscoveryStep(
                     arguments: Workspace.gitArguments(["rev-parse", "--verify", "HEAD^{commit}"]), cwd: workspace.root,
                     environment: Workspace.gitEnvironment([:]), cancellable: false)
-            case .done: return nil
             }
         }
 
-        mutating func complete(_ result: CommandResult) throws -> Workspace? {
+        mutating func advance(with result: CommandResult) throws -> Transition {
             switch phase {
             case .probe:
                 let isGit = result.status == 0 && result.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "true"
                 if !isGit {
                     let resolved = try Workspace.resolveNonGitDirectory(directory)
-                    let workspace = Workspace(
-                        isGit: false, root: resolved.root, commonDirectory: resolved.commonDirectory, commands: commands)
-                    phase = .done(workspace)
-                    return workspace
+                    return .finish(
+                        Workspace(
+                            isGit: false, root: resolved.root, commonDirectory: resolved.commonDirectory, commands: commands))
                 }
                 phase = .toplevel
-                return nil
+                return .next(step(for: phase))
             case .toplevel:
                 let rootPath = try Workspace.decodeGitDiscoveryOutput(result)
                 let root = URL(fileURLWithPath: rootPath).standardizedFileURL.resolvingSymlinksInPath()
                 phase = .commonDir(root: root)
-                return nil
+                return .next(step(for: phase))
             case .commonDir(let root):
                 let commonPath = try Workspace.decodeGitDiscoveryOutput(result)
                 let commonDirectory = URL(fileURLWithPath: commonPath).standardizedFileURL.resolvingSymlinksInPath()
                 let workspace = Workspace(isGit: true, root: root, commonDirectory: commonDirectory, commands: commands)
                 phase = .verifyHead(workspace: workspace)
-                return nil
+                return .next(step(for: phase))
             case .verifyHead(let workspace):
                 _ = try Workspace.validateGitOutput(result, args: ["rev-parse", "--verify", "HEAD^{commit}"])
-                phase = .done(workspace)
-                return workspace
-            case .done(let workspace): return workspace
+                return .finish(workspace)
             }
         }
     }
 
     public init(at directory: URL, commands: CommandRunner = CommandRunner()) throws {
         var session = DiscoverySession(directory: directory, commands: commands)
-        while let step = session.nextStep() {
+        var step = session.initialStep
+        while true {
             let result = try commands.run(
                 "/usr/bin/env", step.arguments, cwd: step.cwd, environment: step.environment, cancellable: step.cancellable)
-            if let workspace = try session.complete(result) {
+            switch try session.advance(with: result) {
+            case .next(let nextStep): step = nextStep
+            case .finish(let workspace):
                 self = workspace
                 return
             }
         }
-        preconditionFailure("Workspace discovery ended without producing a workspace")
     }
 
     private init(isGit: Bool, root: URL, commonDirectory: URL, commands: CommandRunner) {
@@ -105,12 +114,15 @@ public struct Workspace: Sendable {
     /// Asynchronously discover a workspace without blocking the Swift concurrency cooperative thread pool.
     public static func open(at directory: URL, commands: CommandRunner = CommandRunner()) async throws -> Workspace {
         var session = DiscoverySession(directory: directory, commands: commands)
-        while let step = session.nextStep() {
+        var step = session.initialStep
+        while true {
             let result = try await commands.runAsync(
                 "/usr/bin/env", step.arguments, cwd: step.cwd, environment: step.environment, cancellable: step.cancellable)
-            if let workspace = try session.complete(result) { return workspace }
+            switch try session.advance(with: result) {
+            case .next(let nextStep): step = nextStep
+            case .finish(let workspace): return workspace
+            }
         }
-        preconditionFailure("Workspace discovery ended without producing a workspace")
     }
 
     private static func decodeGitDiscoveryOutput(_ result: CommandResult) throws -> String {

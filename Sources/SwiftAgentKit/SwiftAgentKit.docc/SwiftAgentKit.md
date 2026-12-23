@@ -10,8 +10,8 @@ and specialized downstream agent products.
 
 Use `SwiftAgentKit` to:
 
-- Embed bounded, session-based agent runs into Swift applications via ``Runner``,
-  ``RunRequest``, and ``RunSession``.
+- Embed bounded, session-based agent runs and multi-stage flows into Swift applications via ``Runner``,
+  ``RunRequest``, ``RunSession``, ``FlowRunRequest``, and ``FlowSession``.
 - Integrate custom model or CLI executors through ``HarnessAdapter`` and custom
   pull/merge request forges through ``PullRequestProvider``.
 - Package standalone single-binary agent products using `AgentProductPlugin`,
@@ -38,8 +38,11 @@ Use `SwiftAgentKit` to:
 - ``FlowFinalAction``
 - ``Flows``
 - ``FlowRunRequest``
+- ``FlowSession``
 - ``FlowRunResult``
 - ``FlowStageResult``
+- ``FlowCheckpoint``
+- ``FlowStageCheckpoint``
 - ``RunStopReason``
 - ``ExecutionEvent``
 - ``ExecutionContext``
@@ -51,9 +54,9 @@ Use `SwiftAgentKit` to:
 ### Configuration & Missions
 
 - ``Configuration``
+- ``WorkspaceConfigRisk``
 - ``MissionConfiguration``
 - ``WorkspaceConfiguration``
-- ``ModesConfiguration``
 - ``IOConfiguration``
 - ``TasksConfiguration``
 - ``GitConfiguration``

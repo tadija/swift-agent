@@ -378,6 +378,164 @@ final class SandboxTests: RepositoryTestCase {
         }
     #endif
 
+    #if os(Linux)
+        private func isLinuxBwrapRuntimeAvailable() -> Bool {
+            guard let bwrap = Sandbox.findExecutable(named: "bwrap") else { return false }
+            let probe = try? CommandRunner().run(
+                bwrap,
+                ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-net", "--", "/bin/sh", "-c", "true"],
+                cwd: checkout)
+            return probe?.status == 0
+        }
+
+        /// Skips (never silently passes) when bwrap cannot run; `SWAG_REQUIRE_BWRAP_TESTS=1` turns the skip into a failure.
+        private func requireLinuxBwrapRuntime() throws {
+            guard !isLinuxBwrapRuntimeAvailable() else { return }
+            let reason = "bubblewrap (bwrap) is not installed or cannot create namespaces on this host"
+            if ProcessInfo.processInfo.environment["SWAG_REQUIRE_BWRAP_TESTS"] == "1" {
+                XCTFail(reason + " (SWAG_REQUIRE_BWRAP_TESTS=1)")
+                throw AgentError.message(reason)
+            }
+            throw XCTSkip(reason)
+        }
+
+        func testLinuxBwrapWorkspaceAndStrictSandboxConfinement() throws {
+            if Sandbox.findExecutable(named: "bwrap") == nil {
+                XCTAssertFalse(Sandbox.isLocalSandboxAvailable)
+                XCTAssertThrowsError(
+                    try Sandbox.wrap(executable: "/bin/sh", arguments: ["-c", "true"], mode: .workspace, workspace: checkout)
+                ) { error in XCTAssertTrue(String(describing: error).contains("bubblewrap (bwrap)"), String(describing: error))
+                }
+            }
+            try requireLinuxBwrapRuntime()
+
+            let outsideDir = temporary.appendingPathComponent("outside-dir")
+            try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+            let extraWritable = temporary.appendingPathComponent("extra-writable")
+            try FileManager.default.createDirectory(at: extraWritable, withIntermediateDirectories: true)
+            let insideFile = checkout.appendingPathComponent("sandbox-ok.txt")
+            let extraFile = extraWritable.appendingPathComponent("extra-ok.txt")
+            let outsideFile = outsideDir.appendingPathComponent("sandbox-blocked.txt")
+
+            let allowWrapped = try Sandbox.wrap(
+                executable: "/bin/sh", arguments: ["-c", "printf ok > '\(insideFile.path)'"], mode: .workspace,
+                workspace: checkout, allowTempDirectory: false)
+            let allowResult = try CommandRunner().run(allowWrapped.executable, allowWrapped.arguments, cwd: checkout)
+            XCTAssertEqual(allowResult.status, 0, allowResult.output)
+            XCTAssertEqual(try String(contentsOf: insideFile, encoding: .utf8), "ok")
+
+            let extraWrapped = try Sandbox.wrap(
+                executable: "/bin/sh", arguments: ["-c", "printf extra-ok > '\(extraFile.path)'"], mode: .workspace,
+                workspace: checkout, extraWritablePaths: [extraWritable], allowTempDirectory: false)
+            let extraResult = try CommandRunner().run(extraWrapped.executable, extraWrapped.arguments, cwd: checkout)
+            XCTAssertEqual(extraResult.status, 0, extraResult.output)
+            XCTAssertEqual(try String(contentsOf: extraFile, encoding: .utf8), "extra-ok")
+
+            let blockWrapped = try Sandbox.wrap(
+                executable: "/bin/sh", arguments: ["-c", "printf bad > '\(outsideFile.path)'"], mode: .workspace,
+                workspace: checkout, allowTempDirectory: false)
+            let blockResult = try CommandRunner().run(blockWrapped.executable, blockWrapped.arguments, cwd: checkout)
+            XCTAssertNotEqual(blockResult.status, 0)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: outsideFile.path))
+
+            let tmpProbeName = "swag-bwrap-tmp-\(UUID().uuidString)"
+            let hostTmpProbe = URL(fileURLWithPath: "/tmp").appendingPathComponent(tmpProbeName)
+            defer { try? FileManager.default.removeItem(at: hostTmpProbe) }
+            let tmpWrapped = try Sandbox.wrap(
+                executable: "/bin/sh",
+                arguments: ["-c", #"test "$TMPDIR" = /tmp && printf isolated > "/tmp/\#(tmpProbeName)""#], mode: .workspace,
+                workspace: checkout, allowTempDirectory: true)
+            let tmpResult = try CommandRunner().run(tmpWrapped.executable, tmpWrapped.arguments, cwd: checkout)
+            XCTAssertEqual(tmpResult.status, 0, tmpResult.output)
+            XCTAssertFalse(
+                FileManager.default.fileExists(atPath: hostTmpProbe.path),
+                "bwrap private --tmpfs /tmp must not write to host /tmp")
+
+            let secretDir = temporary.appendingPathComponent("denied-read")
+            try FileManager.default.createDirectory(at: secretDir, withIntermediateDirectories: true)
+            let secretDirFile = secretDir.appendingPathComponent("id_rsa")
+            try Data("top-secret".utf8).write(to: secretDirFile)
+            let secretSingleFile = temporary.appendingPathComponent("denied-single-secret")
+            try Data("single-secret".utf8).write(to: secretSingleFile)
+
+            let strictDirWrapped = try Sandbox.wrap(
+                executable: "/bin/sh", arguments: ["-c", "cat '\(secretDirFile.path)'"], mode: .strict, workspace: checkout,
+                allowTempDirectory: false, deniedReadPaths: [secretDir], denyNetwork: true)
+            let strictDirResult = try CommandRunner().run(
+                strictDirWrapped.executable, strictDirWrapped.arguments, cwd: checkout)
+            XCTAssertNotEqual(strictDirResult.status, 0)
+            XCTAssertFalse(strictDirResult.output.contains("top-secret"))
+
+            let strictFileWrapped = try Sandbox.wrap(
+                executable: "/bin/sh", arguments: ["-c", "cat '\(secretSingleFile.path)'"], mode: .strict, workspace: checkout,
+                allowTempDirectory: false, deniedReadPaths: [secretSingleFile], denyNetwork: true)
+            let strictFileResult = try CommandRunner().run(
+                strictFileWrapped.executable, strictFileWrapped.arguments, cwd: checkout)
+            XCTAssertFalse(strictFileResult.output.contains("single-secret"))
+            XCTAssertEqual(strictFileResult.stdout, "")
+
+            let netWrapped = try Sandbox.wrap(
+                executable: "/bin/sh", arguments: ["-c", "{ read -r _hdr && ! read -r _route; } < /proc/net/route"],
+                mode: .strict, workspace: checkout, allowTempDirectory: false, denyNetwork: true)
+            let netResult = try CommandRunner().run(netWrapped.executable, netWrapped.arguments, cwd: checkout)
+            XCTAssertEqual(netResult.status, 0, "Expected --unshare-net to isolate routing table: \(netResult.output)")
+        }
+
+        func testLinuxBwrapRunnerAppliesWorkspaceSandboxToChecks() async throws {
+            try requireLinuxBwrapRuntime()
+            var config = Configuration(agent: .testAgent)
+            config.workspace.sandbox = .workspace
+            config.verification = ["test -s value.txt"]
+            let record = try await Runner(agent: .testAgent).run(
+                at: checkout, configuration: config,
+                harness: FakeHarness { cwd in
+                    try self.write("value.txt", "after\n", at: cwd)
+                    return self.success()
+                }, dataDirectory: data)
+            XCTAssertEqual(record.outcome, .committed, record.detail ?? "")
+        }
+
+        func testLinuxBwrapDiagnoseChecksAppliesSandboxAndScrubsSensitiveEnvironment() async throws {
+            try requireLinuxBwrapRuntime()
+            setenv("SWAG_LINUX_DIAGNOSE_SECRET_API_KEY", "secret-val", 1)
+            setenv("SWAG_LINUX_DIAGNOSE_ALLOWED_TOKEN", "allowed-val", 1)
+            defer {
+                unsetenv("SWAG_LINUX_DIAGNOSE_SECRET_API_KEY")
+                unsetenv("SWAG_LINUX_DIAGNOSE_ALLOWED_TOKEN")
+            }
+
+            let runner = Runner(agent: .testAgent)
+            let envProbe = #"printf '%s|%s' "$SWAG_LINUX_DIAGNOSE_SECRET_API_KEY" "$SWAG_LINUX_DIAGNOSE_ALLOWED_TOKEN""#
+            let outsideFile = temporary.appendingPathComponent("linux-diagnose-outside.txt")
+
+            var workspaceConfig = Configuration(agent: .testAgent)
+            workspaceConfig.workspace.sandbox = .workspace
+            workspaceConfig.workspace.sandboxEnv = ["SWAG_LINUX_DIAGNOSE_ALLOWED_TOKEN"]
+            workspaceConfig.baseline = [envProbe]
+            workspaceConfig.verification = ["test -s value.txt", "printf leak > '\(outsideFile.path)' || true"]
+            let wsResults = try await runner.diagnoseChecks(at: checkout, configuration: workspaceConfig)
+            XCTAssertEqual(wsResults.baseline.first?.status, 0, wsResults.baseline.first?.output ?? "")
+            XCTAssertEqual(wsResults.baseline.first?.output, "|allowed-val")
+            XCTAssertEqual(wsResults.verification.first?.status, 0, wsResults.verification.first?.output ?? "")
+            XCTAssertFalse(
+                FileManager.default.fileExists(atPath: outsideFile.path),
+                "Workspace sandbox in diagnoseChecks must not allow writes outside workspace on host")
+
+            var strictConfig = Configuration(agent: .testAgent)
+            strictConfig.workspace.sandbox = .strict
+            strictConfig.workspace.sandboxEnv = ["SWAG_LINUX_DIAGNOSE_ALLOWED_TOKEN"]
+            strictConfig.baseline = [envProbe]
+            strictConfig.verification = ["{ read -r _hdr && ! read -r _route; } < /proc/net/route"]
+            let strictResults = try await runner.diagnoseChecks(at: checkout, configuration: strictConfig)
+            XCTAssertEqual(strictResults.baseline.first?.status, 0, strictResults.baseline.first?.output ?? "")
+            XCTAssertEqual(strictResults.baseline.first?.output, "|allowed-val")
+            XCTAssertEqual(
+                strictResults.verification.first?.status, 0,
+                "Expected strict bwrap sandbox to isolate network in diagnoseChecks: \(strictResults.verification.first?.output ?? "")"
+            )
+        }
+    #endif
+
     func testDiagnoseChecksValidatesSandboxConfiguration() async throws {
         let runner = Runner(agent: .testAgent)
         var invalidWritable = Configuration(agent: .testAgent)

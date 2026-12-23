@@ -56,7 +56,7 @@ Implement `HarnessAdapter` for a custom harness, or use `Harnesses` for built-in
 CLI integrations and native providers (`Ollama`, `OpenAI`, `Anthropic`, `Gemini`). `CommandRunner` and `CommandResult` provide bounded
 subprocess execution. Errors use `AgentError`.
 
-`Runner` is `Sendable` and its execution methods (`run`, `execute`) are `async throws`. Call `start(_:)` for a `Sendable` `RunSession` handle that can be shared for observation and cancellation (preserving custom `pullRequestProvider` injections).
+`Runner` is `Sendable` and its execution methods (`run`, `execute`, `executeFlow`) are `async throws`. Call `start(_:)` for a `Sendable` `RunSession` handle—or `startFlow(_:)` for a `Sendable` `FlowSession` handle—that can be shared for observation and cooperative cancellation (preserving custom `pullRequestProvider` injections).
 Each `start` creates a session with its own engine callbacks and cancellation state.
 Execution runs natively with Swift Concurrency (`async/await`, `URLSession.bytes`, and event-driven subprocess monitoring). The single-reader
 event stream buffers events until consumed and finishes on success or error.
@@ -181,7 +181,7 @@ callbacks remain supported. `run` uses the same session machinery for one attemp
 
 ```swift
 var configuration = Configuration()
-configuration.workspace.mode = .tasks
+configuration.tasks.enabled = true
 configuration.limits.maxIterations = 10
 configuration.reviewer = "claude"
 let result = try await Runner().execute(
@@ -197,10 +197,11 @@ History uses the current record schema, including required mode, delivery and se
 `ExecutionEvent` is Codable; CLI encoding uses ISO-8601 dates. See
 [workflows](Workflows.md) for the event schema and lifecycle guarantees.
 
-Products can select `.tasks` through `AgentDefinition.mode` or generated
-`agent.json` mode metadata. Queue path and reviewer are runtime settings, as
-with executor harness selection. Exhaustive mode switches must add `.tasks`; consumers
-interpreting outcomes should handle review and task-transition failures.
+Products can enable queued task execution through `AgentDefinition.tasks` or generated
+`agent.json` `tasks` metadata (`"tasks": true`), independently of `ExecutionMode`
+(`.standard` or `.io`). Queue path (`tasks.dir`) and reviewer are runtime settings, as
+with executor harness selection. Consumers interpreting outcomes should handle review
+and task-transition failures.
 
 Products can opt into concise top-level help by passing `overview:` to `CLIHelp`.
 The overview uses the product summary, examples, and documentation URL; `run --help`
@@ -212,13 +213,15 @@ source updates are configured.
 ## Flows and atomic squash
 
 `Flows.bundled`, `Flows.load(at:origin:)`, `Flows.discover(workspace:agent:userDirectory:)`, and `Flows.named(_:workspace:agent:userDirectory:)` resolve `Flow` pipelines (composed of `FlowStage` entries and a `FlowFinalAction`: `.none`, `.squash`, `.push`, or `.pr`) using `workspace > user > bundled` precedence.
-Run a flow programmatically with `Runner.executeFlow(_:harnesses:reviewer:onEvent:onStageStart:onProgress:onOutput:onIteration:)`, passing a `FlowRunRequest` (with optional `resume: true` to continue from a saved checkpoint) and receiving a `FlowRunResult` containing per-stage `FlowStageResult` values, optional `SquashResult`, optional PR URL, archived `AUDIT.md` paths, and the persisted `FlowCheckpoint`.
-`Runner.executeFlow` holds a single continuous repository lock across all stages and final delivery (`squash`/`push`/`pr`), and `Runner.flowStatus(at:dataDirectory:)` / `flowStatusAsync` inspect the saved `FlowCheckpoint` (including per-stage `FlowStageCheckpoint` progress).
+Run a flow programmatically with `Runner.executeFlow(_:harnesses:reviewer:onEvent:onStageStart:onProgress:onOutput:onIteration:)`, or launch an observable, cooperatively cancellable `FlowSession` with `Runner.startFlow(_:harnesses:reviewer:onStageStart:onOutput:)`, passing a `FlowRunRequest` (with optional `resume: true` to continue from a saved checkpoint) and receiving a `FlowRunResult` containing per-stage `FlowStageResult` values, optional `SquashResult`, optional PR URL, archived `AUDIT.md` paths, and the persisted `FlowCheckpoint`.
+`Runner.executeFlow` and `Runner.startFlow` hold a single continuous repository lock across all stages and final delivery (`squash`/`push`/`pr`), preserve custom `pullRequestProvider` injections, and `Runner.flowStatus(at:dataDirectory:)` / `flowStatusAsync` inspect the saved `FlowCheckpoint` (including per-stage `FlowStageCheckpoint` progress).
 
 ```swift
 let workspace = try await Workspace.open(at: directory)
 let flow = try Flows.named("audit", workspace: workspace)
-let flowResult = try await Runner().executeFlow(FlowRunRequest(directory: directory, flow: flow))
+let flowSession = Runner().startFlow(FlowRunRequest(directory: directory, flow: flow))
+for await event in flowSession.events { print(event.type) }
+let flowResult = try await flowSession.result.value
 print(flowResult.succeeded, flowResult.squashResult?.commit ?? "none")
 ```
 

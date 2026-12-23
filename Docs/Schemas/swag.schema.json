@@ -99,6 +99,7 @@
       "properties": {
         "action": { "type": "string", "enum": ["commit", "push", "pr", "squash"] },
         "forge": { "type": "string", "enum": ["auto", "github", "gitlab"] },
+        "remote": { "type": "string", "minLength": 1 },
         "branch": { "type": ["string", "null"], "minLength": 1 },
         "base": { "type": ["string", "null"], "minLength": 1 },
         "identity": { "type": "string", "minLength": 1 },

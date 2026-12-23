@@ -13,13 +13,57 @@ struct PullRequests: Sendable {
     var command: (@Sendable ([String], URL, TimeInterval) async throws -> CommandResult)?
     var provider: (any PullRequestProvider)?
 
-    static func resolveForgeAsync(_ configured: GitForge, repository: Workspace) async -> GitForge {
+    static func resolveForgeAsync(_ configured: GitForge, repository: Workspace, remote: String = "origin") async -> GitForge {
         guard configured == .auto else { return configured }
-        if let remote = try? await repository.gitAsync(["remote", "get-url", "origin"]), remote.lowercased().contains("gitlab")
+        if let remoteURL = try? await repository.gitAsync(["remote", "get-url", "--", remote]),
+            remoteURL.lowercased().contains("gitlab")
         {
             return .gitlab
         }
         return .github
+    }
+
+    /// Parses an HTTPS/SSH/SCP-style Git remote URL into `[HOST]/OWNER/REPO` (or `HOST/GROUP/.../REPO` for GitLab)
+    /// for `--repo` selection when publishing against a non-`origin` remote.
+    /// `--repo` value for the forge CLI. `gh` accepts `HOST/OWNER/REPO`, but `glab` reads a leading segment as a
+    /// group on gitlab.com unless that host is already configured in glab, so GitLab gets an unambiguous HTTPS URL.
+    static func forgeRepositoryArgument(slug: String, forge: GitForge) -> String { forge == .gitlab ? "https://" + slug : slug }
+
+    static func forgeRepositorySlug(from remoteURL: String, forge: GitForge) -> String? {
+        let trimmed = remoteURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+            !trimmed.unicodeScalars.contains(where: {
+                CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0)
+            })
+        else { return nil }
+
+        let host: String
+        let rawPath: String
+        if trimmed.contains("://") {
+            guard let components = URLComponents(string: trimmed), let scheme = components.scheme?.lowercased(),
+                ["https", "http", "ssh"].contains(scheme), let parsedHost = components.host, !parsedHost.isEmpty,
+                components.port == nil, components.query == nil, components.fragment == nil
+            else { return nil }
+            host = parsedHost
+            rawPath = components.path
+        } else if let atIndex = trimmed.firstIndex(of: "@"), let colonIndex = trimmed.firstIndex(of: ":"), atIndex < colonIndex
+        {
+            host = String(trimmed[trimmed.index(after: atIndex)..<colonIndex])
+            rawPath = String(trimmed[trimmed.index(after: colonIndex)...])
+            guard !host.isEmpty, !host.contains("/") else { return nil }
+        } else {
+            return nil
+        }
+
+        var path = rawPath
+        while path.hasPrefix("/") { path.removeFirst() }
+        while path.hasSuffix("/") { path.removeLast() }
+        if path.hasSuffix(".git") { path.removeLast(4) }
+        let segments = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard segments.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
+        let validCount = forge == .gitlab ? segments.count >= 2 : segments.count == 2
+        guard validCount else { return nil }
+        return "\(host)/\(segments.joined(separator: "/"))"
     }
 
     private func runCLI(
@@ -41,12 +85,12 @@ struct PullRequests: Sendable {
         return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    func check(repository: Workspace, forge: GitForge = .auto, timeout: TimeInterval) async throws {
+    func check(repository: Workspace, forge: GitForge = .auto, remote: String = "origin", timeout: TimeInterval) async throws {
         if let provider {
             try await provider.check(repository: repository, timeout: timeout)
             return
         }
-        switch await Self.resolveForgeAsync(forge, repository: repository) {
+        switch await Self.resolveForgeAsync(forge, repository: repository, remote: remote) {
         case .gitlab:
             _ = try await runCLI(
                 executable: "glab", environment: ["GIT_TERMINAL_PROMPT": "0", "NO_PROMPT": "1"], arguments: ["auth", "status"],
@@ -60,13 +104,21 @@ struct PullRequests: Sendable {
 
     func publish(
         repository: Workspace, branch: String, base: String, title: String, bodyFile: URL, forge: GitForge = .auto,
-        timeout: TimeInterval
+        remote: String = "origin", timeout: TimeInterval
     ) async throws -> String {
         if let provider {
             return try await provider.publish(
                 repository: repository, branch: branch, base: base, title: title, bodyFile: bodyFile, timeout: timeout)
         }
-        let resolved = await Self.resolveForgeAsync(forge, repository: repository)
+        let resolved = await Self.resolveForgeAsync(forge, repository: repository, remote: remote)
+        let repoArgs: [String]
+        if remote != "origin", let remoteURL = try? await repository.gitAsync(["remote", "get-url", "--", remote]),
+            let slug = Self.forgeRepositorySlug(from: remoteURL, forge: resolved)
+        {
+            repoArgs = ["--repo", Self.forgeRepositoryArgument(slug: slug, forge: resolved)]
+        } else {
+            repoArgs = []
+        }
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         let url: String
         switch resolved {
@@ -74,8 +126,9 @@ struct PullRequests: Sendable {
             let env = ["GIT_TERMINAL_PROMPT": "0", "NO_PROMPT": "1"]
             let output = try await runCLI(
                 executable: "glab", environment: env,
-                arguments: ["mr", "list", "--source-branch", branch, "--target-branch", base, "--output", "json"],
-                repository: repository, timeout: timeout)
+                arguments: ["mr", "list"] + repoArgs + [
+                    "--source-branch", branch, "--target-branch", base, "--output", "json",
+                ], repository: repository, timeout: timeout)
             struct ExistingMR: Decodable { let web_url: String }
             let existing = (try? JSONDecoder().decode([ExistingMR].self, from: Data(output.utf8))) ?? []
             if let first = existing.first {
@@ -84,9 +137,9 @@ struct PullRequests: Sendable {
                 let description = (try? String(contentsOf: bodyFile, encoding: .utf8)) ?? title
                 let created = try await runCLI(
                     executable: "glab", environment: env,
-                    arguments: [
-                        "mr", "create", "--source-branch", branch, "--target-branch", base, "--title", title, "--description",
-                        description, "--yes",
+                    arguments: ["mr", "create"] + repoArgs + [
+                        "--source-branch", branch, "--target-branch", base, "--title", title, "--description", description,
+                        "--yes",
                     ], repository: repository, timeout: deadline - ProcessInfo.processInfo.systemUptime)
                 url = Self.extractHTTPSURL(from: created) ?? created
             }
@@ -94,8 +147,8 @@ struct PullRequests: Sendable {
             let env = ["GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"]
             let output = try await runCLI(
                 executable: "gh", environment: env,
-                arguments: [
-                    "pr", "list", "--state", "open", "--head", branch, "--base", base, "--json", "url", "--limit", "1",
+                arguments: ["pr", "list"] + repoArgs + [
+                    "--state", "open", "--head", branch, "--base", base, "--json", "url", "--limit", "1",
                 ], repository: repository, timeout: timeout)
             struct ExistingPR: Decodable { let url: String }
             let existing = try JSONDecoder().decode([ExistingPR].self, from: Data(output.utf8))
@@ -104,8 +157,8 @@ struct PullRequests: Sendable {
             } else {
                 url = try await runCLI(
                     executable: "gh", environment: env,
-                    arguments: [
-                        "pr", "create", "--head", branch, "--base", base, "--title", title, "--body-file", bodyFile.path,
+                    arguments: ["pr", "create"] + repoArgs + [
+                        "--head", branch, "--base", base, "--title", title, "--body-file", bodyFile.path,
                     ], repository: repository, timeout: deadline - ProcessInfo.processInfo.systemUptime)
             }
         }

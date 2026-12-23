@@ -1,3 +1,4 @@
+import Synchronization
 import XCTest
 @testable import SwiftAgentKit
 
@@ -10,6 +11,15 @@ final class WorkspaceTests: RepositoryTestCase {
         return config
     }
     func ordinary() throws { try FileManager.default.removeItem(at: checkout.appendingPathComponent(".git")) }
+
+    func testResolvingPathTreatsBaseAsDirectoryWithoutTrailingSlash() {
+        // A file-style base (no trailing slash) is what swift-corelibs-foundation yields after resolvingSymlinksInPath().
+        let base = URL(fileURLWithPath: "/tmp/swag-root/workspace", isDirectory: false)
+        XCTAssertEqual(base.resolvingPath("flows/nightly.json").path, "/tmp/swag-root/workspace/flows/nightly.json")
+        XCTAssertEqual(base.resolvingPath("./env").path, "/tmp/swag-root/workspace/env")
+        XCTAssertEqual(base.resolvingPath("../shared/env").path, "/tmp/swag-root/shared/env")
+        XCTAssertEqual(base.resolvingPath("/etc/swag.env").path, "/etc/swag.env")
+    }
 
     func testIODirectoryVariantsAcrossBackends() async throws {
         for backend in ["git", "git-local", "ordinary"] {
@@ -357,27 +367,28 @@ final class WorkspaceTests: RepositoryTestCase {
         config.verification = []
 
         // Reviewer receives an actual unified diff of the modified text file, not just path names.
-        final class PromptBox: @unchecked Sendable { var text = "" }
-        let captured = PromptBox()
-        struct InspectingReviewer: HarnessAdapter {
+        final class InspectingReviewer: HarnessAdapter {
             let name = "reviewer"
-            let box: PromptBox
+            private let capturedPrompt = Mutex("")
+            var text: String { capturedPrompt.withLock { $0 } }
             func detect(in directory: URL) async throws {}
             func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult {
-                box.text = prompt
+                capturedPrompt.withLock { $0 = prompt }
                 return CommandResult(status: 0, output: #"{"accepted":true,"reason":"Diff looks clean"}"#, timedOut: false)
             }
         }
+        let reviewer = InspectingReviewer()
         let ok = try await Runner(agent: .testAgent).run(
             at: checkout, configuration: config,
             harness: FakeHarness { cwd in
                 try self.write("value.txt", "after\n", at: cwd)
                 return self.success()
-            }, dataDirectory: data, reviewer: InspectingReviewer(box: captured))
+            }, dataDirectory: data, reviewer: reviewer)
         XCTAssertEqual(ok.outcome, .changed, ok.detail ?? "")
-        XCTAssertTrue(captured.text.contains("diff --git a/value.txt b/value.txt"), captured.text)
-        XCTAssertTrue(captured.text.contains("-before"), captured.text)
-        XCTAssertTrue(captured.text.contains("+after"), captured.text)
+        let capturedText = reviewer.text
+        XCTAssertTrue(capturedText.contains("diff --git a/value.txt b/value.txt"), capturedText)
+        XCTAssertTrue(capturedText.contains("-before"), capturedText)
+        XCTAssertTrue(capturedText.contains("+after"), capturedText)
 
         // Secret scanning also protects ordinary non-Git workspaces.
         let blocked = try await Runner(agent: .testAgent).run(
@@ -397,6 +408,109 @@ final class WorkspaceTests: RepositoryTestCase {
             }, dataDirectory: data)
         XCTAssertEqual(binaryBlocked.outcome, .rejected)
         XCTAssertTrue(binaryBlocked.detail?.contains("Binary changes require human review") == true)
+    }
+
+    func testOrdinaryDirectoryRejectsSymlinkChangesAndAllowsUntouchedSymlinks() async throws {
+        try ordinary()
+        let fm = FileManager.default
+        var config = configuration()
+        config.verification = []
+
+        // A pre-existing symlink that is not modified does not block ordinary edits.
+        let existingLink = checkout.appendingPathComponent("existing-link")
+        try fm.createSymbolicLink(atPath: existingLink.path, withDestinationPath: "value.txt")
+        let initialInventory = try WorkspaceFiles.inventory(checkout)
+        XCTAssertNotNil(initialInventory["existing-link"])
+        let untouched = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try self.write("value.txt", "updated\n", at: cwd)
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(untouched.outcome, .changed, untouched.detail ?? "")
+
+        // Newly created symlink (valid target) is rejected, including inside a subdirectory.
+        let newLink = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try fm.createDirectory(at: cwd.appendingPathComponent("sub"), withIntermediateDirectories: true)
+                try fm.createSymbolicLink(
+                    atPath: cwd.appendingPathComponent("sub/new-link").path, withDestinationPath: "/etc/passwd")
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(newLink.outcome, .rejected)
+        XCTAssertNotNil(try WorkspaceFiles.inventory(checkout)["sub/new-link"])
+        XCTAssertTrue(
+            newLink.detail?.contains("Symlink or submodule changes require human review") == true, newLink.detail ?? "")
+        try fm.removeItem(at: checkout.appendingPathComponent("sub"))
+
+        // Newly created dangling symlink (target does not exist) is also rejected.
+        let danglingLink = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try fm.createSymbolicLink(
+                    atPath: cwd.appendingPathComponent("dangling-link").path,
+                    withDestinationPath: "/nonexistent/swiftagent-target")
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(danglingLink.outcome, .rejected)
+        XCTAssertTrue(
+            danglingLink.detail?.contains("Symlink or submodule changes require human review") == true,
+            danglingLink.detail ?? "")
+        try fm.removeItem(at: checkout.appendingPathComponent("dangling-link"))
+
+        // Modifying an existing symlink target is rejected.
+        let retargeted = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                let link = cwd.appendingPathComponent("existing-link")
+                try fm.removeItem(at: link)
+                try fm.createSymbolicLink(atPath: link.path, withDestinationPath: "/etc/hosts")
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(retargeted.outcome, .rejected)
+        XCTAssertTrue(
+            retargeted.detail?.contains("Symlink or submodule changes require human review") == true, retargeted.detail ?? "")
+
+        // Replacing a regular file with a symlink is rejected.
+        try write("target.txt", "regular\n")
+        let replacedWithLink = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                let target = cwd.appendingPathComponent("target.txt")
+                try fm.removeItem(at: target)
+                try fm.createSymbolicLink(atPath: target.path, withDestinationPath: "value.txt")
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(replacedWithLink.outcome, .rejected)
+        XCTAssertTrue(
+            replacedWithLink.detail?.contains("Symlink or submodule changes require human review") == true,
+            replacedWithLink.detail ?? "")
+        try fm.removeItem(at: checkout.appendingPathComponent("target.txt"))
+
+        // Deleting a pre-existing symlink is also rejected for parity with Git mode.
+        let deletedLink = try await Runner(agent: .testAgent).run(
+            at: checkout, configuration: config,
+            harness: FakeHarness { cwd in
+                try fm.removeItem(at: cwd.appendingPathComponent("existing-link"))
+                return self.success()
+            }, dataDirectory: data)
+        XCTAssertEqual(deletedLink.outcome, .rejected)
+        XCTAssertTrue(
+            deletedLink.detail?.contains("Symlink or submodule changes require human review") == true, deletedLink.detail ?? "")
+
+        #if os(macOS)
+            var protectedConfig = config
+            protectedConfig.workspace.protectedPaths = ["secret.txt"]
+            let caseVariant = try await Runner(agent: .testAgent).run(
+                at: checkout, configuration: protectedConfig,
+                harness: FakeHarness { cwd in
+                    try self.write("SECRET.TXT", "blocked\n", at: cwd)
+                    return self.success()
+                }, dataDirectory: data)
+            XCTAssertEqual(caseVariant.outcome, .rejected)
+            XCTAssertTrue(caseVariant.detail?.contains("Configured protected path") == true, caseVariant.detail ?? "")
+        #endif
     }
 
     func testInventoryStatCacheAndIsolatedReviewCopy() throws {

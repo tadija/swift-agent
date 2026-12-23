@@ -82,19 +82,23 @@ public struct MissionConfiguration: Codable, Sendable, Equatable {
 public struct GitConfiguration: Codable, Sendable, Equatable {
     public var action: GitAction = .commit
     public var forge: GitForge = .auto
+    public var remote: String = "origin"
     public var branch: String?
     public var base: String?
     public var identity: String = AgentDefinition.generic.gitIdentity
     public var includeHarness: Bool = true
 
-    private enum CodingKeys: String, CodingKey, CaseIterable { case action, forge, branch, base, identity, includeHarness }
+    private enum CodingKeys: String, CodingKey, CaseIterable {
+        case action, forge, remote, branch, base, identity, includeHarness
+    }
 
     public init(
-        action: GitAction = .commit, forge: GitForge = .auto, branch: String? = nil, base: String? = nil,
-        identity: String = AgentDefinition.generic.gitIdentity, includeHarness: Bool = true
+        action: GitAction = .commit, forge: GitForge = .auto, remote: String = "origin", branch: String? = nil,
+        base: String? = nil, identity: String = AgentDefinition.generic.gitIdentity, includeHarness: Bool = true
     ) {
         self.action = action
         self.forge = forge
+        self.remote = remote
         self.branch = branch
         self.base = base
         self.identity = identity
@@ -107,6 +111,7 @@ public struct GitConfiguration: Codable, Sendable, Equatable {
         let defaults = GitConfiguration()
         action = try values.decodeIfPresent(GitAction.self, forKey: .action) ?? defaults.action
         forge = try values.decodeIfPresent(GitForge.self, forKey: .forge) ?? defaults.forge
+        remote = try values.decodeIfPresent(String.self, forKey: .remote) ?? defaults.remote
         branch = try values.decodeIfPresent(String.self, forKey: .branch)
         base = try values.decodeIfPresent(String.self, forKey: .base)
         identity = try values.decodeIfPresent(String.self, forKey: .identity) ?? defaults.identity
@@ -117,10 +122,22 @@ public struct GitConfiguration: Codable, Sendable, Equatable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(action, forKey: .action)
         try container.encode(forge, forKey: .forge)
+        try container.encode(remote, forKey: .remote)
         try container.encode(branch, forKey: .branch)
         try container.encode(base, forKey: .base)
         try container.encode(identity, forKey: .identity)
         try container.encode(includeHarness, forKey: .includeHarness)
+    }
+
+    static func isValidRemoteName(_ value: String) -> Bool {
+        guard !value.isEmpty, value != ".", value != "..", !value.hasPrefix("-"), !value.hasPrefix("/"), !value.hasPrefix("."),
+            !value.hasSuffix("/"), !value.hasSuffix("."), !value.hasSuffix(".lock"), !value.contains(".."),
+            !value.contains("@{"), !value.contains("//"),
+            !value.unicodeScalars.contains(where: {
+                CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0)
+            }), !value.contains(where: { ":~^?*\\[]".contains($0) })
+        else { return false }
+        return true
     }
 
     func commitEnvironment() throws -> [String: String] {
@@ -139,6 +156,9 @@ public struct GitConfiguration: Codable, Sendable, Equatable {
 
     func validate() throws {
         _ = try commitEnvironment()
+        guard Self.isValidRemoteName(remote) else {
+            throw AgentError.message("git.remote must be a valid Git remote name (not a URL, path, or flag)")
+        }
         guard branch.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.hasPrefix("-") }) ?? true,
             base.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.hasPrefix("-") }) ?? true
         else { throw AgentError.message("Branch and base must be nonempty names or revisions") }

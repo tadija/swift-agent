@@ -1,9 +1,10 @@
+import Synchronization
 import XCTest
 @testable import SwiftAgentKit
 
-private struct NamedHarness: HarnessAdapter, @unchecked Sendable {
+private struct NamedHarness: HarnessAdapter {
     let name: String
-    let action: (String, URL) throws -> CommandResult
+    let action: @Sendable (String, URL) throws -> CommandResult
     func detect(in directory: URL) async throws {}
     func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult { try action(prompt, cwd) }
 }
@@ -36,13 +37,16 @@ final class MissionExecutionTests: RepositoryTestCase {
         config.limits.maxIterations = 5
         config.baseline = []
         config.verification = ["test -s output/records.json"]
-        var calls = 0
+        let calls = Mutex(0)
         let adapters = ["first", "second"].map { name in
             NamedHarness(name: name) { prompt, cwd in
                 XCTAssertTrue(prompt.contains("Completion criteria:"))
-                calls += 1
+                let call = calls.withLock {
+                    $0 += 1
+                    return $0
+                }
                 let output = cwd.appendingPathComponent("output/records.json")
-                if calls == 1 {
+                if call == 1 {
                     try Data("[]".utf8).write(to: output)
                     return CommandResult(status: 0, output: "Extract records", timedOut: false)
                 }

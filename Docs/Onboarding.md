@@ -27,7 +27,22 @@ swift format lint --strict --recursive Package.swift Sources Tests Plugins
 
 ## Running tests
 
-Run the full unit test suite (parallelized, completely offline):
+Use `Scripts/verify.sh` as the single local verification entrypoint mirroring `.github/workflows/test.yml`:
+
+```sh
+# Fast inner loop: strict format lint + parallel unit tests (offline)
+sh Scripts/verify.sh --quick
+
+# PR/branch CI parity: format lint, DocC catalog check, unit tests, debug CLI, and 7 core smoke suites
+sh Scripts/verify.sh
+
+# Release CI parity: adds SWIFT_AGENT_INTEGRATION_TESTS=1, release CLI, and all 11 smoke suites
+sh Scripts/verify.sh --full
+```
+
+`Scripts/verify.sh` also accepts `--workers N` (default `4`), `--xunit-output PATH`, and `--dry-run` (to preview the exact commands).
+
+For targeted iteration without the full script, run the unit test suite directly (parallelized, completely offline):
 
 ```sh
 swift test --parallel --num-workers 4
@@ -39,29 +54,12 @@ Include opt-in clean-build integration fixtures (`SwiftAgentTests`):
 SWIFT_AGENT_INTEGRATION_TESTS=1 swift test --parallel --num-workers 4
 ```
 
-Build the release CLI and run integration smoke suites (see [Testing](Tests.md) for full details):
-
-```sh
-swift build -c release --product swag
-mkdir -p /tmp/swag-bin && cp .build/release/swag /tmp/swag-bin/
-
-sh Tests/Integration/generic-cli-smoke.sh /tmp/swag-bin/swag
-sh Tests/Integration/cli-commands-smoke.sh /tmp/swag-bin/swag
-sh Tests/Integration/delivery-smoke.sh /tmp/swag-bin/swag
-sh Tests/Integration/workspace-smoke.sh /tmp/swag-bin/swag
-sh Tests/Integration/missions-smoke.sh /tmp/swag-bin/swag
-swift Tests/Integration/workflows-smoke.swift /tmp/swag-bin/swag
-sh Tests/Integration/scaffolding-smoke.sh /tmp/swag-bin/swag
-sh Tests/Integration/build-tool-smoke.sh
-sh Tests/Integration/build-stamp-smoke.sh
-sh Tests/Integration/package-consumer-smoke.sh
-sh Tests/Integration/source-update-smoke.sh
-```
+See [Testing](Tests.md) for individual smoke suites, test timings, and coverage details.
 
 ## Development checklist
 
 - Keep `SwiftAgentKit` free of third-party runtime dependencies.
 - Add or update unit tests (and integration smoke checks when CLI or delivery behavior changes).
 - When adding or changing configuration, flow, or `agent.json` settings, update the matching files under `Docs/Schemas/`, `Docs/Examples/`, and `Docs/` — `ConfigurationTests` and `FlowTests` assert schema and example parity automatically.
-- Ensure `swift format lint --strict` and `swift test --parallel --num-workers 4` pass with zero warnings or failures.
+- Run `sh Scripts/verify.sh --quick` during iteration and `sh Scripts/verify.sh` (or `--full` for release, plugin, or updater changes) before submitting.
 - For security boundaries and trust model details, see [Security](Security.md).

@@ -10,6 +10,15 @@ public enum SandboxMode: String, Codable, Sendable, CaseIterable {
     case workspace
     case strict
     case container
+
+    var isolationRank: Int {
+        switch self {
+        case .off: 0
+        case .workspace: 1
+        case .strict: 2
+        case .container: 3
+        }
+    }
 }
 
 /// Optional OS-level filesystem/network sandboxing and container wrapping for harness and check subprocesses.
@@ -232,13 +241,13 @@ enum Sandbox {
         guard let line = raw.split(separator: "\n").first(where: { $0.hasPrefix("gitdir:") }) else { return [] }
         let target = line.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !target.isEmpty else { return [] }
-        let gitDir = URL(fileURLWithPath: target, relativeTo: workspace).standardizedFileURL.resolvingSymlinksInPath()
+        let gitDir = workspace.resolvingPath(target).resolvingSymlinksInPath()
         var mounts: [URL] = []
         let commondirFile = gitDir.appendingPathComponent("commondir")
         if let rel = try? String(contentsOf: commondirFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
             !rel.isEmpty
         {
-            let commonDir = URL(fileURLWithPath: rel, relativeTo: gitDir).standardizedFileURL.resolvingSymlinksInPath()
+            let commonDir = gitDir.resolvingPath(rel).resolvingSymlinksInPath()
             mounts.append(commonDir)
             if !gitDir.path.hasPrefix(commonDir.path + "/") && gitDir.path != commonDir.path { mounts.append(gitDir) }
         } else {
@@ -287,6 +296,16 @@ enum Sandbox {
         args.append(executable)
         args.append(contentsOf: arguments)
         return args
+    }
+
+    static var isLocalSandboxAvailable: Bool {
+        #if os(macOS)
+            return FileManager.default.isExecutableFile(atPath: "/usr/bin/sandbox-exec")
+        #elseif os(Linux)
+            return findExecutable(named: "bwrap") != nil
+        #else
+            return false
+        #endif
     }
 
     static func findExecutable(named name: String) -> String? {

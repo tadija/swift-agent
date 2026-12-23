@@ -1,3 +1,4 @@
+import Synchronization
 import XCTest
 @testable import SwiftAgentKit
 
@@ -121,7 +122,7 @@ final class PromptTests: RepositoryTestCase {
                 at: checkout, configuration: configuration,
                 harness: FakeHarnessPromptAdapter { prompt, _ in
                     XCTAssertEqual(prompt, preview)
-                    return self.success()
+                    return CommandResult(status: 0, output: "Correct the value fixture", timedOut: false)
                 }, dataDirectory: data,
                 onEvent: { event in if event.type == .deliveryFinished { deliveryOutcome = event.outcome } })
             XCTAssertEqual(record.outcome, .noCandidate, record.detail ?? "")
@@ -143,7 +144,7 @@ final class PromptTests: RepositoryTestCase {
             config.mission.prompt = path
             let harness = FakeHarnessPromptAdapter { _, _ in
                 XCTFail("Invalid prompt must never reach harness")
-                return self.success()
+                return CommandResult(status: 0, output: "Correct the value fixture", timedOut: false)
             }
             await assertThrowsAsync {
                 try await Runner(agent: .testAgent).execute(
@@ -162,8 +163,8 @@ final class PromptTests: RepositoryTestCase {
             at: checkout, configuration: config,
             harness: FakeHarnessPromptAdapter { prompt, directory in
                 XCTAssertTrue(prompt.contains(Planner.executionContract))
-                try self.write("swag.json", "{}", at: directory)
-                return self.success()
+                try Data("{}".utf8).write(to: directory.appendingPathComponent("swag.json"))
+                return CommandResult(status: 0, output: "Correct the value fixture", timedOut: false)
             }, dataDirectory: data)
         XCTAssertEqual(record.outcome, .rejected)
         try assertNoCommit()
@@ -181,7 +182,7 @@ final class PromptTests: RepositoryTestCase {
             at: checkout, configuration: configuration,
             harness: FakeHarnessPromptAdapter { prompt, directory in
                 XCTAssertEqual(prompt, initial)
-                try self.write("value.txt", "after\n", at: directory)
+                try Data("after\n".utf8).write(to: directory.appendingPathComponent("value.txt"))
                 return CommandResult(status: 0, output: "Correct preview fixture", timedOut: false)
             }, dataDirectory: data)
         XCTAssertEqual(first.outcome, .committed)
@@ -262,25 +263,29 @@ final class PromptTests: RepositoryTestCase {
         config.limits.maxIterations = 2
         config.baseline = []
         config.verification = ["sh -c 'echo ASSERTION_FAILED_LINE_42 >&2; test \"$(cat value.txt)\" = fixed'"]
-        var prompts: [String] = []
+        let prompts = Mutex<[String]>([])
         let result = try await Runner(agent: .testAgent).execute(
             RunRequest(directory: checkout, configuration: config, dataDirectory: data),
             harnesses: [
                 FakeHarnessPromptAdapter { prompt, directory in
-                    prompts.append(prompt)
-                    if prompts.count == 1 {
-                        try self.write("value.txt", "broken\n", at: directory)
+                    let attempt = prompts.withLock {
+                        $0.append(prompt)
+                        return $0.count
+                    }
+                    if attempt == 1 {
+                        try Data("broken\n".utf8).write(to: directory.appendingPathComponent("value.txt"))
                         return CommandResult(status: 0, output: "First attempt", timedOut: false)
                     }
-                    try self.write("value.txt", "fixed\n", at: directory)
+                    try Data("fixed\n".utf8).write(to: directory.appendingPathComponent("value.txt"))
                     return CommandResult(status: 0, output: "Fix verification failure", timedOut: false)
                 }
             ])
         XCTAssertEqual(result.records.map(\.outcome), [.verificationFailed, .committed])
-        XCTAssertEqual(prompts.count, 2)
-        XCTAssertFalse(prompts[0].contains("Latest failure diagnostics"))
-        XCTAssertTrue(prompts[1].contains("Latest failure diagnostics"))
-        XCTAssertTrue(prompts[1].contains("ASSERTION_FAILED_LINE_42"))
+        let recordedPrompts = prompts.withLock { $0 }
+        XCTAssertEqual(recordedPrompts.count, 2)
+        XCTAssertFalse(recordedPrompts[0].contains("Latest failure diagnostics"))
+        XCTAssertTrue(recordedPrompts[1].contains("Latest failure diagnostics"))
+        XCTAssertTrue(recordedPrompts[1].contains("ASSERTION_FAILED_LINE_42"))
 
         // Long reviewer rejection reason should be preserved well beyond the 200-char summary detail limit.
         let longReason = "Missing edge case handling: " + String(repeating: "detail ", count: 60) + "FINAL_MARKER"
@@ -312,9 +317,9 @@ final class PromptTests: RepositoryTestCase {
     }
 }
 
-private struct FakeHarnessPromptAdapter: HarnessAdapter, @unchecked Sendable {
+private struct FakeHarnessPromptAdapter: HarnessAdapter {
     let name = "prompt-fixture"
-    var action: (String, URL) throws -> CommandResult
+    let action: @Sendable (String, URL) throws -> CommandResult
     func detect(in directory: URL) async throws {}
     func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult { try action(prompt, cwd) }
 }

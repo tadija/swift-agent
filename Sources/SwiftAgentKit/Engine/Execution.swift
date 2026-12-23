@@ -69,6 +69,24 @@ public struct RunSession: Sendable {
     }
 }
 
+/// Owns one running multi-stage flow session. Consume events from one reader and await result for completion.
+public struct FlowSession: Sendable {
+    public let events: AsyncStream<ExecutionEvent>
+    public let result: Task<FlowRunResult, Error>
+    private let notifier: CancellationNotifier
+
+    init(events: AsyncStream<ExecutionEvent>, result: Task<FlowRunResult, Error>, notifier: CancellationNotifier) {
+        self.events = events
+        self.result = result
+        self.notifier = notifier
+    }
+
+    public func cancel() {
+        notifier.cancel()
+        result.cancel()
+    }
+}
+
 extension Runner {
     public func start(
         _ request: RunRequest, harnesses: [any HarnessAdapter]? = nil, reviewer: (any HarnessAdapter)? = nil,
@@ -87,6 +105,27 @@ extension Runner {
             }
         }
         return RunSession(events: events, result: result, notifier: notifier)
+    }
+
+    /// Launch a multi-stage `Flow` asynchronously, returning a `FlowSession` for streaming events and cooperative cancellation.
+    public func startFlow(
+        _ request: FlowRunRequest, harnesses: [any HarnessAdapter]? = nil, reviewer: (any HarnessAdapter)? = nil,
+        onStageStart: (@Sendable (FlowStage, Int, Int) -> Void)? = nil, onOutput: (@Sendable (String) -> Void)? = nil
+    ) -> FlowSession {
+        let (events, continuation) = AsyncStream<ExecutionEvent>.makeStream()
+        let provider = pullRequestProvider
+        let notifier = CancellationNotifier()
+        let result = Task<FlowRunResult, Error> { [agent] in
+            defer { continuation.finish() }
+            return try await ExecutionContext.$cancellationNotifier.withValue(notifier) {
+                let runner = Runner(agent: agent)
+                runner.pullRequestProvider = provider
+                return try await runner.executeFlow(
+                    request, harnesses: harnesses, reviewer: reviewer, onEvent: { continuation.yield($0) },
+                    onStageStart: { stage, index, total in onStageStart?(stage, index, total) }, onOutput: onOutput)
+            }
+        }
+        return FlowSession(events: events, result: result, notifier: notifier)
     }
 
 }

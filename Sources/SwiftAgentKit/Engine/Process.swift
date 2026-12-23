@@ -75,6 +75,8 @@ public enum ExecutionContext {
     @TaskLocal static var sandboxWritablePaths: [String] = []
     @TaskLocal static var sandboxMemory: String?
     @TaskLocal static var sandboxCPUs: String?
+    @TaskLocal static var sandboxAllowHostTempDirectory: Bool = true
+    @TaskLocal static var localSandboxAvailabilityOverride: Bool?
     @TaskLocal static var allowNativeTools: Bool = true
 
     static func withRuntimeContext<T>(
@@ -201,6 +203,17 @@ struct UTF8ChunkDecoder: Sendable {
 }
 
 /// Helpers for creating per-invocation private directories and files without permission TOCTOU windows.
+extension FileManager {
+    /// Best-effort removal for stop-file cleanup in `defer`, which usually has nothing to remove. Throwing there,
+    /// even caught, made XCTest report "“swag.stop” couldn’t be removed" instead of the real error escaping an async
+    /// test (the CLI was unaffected), so skip the throwing call when nothing exists (`lstat` keeps dangling links).
+    func removeIfPresent(at url: URL) {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return }
+        do { try removeItem(at: url) } catch {}
+    }
+}
+
 enum PrivateFiles {
     /// Atomically create a `0o700` per-invocation directory under `parent` using POSIX `mkdir`.
     static func createDirectory(prefix: String, in parent: URL = FileManager.default.temporaryDirectory) throws -> URL {
@@ -214,18 +227,16 @@ enum PrivateFiles {
             "Cannot create private temporary directory at \(dir.path): \(String(cString: strerror(errno)))")
     }
 
-    /// Atomically create a brand-new `0o600` regular file (never following symlinks) and return its open writable fd.
-    static func createWritableDescriptor(at url: URL) throws -> Int32 {
-        let fd = open(url.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, mode_t(0o600))
+    /// Atomically create a brand-new private regular file (never following symlinks) and return its open writable fd.
+    static func createWritableDescriptor(at url: URL, permissions: mode_t = mode_t(0o600)) throws -> Int32 {
+        let fd = open(url.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, permissions)
         guard fd >= 0 else {
             throw AgentError.message("Cannot create private file at \(url.path): \(String(cString: strerror(errno)))")
         }
         return fd
     }
 
-    /// Atomically create and populate a brand-new `0o600` regular file without `.atomic` umask downgrade races.
-    static func writeFile(_ data: Data, to url: URL) throws {
-        let fd = try createWritableDescriptor(at: url)
+    private static func writeAndClose(_ data: Data, fd: Int32, path: String) throws {
         var fdOpen = true
         do {
             try data.withUnsafeBytes { rawBuffer in
@@ -238,18 +249,41 @@ enum PrivateFiles {
                     } else if written == -1 && errno == EINTR {
                         continue
                     } else {
-                        throw AgentError.message(
-                            "Cannot write private file at \(url.path): \(String(cString: strerror(errno)))")
+                        throw AgentError.message("Cannot write private file at \(path): \(String(cString: strerror(errno)))")
                     }
                 }
             }
             fdOpen = false
             if close(fd) != 0 {
-                throw AgentError.message("Cannot close private file at \(url.path): \(String(cString: strerror(errno)))")
+                throw AgentError.message("Cannot close private file at \(path): \(String(cString: strerror(errno)))")
             }
         } catch {
             if fdOpen { _ = close(fd) }
+            throw error
+        }
+    }
+
+    /// Atomically create and populate a brand-new `0o600` regular file without `.atomic` umask downgrade races.
+    static func writeFile(_ data: Data, to url: URL, permissions: mode_t = mode_t(0o600)) throws {
+        let fd = try createWritableDescriptor(at: url, permissions: permissions)
+        do { try writeAndClose(data, fd: fd, path: url.path) } catch {
             _ = unlink(url.path)
+            throw error
+        }
+    }
+
+    /// Atomically create a private temporary sibling file and rename it into place without a permissive umask window.
+    static func replaceFile(_ data: Data, at url: URL, permissions: mode_t = mode_t(0o600)) throws {
+        let parent = url.deletingLastPathComponent()
+        let tempURL = parent.appendingPathComponent(".tmp-\(UUID().uuidString.lowercased())")
+        let fd = try createWritableDescriptor(at: tempURL, permissions: permissions)
+        do {
+            try writeAndClose(data, fd: fd, path: tempURL.path)
+            if rename(tempURL.path, url.path) != 0 {
+                throw AgentError.message("Cannot replace private file at \(url.path): \(String(cString: strerror(errno)))")
+            }
+        } catch {
+            _ = unlink(tempURL.path)
             throw error
         }
     }

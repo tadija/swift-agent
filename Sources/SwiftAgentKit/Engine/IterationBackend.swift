@@ -320,9 +320,7 @@ final class GitIterationBackend: IterationBackend {
             if config.workspace.delivery == .git && config.git.action == .push { remoteChanges = true }
             if config.workspace.delivery == .git && config.git.action == .pr {
                 // Compare trees without rendering a potentially large diff or invoking diff drivers.
-                remoteChanges =
-                    try await repo.gitAsync(["rev-parse", base + "^{tree}"])
-                    != repo.gitAsync(["rev-parse", commit + "^{tree}"])
+                remoteChanges = try await GitDelivery.hasTreeChanges(from: base, to: commit, in: repo)
             }
         }
         if config.workspace.delivery == .git, [.push, .pr].contains(config.git.action),
@@ -332,24 +330,19 @@ final class GitIterationBackend: IterationBackend {
             record.outcome = .committed
             try store.save(record)
             _ = try remaining()
-            let pushed = try await commands.runAsync(
-                "/usr/bin/env", ["git", "-c", "core.hooksPath=/dev/null", "push", "--", "origin", target + ":" + target],
-                cwd: repo.root, timeout: try remaining(), environment: ["GIT_TERMINAL_PROMPT": "0"])
+            try await GitDelivery.pushBranch(
+                branch, remote: config.git.remote, in: repo, commands: commands, timeout: try remaining())
             _ = try remaining()
-            guard pushed.status == 0 else { throw AgentError.message("Push failed: \(pushed.output)") }
             record.outcome = .pushed
             try store.save(record)
             if config.git.action == .pr {
-                let body = store.directory.appendingPathComponent("pr-" + record.id + ".md")
-                defer { try? FileManager.default.removeItem(at: body) }
                 let summary = Planner.summary(from: record.task ?? "", prefix: agent.executableName)
-                try Data(
-                    "\(summary)\n\nAutomated change by \(agent.name).\n\nVerification: \(record.checks.count) checks passed.\n"
-                        .utf8
-                ).write(to: body, options: .atomic)
-                record.pullRequest = try await pullRequests.publish(
-                    repository: repo, branch: branch, base: config.git.base!,
-                    title: agent.name + ": " + String(summary.prefix(100)), bodyFile: body, forge: config.git.forge,
+                record.pullRequest = try await GitDelivery.publishPullRequest(
+                    pullRequests: pullRequests, repository: repo, store: store, branch: branch, base: config.git.base!,
+                    title: agent.name + ": " + String(summary.prefix(100)),
+                    body: GitDelivery.iterationPullRequestBody(
+                        summary: summary, agentName: agent.name, passedChecks: record.checks.count),
+                    bodyFilename: "pr-" + record.id + ".md", forge: config.git.forge, remote: config.git.remote,
                     timeout: try remaining())
                 _ = try remaining()
                 record.outcome = .prOpened

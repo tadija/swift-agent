@@ -13,6 +13,41 @@ final class PatchGuardTests: RepositoryTestCase {
         try assertNoCommit()
     }
 
+    func testProtectedPathsHandleLeadingDotSlashAndMacOSCaseVariants() async throws {
+        let protected = ["swag.json", "*.txt", "vendor/*", ".build/*"]
+        for path in ["swag.json", "./swag.json", "./vendor/lib.swift"] {
+            XCTAssertThrowsError(try WorkspaceFiles.validateChange(path: path, protectedPaths: protected), path)
+        }
+        #if os(macOS)
+            for path in ["SWAG.json", "./SWAG.json", "VALUE.TXT", "VENDOR/lib.swift", ".BUILD/tracked.txt"] {
+                XCTAssertThrowsError(
+                    try WorkspaceFiles.validateChange(path: path, protectedPaths: protected),
+                    "Expected case-insensitive macOS protected path to fail: \(path)")
+            }
+
+            try write("swag.json", #"{"verification":[],"workspace":{"protectedPaths":["*.txt"]}}"#)
+            let tools = WorkspaceTools(
+                root: checkout, protectedPaths: ["swag.json", "*.txt"], deadline: ProcessInfo.processInfo.systemUptime + 10)
+            await assertThrowsAsync {
+                try await tools.execute("write_file", arguments: ["path": .string("SWAG.json"), "content": "{}"])
+            }
+            XCTAssertTrue(
+                try String(contentsOf: checkout.appendingPathComponent("swag.json"), encoding: .utf8).contains("protectedPaths")
+            )
+
+            let record = try await run { cwd in
+                try self.write("UPPER.TXT", "changed", at: cwd)
+                return self.success()
+            }
+            XCTAssertEqual(record.outcome, .rejected)
+            XCTAssertTrue(record.detail?.contains("Configured protected path") == true, record.detail ?? "")
+            try assertNoCommit()
+        #else
+            XCTAssertNoThrow(try WorkspaceFiles.validateChange(path: "SWAG.json", protectedPaths: ["swag.json"]))
+            XCTAssertNoThrow(try WorkspaceFiles.validateChange(path: "VALUE.TXT", protectedPaths: ["*.txt"]))
+        #endif
+    }
+
     func testNewSymlinkIsRejected() async throws {
         let record = try await run { cwd in
             try FileManager.default.createSymbolicLink(

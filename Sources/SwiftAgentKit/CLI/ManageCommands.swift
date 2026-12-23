@@ -64,7 +64,7 @@ extension AgentCLI {
 
     static func taskCommand(args rawArgs: [String], directory: URL, agent: AgentDefinition) async throws {
         let args = CLIOptions.normalize(rawArgs)
-        guard args.count >= 2, ["list", "add", "retry", "skip"].contains(args[1]) else {
+        guard args.count >= 2, CLICommandSpec.named("task")!.subcommands.contains(args[1]) else {
             throw AgentError.message("Use task list [--format json], task add TITLE [--body TEXT], task retry, or task skip")
         }
         let workspace = try await Workspace.open(at: directory)
@@ -139,11 +139,16 @@ extension AgentCLI {
         }
     }
 
-    static func completionCommand(args: [String], agent: AgentDefinition, sourceUpdateEnabled: Bool) throws {
+    static func completionCommand(
+        args: [String], agent: AgentDefinition, sourceUpdateEnabled: Bool, scaffoldingEnabled: Bool = true
+    ) throws {
         guard args.count == 2, let shell = ShellCompletion.Shell(rawValue: args[1]) else {
             throw AgentError.message("Use completion <zsh|bash|fish>")
         }
-        print(ShellCompletion.generate(for: shell, executable: agent.executableName, sourceUpdateEnabled: sourceUpdateEnabled))
+        print(
+            ShellCompletion.generate(
+                for: shell, executable: agent.executableName, sourceUpdateEnabled: sourceUpdateEnabled,
+                scaffoldingEnabled: scaffoldingEnabled))
     }
 
     static func scheduleCommand(args rawArgs: [String], directory: URL, agent: AgentDefinition) async throws {
@@ -224,27 +229,25 @@ extension AgentCLI {
             var instructions: String?
             var yolo = false
             var skipChecks = false
+            let scheduleSpec = CLICommandSpec.named("schedule")!
+            let addFlags = scheduleSpec.flagNames(subcommand: "add")
+            let addValueOptions = scheduleSpec.valueOptionNames(subcommand: "add")
+            let addUsage = "Use schedule add \(scheduleSpec.synopsis(forSubcommand: "add", required: ["--at", "--duration"]))"
             var index = 2
             while index < args.count {
                 let option = args[index]
                 index += 1
-                if option == "--tasks" {
-                    tasks = true
+                if addFlags.contains(option) {
+                    switch option {
+                    case "--tasks": tasks = true
+                    case "--yolo": yolo = true
+                    case "--skip-checks": skipChecks = true
+                    default: break
+                    }
                     continue
                 }
-                if option == "--yolo" {
-                    yolo = true
-                    continue
-                }
-                if option == "--skip-checks" {
-                    skipChecks = true
-                    continue
-                }
-                guard index < args.count else {
-                    throw AgentError.message(
-                        "Use schedule add --at HH:MM --duration 4h [--days DAYS] [--mission NAME|PATH] [--tasks] [--flow NAME|PATH] [--count N] [--mode MODE] [--delivery DELIVERY] [--action ACTION] [--forge FORGE] [--branch NAME] [--base REV] [--harness NAME] [--reviewer NAME] [--sandbox MODE] [--instructions TEXT] [--yolo] [--skip-checks] [--env-file PATH]"
-                    )
-                }
+                guard addValueOptions.contains(option) else { throw AgentError.message("Unknown schedule option: \(option)") }
+                guard index < args.count else { throw AgentError.message(addUsage) }
                 let value = args[index]
                 index += 1
                 switch option {
@@ -312,46 +315,71 @@ extension AgentCLI {
         }
     }
 
-    static func squashCommand(args rawArgs: [String], directory: URL, agent: AgentDefinition, runner: Runner) async throws {
+    static func squashCommand(
+        args rawArgs: [String], directory: URL, agent: AgentDefinition, runner: Runner, userDirectory: URL? = nil,
+        dataDirectory: URL? = nil, environment: [String: String] = ProcessInfo.processInfo.environment
+    ) async throws {
         let (format, normalized) = try CLIOptions.extractFormat(from: Array(rawArgs.dropFirst()))
         var branch: String?
         var target: String?
         var message: String?
+        var identity: String?
         var harnessName: String?
-        var useHarness = true
         var deleteBranch = false
+        var trustWorkspace = false
+        var ignoreWorkspaceConfig = false
+        let squashSpec = CLICommandSpec.named("squash")!
+        let squashFlags = squashSpec.flagNames()
+        let squashValueOptions = squashSpec.valueOptionNames()
         var index = 0
         while index < normalized.count {
             let token = normalized[index]
             index += 1
-            switch token {
-            case "--no-ai": useHarness = false
-            case "--delete-branch": deleteBranch = true
-            case "--branch", "--into", "--base", "--message", "-m", "--harness":
-                guard index < normalized.count else {
-                    throw AgentError.message("Missing value for \(token). See \(agent.executableName) squash --help.")
-                }
-                let value = normalized[index]
-                index += 1
+            if squashFlags.contains(token) {
                 switch token {
-                case "--branch": branch = value
-                case "--into", "--base": target = value
-                case "--message", "-m": message = value
-                case "--harness": harnessName = value
+                case "--delete-branch": deleteBranch = true
+                case "--trust-workspace": trustWorkspace = true
+                case "--no-workspace-config": ignoreWorkspaceConfig = true
                 default: break
                 }
-            default: throw AgentError.message("Unknown squash option: \(token). See \(agent.executableName) squash --help.")
+                continue
+            }
+            guard squashValueOptions.contains(token), let canonical = squashSpec.canonicalName(for: token) else {
+                throw AgentError.message("Unknown squash option: \(token). See \(agent.executableName) squash --help.")
+            }
+            guard index < normalized.count else {
+                throw AgentError.message("Missing value for \(token). See \(agent.executableName) squash --help.")
+            }
+            let value = normalized[index]
+            index += 1
+            switch canonical {
+            case "--branch": branch = value
+            case "--into": target = value
+            case "--message": message = value
+            case "--identity": identity = value
+            case "--harness": harnessName = value
+            default: break
             }
         }
+        let trust = try WorkspaceTrustPolicy.resolve(
+            trustWorkspace: trustWorkspace, ignoreWorkspaceConfig: ignoreWorkspaceConfig, environment: environment)
         guard let branch, !branch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw AgentError.message("Specify --branch NAME to squash. See \(agent.executableName) squash --help.")
         }
         let workspace = try await Workspace.open(at: directory)
-        var configuration = try Configuration.load(workspace: workspace, agent: agent)
+        var configuration = try Configuration.load(
+            workspace: workspace, agent: agent, userDirectory: userDirectory,
+            includeWorkspaceConfig: trust.includeWorkspaceConfig,
+            requireTrustedWorkspaceConfig: trust.requireTrustedWorkspaceConfig)
+        let workspaceConfigRisks =
+            trust.suppressRiskWarnings
+            ? [] : (try Configuration.workspaceConfigRisks(workspace: workspace, agent: agent, userDirectory: userDirectory))
+        if format == .text { warnIfWorkspaceConfigHasRisks(workspaceConfigRisks, agent: agent) }
+        if let identity { configuration.git.identity = identity }
         if let harnessName { configuration.executor = [harnessName] }
         let result = try await runner.squash(
-            at: directory, branch: branch, into: target, message: message, configuration: configuration, useHarness: useHarness,
-            deleteBranch: deleteBranch,
+            at: directory, branch: branch, into: target, message: message, configuration: configuration,
+            useHarness: harnessName != nil, deleteBranch: deleteBranch, dataDirectory: dataDirectory,
             onProgress: { line in if format == .text { FileHandle.standardError.write(Data((line + "\n").utf8)) } })
         if format == .json {
             print(try CLIOptions.encodeJSON(result))

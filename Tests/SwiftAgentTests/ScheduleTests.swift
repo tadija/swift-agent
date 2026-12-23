@@ -226,4 +226,30 @@ final class ScheduleTests: RepositoryTestCase {
             XCTAssertTrue(try scheduler.list().isEmpty)
         #endif
     }
+
+    func testScheduleAddCreatesPrivateFiles() throws {
+        let scheduler = try Scheduler(dataDirectory: data)
+        let schedule = try scheduler.add(repository: checkout, executable: "/usr/local/bin/swag", at: "06:00", duration: "1h")
+        defer { try? scheduler.remove(schedule.id) { _, _ in CommandResult(status: 0, output: "", timedOut: false) } }
+
+        let jsonAttrs = try FileManager.default.attributesOfItem(
+            atPath: scheduler.directory.appendingPathComponent(schedule.id + ".json").path)
+        XCTAssertEqual((jsonAttrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+
+        let scriptAttrs = try FileManager.default.attributesOfItem(
+            atPath: scheduler.directory.appendingPathComponent(schedule.id + ".sh").path)
+        XCTAssertEqual((scriptAttrs[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+
+        #if os(macOS)
+            let plistAttrs = try FileManager.default.attributesOfItem(
+                atPath: scheduler.directory.appendingPathComponent(schedule.id + ".plist").path)
+            XCTAssertEqual((plistAttrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        #else
+            for ext in ["service", "timer"] {
+                let unitAttrs = try FileManager.default.attributesOfItem(
+                    atPath: scheduler.directory.appendingPathComponent("swag-\(schedule.id).\(ext)").path)
+                XCTAssertEqual((unitAttrs[.posixPermissions] as? NSNumber)?.intValue, 0o600, ext)
+            }
+        #endif
+    }
 }

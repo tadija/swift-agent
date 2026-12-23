@@ -78,15 +78,16 @@ final class ProductTemplateTests: RepositoryTestCase {
         let agent = AgentDefinition(name: "Product", executableName: "fixture", mission: "Fixture mission", templates: catalog)
         var config = Configuration(agent: agent)
         config.verification = []
+        let expectedReviewPrompt = "Product review: Fixture mission\n" + Planner.completionContext(config)
         let record = try await Runner(agent: agent).run(
             at: checkout, configuration: config,
             harness: TemplateHarness { prompt, cwd in
                 XCTAssertTrue(prompt.contains("Product executor rules"))
-                try self.write("value.txt", "after\n", at: cwd)
-                return self.success()
+                try Data("after\n".utf8).write(to: cwd.appendingPathComponent("value.txt"))
+                return CommandResult(status: 0, output: "Correct the value fixture", timedOut: false)
             }, dataDirectory: data,
             reviewer: TemplateHarness { prompt, _ in
-                XCTAssertEqual(prompt, "Product review: Fixture mission\n" + Planner.completionContext(config))
+                XCTAssertEqual(prompt, expectedReviewPrompt)
                 return CommandResult(status: 0, output: #"{"accepted":true,"reason":"Reviewed"}"#, timedOut: false)
             })
         XCTAssertEqual(record.outcome, .changed, record.detail ?? "")
@@ -94,9 +95,9 @@ final class ProductTemplateTests: RepositoryTestCase {
     }
 }
 
-private struct TemplateHarness: HarnessAdapter, @unchecked Sendable {
+private struct TemplateHarness: HarnessAdapter {
     let name = "template-fixture"
-    let action: (String, URL) throws -> CommandResult
+    let action: @Sendable (String, URL) throws -> CommandResult
     func detect(in directory: URL) async throws {}
     func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult { try action(prompt, cwd) }
 }

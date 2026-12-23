@@ -2,6 +2,7 @@
 #include "ProcessSupport.h"
 #include <signal.h>
 #include <spawn.h>
+#include <string.h>
 #include <unistd.h>
 
 static volatile sig_atomic_t swift_agent_stop_signal = 0;
@@ -12,8 +13,14 @@ static void swift_agent_handle_signal(int signal_number) {
 
 void swift_agent_install_signals(void) {
     swift_agent_stop_signal = 0;
-    signal(SIGINT, swift_agent_handle_signal);
-    signal(SIGTERM, swift_agent_handle_signal);
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = swift_agent_handle_signal;
+    sigemptyset(&action.sa_mask);
+    // Match BSD/glibc signal() semantics: restart interrupted syscalls instead of surfacing EINTR.
+    action.sa_flags = SA_RESTART;
+    sigaction(SIGINT, &action, NULL);
+    sigaction(SIGTERM, &action, NULL);
 }
 
 int32_t swift_agent_signal_requested(void) {
@@ -36,12 +43,17 @@ int swift_agent_spawn(const char *executable, char *const argv[], char *const en
     sigemptyset(&defaults);
     sigaddset(&defaults, SIGINT);
     sigaddset(&defaults, SIGTERM);
+    short flags = POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF;
+#ifdef POSIX_SPAWN_CLOEXEC_DEFAULT
+    // Apple-only: close every inherited descriptor except the dup2'd stdio. glibc has no equivalent flag.
+    flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
+#endif
     if (!(error = posix_spawn_file_actions_adddup2(&actions, input_fd, STDIN_FILENO)) &&
         !(error = posix_spawn_file_actions_adddup2(&actions, stdout_fd, STDOUT_FILENO)) &&
         !(error = posix_spawn_file_actions_adddup2(&actions, stderr_fd, STDERR_FILENO)) &&
         !(error = posix_spawn_file_actions_addchdir_np(&actions, cwd)) &&
         !(error = posix_spawnattr_setsigdefault(&attributes, &defaults)) &&
-        !(error = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF)) &&
+        !(error = posix_spawnattr_setflags(&attributes, flags)) &&
         !(error = posix_spawnattr_setpgroup(&attributes, 0))) {
         error = posix_spawn(child, executable, &actions, &attributes, argv, envp);
     }

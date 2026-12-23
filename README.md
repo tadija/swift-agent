@@ -52,6 +52,7 @@ swag config --prompt
 swag run --mission boy-scout --delivery git --branch improvements/core --identity git --count 3 --yolo
 swag run --mission code-review --delivery git --action pr --forge auto --count 3
 swag run --mission audit --delivery git --action squash --branch feature/audit --base main
+swag squash --branch feature/next --into develop --identity git --harness claude
 
 # Task queue — plan an idea into Markdown tasks and work through the queue.
 swag run --mission planning --instructions "Add CSV export with tests."

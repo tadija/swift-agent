@@ -1,3 +1,4 @@
+import Synchronization
 import XCTest
 @testable import SwiftAgentKit
 #if canImport(FoundationNetworking)
@@ -5,7 +6,15 @@ import XCTest
 #endif
 
 final class OllamaTests: RepositoryTestCase {
-    private final class TurnCounter: @unchecked Sendable { var value = 0 }
+    private final class TurnCounter: Sendable {
+        private let count = Mutex(0)
+        func next() -> Int {
+            count.withLock {
+                $0 += 1
+                return $0
+            }
+        }
+    }
 
     func testAgentEditsThroughToolsAndRunnerVerifiesCommit() async throws {
         var configuration = Configuration(agent: .testAgent)
@@ -22,8 +31,7 @@ final class OllamaTests: RepositoryTestCase {
             let messages = try XCTUnwrap(body["messages"]?.arrayValue)
             let tools = try XCTUnwrap(body["tools"]?.arrayValue)
             XCTAssertTrue(tools.contains { $0["function"]?["name"]?.stringValue == "run_command" })
-            turn.value += 1
-            switch turn.value {
+            switch turn.next() {
             case 1:
                 return Self.reply(calls: [
                     Self.call("list_files", [:]), Self.call("read_file", ["path": "value.txt"]),
@@ -186,8 +194,7 @@ final class OllamaTests: RepositoryTestCase {
         var adapter = OllamaAdapter(configuration: configuration)
         let turn = TurnCounter()
         adapter.request = { _, body, _ in
-            turn.value += 1
-            if turn.value == 1 { return Self.reply(calls: [Self.call("unknown_tool", [:])]) }
+            if turn.next() == 1 { return Self.reply(calls: [Self.call("unknown_tool", [:])]) }
             let messages = try XCTUnwrap(body["messages"]?.arrayValue)
             XCTAssertTrue(messages.last?["content"]?.stringValue?.contains("Unknown tool: unknown_tool") == true)
             return Self.reply(content: "No candidate")
@@ -300,8 +307,7 @@ final class OllamaTests: RepositoryTestCase {
         adapter.request = { endpoint, body, _ in
             XCTAssertEqual(endpoint, "chat/completions")
             XCTAssertEqual(body["model"]?.stringValue, "local-coder")
-            turn.value += 1
-            if turn.value == 1 {
+            if turn.next() == 1 {
                 return [
                     "choices": [
                         [
@@ -360,8 +366,7 @@ final class OllamaTests: RepositoryTestCase {
             let tools = try XCTUnwrap(body["tools"]?.arrayValue)
             XCTAssertTrue(tools.contains { $0["name"]?.stringValue == "replace_text" && $0["input_schema"] != nil })
             XCTAssertEqual(tools.last?["cache_control"]?["type"]?.stringValue, "ephemeral")
-            turn.value += 1
-            if turn.value == 1 {
+            if turn.next() == 1 {
                 return [
                     "role": "assistant",
                     "content": [
@@ -544,8 +549,7 @@ final class OllamaTests: RepositoryTestCase {
         var adapter = OpenAIAdapter(configuration: config)
         let turn = TurnCounter()
         adapter.request = { _, body, _ in
-            turn.value += 1
-            if turn.value == 1 {
+            if turn.next() == 1 {
                 return [
                     "choices": [
                         [
@@ -601,8 +605,7 @@ final class OllamaTests: RepositoryTestCase {
             let decls = try XCTUnwrap(body["tools"]?.arrayValue?.first?["functionDeclarations"]?.arrayValue)
             XCTAssertFalse(decls.isEmpty)
             for decl in decls { XCTAssertNil(decl["parameters"]?["additionalProperties"]) }
-            turn.value += 1
-            if turn.value == 1 {
+            if turn.next() == 1 {
                 return [
                     "candidates": [
                         [
@@ -676,12 +679,13 @@ final class OllamaTests: RepositoryTestCase {
     func testGeminiAdapterExcludesThoughtPartsFromOutputTaskAndCommitSummary() async throws {
         var config = Configuration(agent: .testAgent)
         config.providers.gemini.model = "gemini-2.5-pro"
+        // Loopback endpoint: detect() must not depend on a host GEMINI_API_KEY (requests are stubbed below).
+        config.providers.gemini.baseURL = "http://127.0.0.1:8080/v1beta"
         config.verification = ["test \"$(cat value.txt)\" = after"]
         var adapter = GeminiAdapter(configuration: config)
         let turn = TurnCounter()
         adapter.request = { _, body, _ in
-            turn.value += 1
-            if turn.value == 1 {
+            if turn.next() == 1 {
                 return [
                     "candidates": [
                         [

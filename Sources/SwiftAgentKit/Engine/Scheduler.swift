@@ -176,7 +176,7 @@ public struct Scheduler {
                 !trimmed.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
             else { throw AgentError.message("--flow requires a nonempty flow name or JSON path") }
             if trimmed.hasSuffix(".json") || trimmed.contains("/") {
-                resolvedFlow = URL(fileURLWithPath: trimmed, relativeTo: repo.root).standardizedFileURL.path
+                resolvedFlow = repo.root.resolvingPath(trimmed).path
             } else {
                 try Flows.validateName(trimmed)
                 resolvedFlow = trimmed
@@ -206,7 +206,7 @@ public struct Scheduler {
             guard !trimmed.isEmpty, !trimmed.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
                 throw AgentError.message("--env-file requires a nonempty path without control characters")
             }
-            resolvedEnvFile = URL(fileURLWithPath: trimmed, relativeTo: repo.root).standardizedFileURL.path
+            resolvedEnvFile = repo.root.resolvingPath(trimmed).path
         } else {
             resolvedEnvFile = nil
         }
@@ -217,7 +217,7 @@ public struct Scheduler {
             reviewer: reviewer, sandbox: sandbox, action: action, forge: forge, branch: branch, base: base,
             instructions: instructions, yolo: yolo ? true : nil, skipChecks: skipChecks ? true : nil)
         let stem = directory.appendingPathComponent(schedule.id)
-        try JSONEncoder().encode(schedule).write(to: stem.appendingPathExtension("json"), options: .atomic)
+        try PrivateFiles.replaceFile(try JSONEncoder().encode(schedule), at: stem.appendingPathExtension("json"))
         func quote(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         let environment = ProcessInfo.processInfo.environment
         // Never persist API keys into generated shell scripts; source runtime env files instead.
@@ -257,8 +257,7 @@ public struct Scheduler {
             + " " + arguments.joined(separator: " ") + "\n"
         let scriptURL = stem.appendingPathExtension("sh")
         let logURL = stem.appendingPathExtension("log")
-        try Data(script.utf8).write(to: scriptURL, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+        try PrivateFiles.replaceFile(Data(script.utf8), at: scriptURL, permissions: mode_t(0o700))
         let parts = at.split(separator: ":").map { Int($0)! }
         #if os(macOS)
             let calendarInterval: Any
@@ -274,13 +273,16 @@ public struct Scheduler {
                 "Label": "local." + agent.executableName + "." + schedule.id, "ProgramArguments": ["/bin/sh", scriptURL.path],
                 "StartCalendarInterval": calendarInterval, "StandardOutPath": logURL.path, "StandardErrorPath": logURL.path,
             ]
-            try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(
-                to: stem.appendingPathExtension("plist"), options: .atomic)
+            try PrivateFiles.replaceFile(
+                try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0),
+                at: stem.appendingPathExtension("plist"))
         #else
-            try Data(Self.systemdServiceUnit(scriptPath: scriptURL.path, logPath: logURL.path).utf8).write(
-                to: directory.appendingPathComponent("\(agent.executableName)-\(schedule.id).service"), options: .atomic)
-            try Data(Self.systemdTimerUnit(at: at, days: parsedDays).utf8).write(
-                to: directory.appendingPathComponent("\(agent.executableName)-\(schedule.id).timer"), options: .atomic)
+            try PrivateFiles.replaceFile(
+                Data(Self.systemdServiceUnit(scriptPath: scriptURL.path, logPath: logURL.path).utf8),
+                at: directory.appendingPathComponent("\(agent.executableName)-\(schedule.id).service"))
+            try PrivateFiles.replaceFile(
+                Data(Self.systemdTimerUnit(at: at, days: parsedDays).utf8),
+                at: directory.appendingPathComponent("\(agent.executableName)-\(schedule.id).timer"))
         #endif
         return schedule
     }

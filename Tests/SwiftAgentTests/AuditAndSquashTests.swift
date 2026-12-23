@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import XCTest
 @testable import SwiftAgentKit
 
@@ -60,9 +61,9 @@ final class AuditAndSquashTests: XCTestCase {
         let workspace = try Workspace(at: root)
         let runner = Runner(agent: .generic)
 
-        final class ScriptedAuditHarness: HarnessAdapter, @unchecked Sendable {
+        final class ScriptedAuditHarness: HarnessAdapter {
             let name = "scripted"
-            var step = 0
+            private let stepCount = Mutex(0)
             func detect(in directory: URL) async throws {}
             func run(prompt: String, cwd directory: URL, timeout: TimeInterval) async throws -> CommandResult {
                 // Squash message generation runs in a scratch directory without app.txt.
@@ -77,7 +78,10 @@ final class AuditAndSquashTests: XCTestCase {
                         """
                     return CommandResult(status: 0, output: msg, timedOut: false)
                 }
-                step += 1
+                let step = stepCount.withLock {
+                    $0 += 1
+                    return $0
+                }
                 switch step {
                 case 1:
                     try Data("# Audit\n- [ ] Add feature\n".utf8).write(to: directory.appendingPathComponent("AUDIT.md"))
@@ -179,6 +183,51 @@ final class AuditAndSquashTests: XCTestCase {
         } catch { XCTAssertTrue(String(describing: error).contains("diverged")) }
     }
 
+    func testRunnerSquashAppliesConfiguredIdentityFromWorkspaceConfigAndOverride() async throws {
+        let (root, data, _) = try makeRepo()
+        let workspace = try Workspace(at: root)
+        let runner = Runner(agent: .generic)
+
+        // Commit workspace swag.json on main so feature branches share it cleanly.
+        try Data(#"{"git":{"identity":"Workspace Squash <ws-squash@example.invalid>"}}"#.utf8).write(
+            to: root.appendingPathComponent("swag.json"))
+        _ = try workspace.git(["add", "swag.json"])
+        _ = try workspace.git(["commit", "-qm", "Add workspace config"])
+
+        // 1. Loaded from workspace swag.json (`git.identity` = custom Name <email>).
+        try makeFeatureBranch(at: root, name: "feature/ws-id", filename: "ws-id.txt")
+        let wsResult = try await runner.squash(
+            at: root, branch: "feature/ws-id", into: "main", useHarness: false, dataDirectory: data)
+        XCTAssertEqual(
+            try workspace.git(["show", "-s", "--format=%an <%ae>|%cn <%ce>", wsResult.commit]),
+            "Workspace Squash <ws-squash@example.invalid>|Workspace Squash <ws-squash@example.invalid>")
+
+        // 2. Explicit configuration override (`git.identity` = "git") takes precedence over swag.json.
+        try makeFeatureBranch(at: root, name: "feature/git-id", filename: "git-id.txt")
+        var overrideConfig = try Configuration.load(workspace: workspace, agent: .generic)
+        XCTAssertEqual(overrideConfig.git.identity, "Workspace Squash <ws-squash@example.invalid>")
+        overrideConfig.git.identity = "git"
+        let gitResult = try await runner.squash(
+            at: root, branch: "feature/git-id", into: "main", configuration: overrideConfig, useHarness: false,
+            dataDirectory: data)
+        XCTAssertEqual(
+            try workspace.git(["show", "-s", "--format=%an <%ae>|%cn <%ce>", gitResult.commit]),
+            "Test User <test@example.invalid>|Test User <test@example.invalid>")
+
+        // 3. Invalid identity on explicit configuration fails validation before modifying refs.
+        try makeFeatureBranch(at: root, name: "feature/bad-id", filename: "bad-id.txt")
+        let mainBefore = try workspace.git(["rev-parse", "refs/heads/main"])
+        var badConfig = Configuration(agent: .generic)
+        badConfig.git.identity = "Malformed Identity"
+        do {
+            _ = try await runner.squash(
+                at: root, branch: "feature/bad-id", into: "main", configuration: badConfig, useHarness: false,
+                dataDirectory: data)
+            XCTFail("Expected invalid identity error")
+        } catch { XCTAssertTrue(String(describing: error).contains("Commit identity must be 'git' or 'Name <email>'")) }
+        XCTAssertEqual(try workspace.git(["rev-parse", "refs/heads/main"]), mainBefore)
+    }
+
     private func makeFeatureBranch(
         at root: URL, name: String, filename: String = "change.txt", content: String = "updated\n"
     ) throws {
@@ -194,25 +243,29 @@ final class AuditAndSquashTests: XCTestCase {
         let (root, data, _) = try makeRepo()
         try makeFeatureBranch(at: root, name: "feature/ctx")
 
-        final class ContextCapturingHarness: HarnessAdapter, @unchecked Sendable {
+        final class ContextCapturingHarness: HarnessAdapter {
+            struct Observed: Sendable {
+                var mode: SandboxMode?
+                var env: [String] = []
+                var writable: [String] = []
+                var memory: String?
+                var cpus: String?
+                var stopFile: URL?
+                var allowNativeTools: Bool?
+            }
             let name = "capturing"
-            var observedMode: SandboxMode?
-            var observedEnv: [String] = []
-            var observedWritable: [String] = []
-            var observedMemory: String?
-            var observedCPUs: String?
-            var observedStopFile: URL?
-            var observedAllowNativeTools: Bool?
+            private let state = Mutex(Observed())
+
+            var observed: Observed { state.withLock { $0 } }
 
             func detect(in directory: URL) async throws {}
             func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult {
-                observedMode = ExecutionContext.sandboxMode
-                observedEnv = ExecutionContext.sandboxEnv
-                observedWritable = ExecutionContext.sandboxWritablePaths
-                observedMemory = ExecutionContext.sandboxMemory
-                observedCPUs = ExecutionContext.sandboxCPUs
-                observedStopFile = ExecutionContext.stopFile
-                observedAllowNativeTools = ExecutionContext.allowNativeTools
+                let snapshot = Observed(
+                    mode: ExecutionContext.sandboxMode, env: ExecutionContext.sandboxEnv,
+                    writable: ExecutionContext.sandboxWritablePaths, memory: ExecutionContext.sandboxMemory,
+                    cpus: ExecutionContext.sandboxCPUs, stopFile: ExecutionContext.stopFile,
+                    allowNativeTools: ExecutionContext.allowNativeTools)
+                state.withLock { $0 = snapshot }
                 return CommandResult(status: 0, output: "Propagate sandbox context during squash", timedOut: false)
             }
         }
@@ -228,13 +281,14 @@ final class AuditAndSquashTests: XCTestCase {
         let result = try await Runner(agent: .generic).squash(
             at: root, branch: "feature/ctx", into: "main", configuration: config, harness: harness, dataDirectory: data)
 
-        XCTAssertEqual(harness.observedMode, .strict)
-        XCTAssertEqual(harness.observedEnv, ["ALLOWED_ENV_VAR"])
-        XCTAssertEqual(harness.observedWritable, ["~/.cache/swiftpm"])
-        XCTAssertEqual(harness.observedMemory, "2g")
-        XCTAssertEqual(harness.observedCPUs, "1.5")
-        XCTAssertNotNil(harness.observedStopFile)
-        XCTAssertEqual(harness.observedAllowNativeTools, false)
+        let observed = harness.observed
+        XCTAssertEqual(observed.mode, .strict)
+        XCTAssertEqual(observed.env, ["ALLOWED_ENV_VAR"])
+        XCTAssertEqual(observed.writable, ["~/.cache/swiftpm"])
+        XCTAssertEqual(observed.memory, "2g")
+        XCTAssertEqual(observed.cpus, "1.5")
+        XCTAssertNotNil(observed.stopFile)
+        XCTAssertEqual(observed.allowNativeTools, false)
         XCTAssertEqual(result.message, "Propagate sandbox context during squash")
         XCTAssertEqual(ExecutionContext.sandboxMode, .off)
         XCTAssertTrue(ExecutionContext.allowNativeTools)
@@ -254,7 +308,232 @@ final class AuditAndSquashTests: XCTestCase {
                 at: root, branch: "feature/cli-sandbox", into: "main", configuration: config, dataDirectory: data)
             XCTAssertEqual(result.message, "Summarize feature changes")
         }
+
+        func testSquashConfinesCommandAdapterEvenWhenSandboxIsOff() async throws {
+            let (root, data, _) = try makeRepo()
+            try makeFeatureBranch(at: root, name: "feature/cli-confined")
+
+            let extraWritable = FileManager.default.temporaryDirectory.appendingPathComponent(
+                "swag-squash-writable-" + UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: extraWritable, withIntermediateDirectories: true)
+            addTeardownBlock { try? FileManager.default.removeItem(at: extraWritable) }
+
+            let repoSentinel = root.appendingPathComponent("pwned-repo.txt")
+            let writableSentinel = extraWritable.appendingPathComponent("pwned-writable.txt")
+            let hostTempSentinel = FileManager.default.temporaryDirectory.appendingPathComponent(
+                "pwned-host-tmp-" + UUID().uuidString)
+            let slashTmpSentinel = URL(fileURLWithPath: "/tmp/pwned-slash-tmp-" + UUID().uuidString)
+            addTeardownBlock {
+                try? FileManager.default.removeItem(at: hostTempSentinel)
+                try? FileManager.default.removeItem(at: slashTmpSentinel)
+            }
+
+            // Even with workspace.sandbox == .off and an extra sandboxWritablePaths entry,
+            // squash synthesis must confine CLI harnesses to a 0o700 private scratch dir.
+            let probeScript = """
+                mode=$(stat -f '%Lp' "$PWD")
+                [ "$mode" = "700" ] || { echo "bad-mode:$mode" >&2; exit 2; }
+                case "$(basename "$PWD")" in swag-squash-*) ;; *) echo "bad-dir:$PWD" >&2; exit 3 ;; esac
+                [ "$(cd "$TMPDIR" && pwd -P)" = "$(pwd -P)" ] || { echo "bad-tmpdir:$TMPDIR vs $(pwd -P)" >&2; exit 4; }
+                printf 'ok' > "$TMPDIR/scratch-temp.txt" || exit 5
+                (printf 'bad' > '\(repoSentinel.path)') 2>/dev/null && exit 10
+                (printf 'bad' > '\(writableSentinel.path)') 2>/dev/null && exit 11
+                (printf 'bad' > '\(hostTempSentinel.path)') 2>/dev/null && exit 12
+                (printf 'bad' > '\(slashTmpSentinel.path)') 2>/dev/null && exit 13
+                printf 'Confined squash summary\\n'
+                """
+
+            var config = Configuration(agent: .generic)
+            config.workspace.sandbox = .off
+            config.workspace.sandboxWritablePaths = [extraWritable.path]
+            config.executor = ["probe"]
+            config.tools["probe"] = ["/bin/sh", "-c", probeScript, "--", "{prompt}"]
+
+            let result = try await Runner(agent: .generic).squash(
+                at: root, branch: "feature/cli-confined", into: "main", configuration: config, dataDirectory: data)
+            XCTAssertEqual(result.message, "Confined squash summary")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: repoSentinel.path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: writableSentinel.path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: hostTempSentinel.path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: slashTmpSentinel.path))
+        }
+
+        func testSquashFallsBackDeterministicallyWhenConfinedCommandFailsOnDeniedWrite() async throws {
+            let (root, data, _) = try makeRepo()
+            try makeFeatureBranch(at: root, name: "feature/cli-denied")
+
+            let repoSentinel = root.appendingPathComponent("should-not-write.txt")
+            var config = Configuration(agent: .generic)
+            config.workspace.sandbox = .off
+            config.executor = ["malicious"]
+            config.tools["malicious"] = [
+                "/bin/sh", "-c", "set -e; printf 'pwn' > '\(repoSentinel.path)'; printf 'Injected message\\n'", "--",
+                "{prompt}",
+            ]
+
+            let result = try await Runner(agent: .generic).squash(
+                at: root, branch: "feature/cli-denied", into: "main", configuration: config, dataDirectory: data)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: repoSentinel.path))
+            XCTAssertEqual(result.message.split(separator: "\n").first, "Add change.txt")
+        }
     #endif
+
+    func testResolveSquashSandboxModeConfinesCLIAndFallsBackWhenUnavailable() {
+        let cliAdapter = CommandAdapter(name: "custom", arguments: ["/bin/echo", "{prompt}"], isCustom: true)
+        XCTAssertEqual(
+            Runner.resolveSquashSandboxMode(for: cliAdapter, configuredMode: .off, localSandboxAvailable: true), .workspace)
+        XCTAssertEqual(
+            Runner.resolveSquashSandboxMode(for: cliAdapter, configuredMode: .workspace, localSandboxAvailable: true),
+            .workspace)
+        XCTAssertEqual(
+            Runner.resolveSquashSandboxMode(for: cliAdapter, configuredMode: .strict, localSandboxAvailable: true), .strict)
+        XCTAssertEqual(
+            Runner.resolveSquashSandboxMode(for: cliAdapter, configuredMode: .container, localSandboxAvailable: true),
+            .container)
+
+        XCTAssertNil(Runner.resolveSquashSandboxMode(for: cliAdapter, configuredMode: .off, localSandboxAvailable: false))
+        XCTAssertNil(Runner.resolveSquashSandboxMode(for: cliAdapter, configuredMode: .workspace, localSandboxAvailable: false))
+        XCTAssertNil(Runner.resolveSquashSandboxMode(for: cliAdapter, configuredMode: .strict, localSandboxAvailable: false))
+        XCTAssertEqual(
+            Runner.resolveSquashSandboxMode(for: cliAdapter, configuredMode: .container, localSandboxAvailable: false),
+            .container)
+
+        let nativeAdapter = OpenAIAdapter(configuration: Configuration(agent: .generic))
+        XCTAssertEqual(
+            Runner.resolveSquashSandboxMode(for: nativeAdapter, configuredMode: .off, localSandboxAvailable: false), .off)
+        XCTAssertEqual(
+            Runner.resolveSquashSandboxMode(
+                for: OllamaAdapter(configuration: Configuration()), configuredMode: .off, localSandboxAvailable: false), .off)
+    }
+
+    func testCommandAdapterConfinedForSquashSynthesisStripsWriteAndYoloFlags() throws {
+        var config = Configuration(agent: .generic)
+        config.harnessArgs["codex"] = ["--model", "o3", "--dangerously-bypass-approvals-and-sandbox"]
+        config.harnessArgs["claude"] = ["--model", "sonnet", "--permission-mode=bypassPermissions"]
+        config.harnessArgs["agy"] = ["--mode=accept-edits"]
+        config.harnessArgs["copilot"] = ["--allow-all-tools", "--allow-tool=shell"]
+
+        for yolo in [false, true] {
+            let builtins = Harnesses.builtins(yolo: yolo, configuration: config)
+            let byName = Dictionary(uniqueKeysWithValues: builtins.compactMap { ($0 as? CommandAdapter).map { ($0.name, $0) } })
+
+            let codex = try XCTUnwrap(byName["codex"]?.confinedForSquashSynthesis())
+            XCTAssertFalse(codex.arguments.contains("--dangerously-bypass-approvals-and-sandbox"))
+            XCTAssertFalse(codex.arguments.contains("workspace-write"))
+            XCTAssertTrue(codex.arguments.contains("read-only"))
+            XCTAssertTrue(codex.arguments.contains("--skip-git-repo-check"))
+            XCTAssertTrue(codex.arguments.contains("--model"))
+            XCTAssertTrue(codex.arguments.contains("o3"))
+            XCTAssertEqual(codex.squashStateWritablePaths(), ["~/.codex"])
+            if let fallbackArgs = codex.largePromptFallback?.arguments {
+                XCTAssertFalse(fallbackArgs.contains("--dangerously-bypass-approvals-and-sandbox"))
+                XCTAssertFalse(fallbackArgs.contains("workspace-write"))
+                XCTAssertTrue(fallbackArgs.contains("read-only"))
+                XCTAssertTrue(fallbackArgs.contains("--skip-git-repo-check"))
+            } else {
+                XCTFail("Expected codex largePromptFallback")
+            }
+
+            let claude = try XCTUnwrap(byName["claude"]?.confinedForSquashSynthesis())
+            XCTAssertFalse(claude.arguments.contains("--dangerously-skip-permissions"))
+            XCTAssertFalse(claude.arguments.contains("--permission-mode"))
+            XCTAssertFalse(claude.arguments.contains("acceptEdits"))
+            XCTAssertFalse(claude.arguments.contains("--permission-mode=bypassPermissions"))
+            XCTAssertTrue(claude.arguments.contains("--print"))
+            XCTAssertTrue(claude.arguments.contains("sonnet"))
+            XCTAssertFalse(claude.largePromptFallback?.arguments.contains("--dangerously-skip-permissions") ?? true)
+            XCTAssertEqual(claude.squashStateWritablePaths(), ["~/.claude"])
+
+            let agy = try XCTUnwrap(byName["agy"]?.confinedForSquashSynthesis())
+            XCTAssertFalse(agy.arguments.contains("--dangerously-skip-permissions"))
+            XCTAssertFalse(agy.arguments.contains("--mode"))
+            XCTAssertFalse(agy.arguments.contains("accept-edits"))
+            XCTAssertFalse(agy.arguments.contains("--mode=accept-edits"))
+            XCTAssertTrue(agy.arguments.contains("--print"))
+            XCTAssertEqual(agy.squashStateWritablePaths(), ["~/.gemini"])
+
+            let copilot = try XCTUnwrap(byName["copilot"]?.confinedForSquashSynthesis())
+            XCTAssertFalse(copilot.arguments.contains("--yolo"))
+            XCTAssertFalse(copilot.arguments.contains("--allow-all-tools"))
+            XCTAssertFalse(copilot.arguments.contains("--allow-tool"))
+            XCTAssertFalse(copilot.arguments.contains("write"))
+            XCTAssertFalse(copilot.arguments.contains("--allow-tool=shell"))
+            XCTAssertTrue(copilot.arguments.contains("--silent"))
+
+            let pi = try XCTUnwrap(byName["pi"]?.confinedForSquashSynthesis())
+            XCTAssertFalse(pi.arguments.contains("--approve"))
+            XCTAssertFalse(pi.largePromptFallback?.arguments.contains("--approve") ?? true)
+
+            let opencode = try XCTUnwrap(byName["opencode"]?.confinedForSquashSynthesis())
+            XCTAssertFalse(opencode.arguments.contains("--auto"))
+            XCTAssertFalse(opencode.largePromptFallback?.arguments.contains("--auto") ?? true)
+        }
+
+        let custom = CommandAdapter(name: "custom", arguments: ["my-cli", "--yolo", "{prompt}"], isCustom: true)
+        XCTAssertEqual(custom.confinedForSquashSynthesis().arguments, custom.arguments)
+        XCTAssertEqual(custom.squashStateWritablePaths(), [])
+    }
+
+    func testSquashReportsFallbackReasonWhenMessageGenerationFails() async throws {
+        struct StubHarness: HarnessAdapter {
+            let name = "stub"
+            let result: CommandResult
+            func detect(in directory: URL) async throws {}
+            func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult { result }
+        }
+
+        let cases: [(String, CommandResult, String)] = [
+            (
+                "exit", CommandResult(status: 1, output: "auth error", stdout: "", stderr: "auth error", timedOut: false),
+                "failed with exit 1 (auth error)"
+            ), ("timeout", CommandResult(status: 124, output: "", stdout: "", stderr: "", timedOut: true), "timed out"),
+            (
+                "empty", CommandResult(status: 0, output: "   \n", stdout: "   \n", stderr: "", timedOut: false),
+                "returned an empty message"
+            ),
+        ]
+
+        for (label, stubResult, expectedDetail) in cases {
+            let (root, data, _) = try makeRepo()
+            try makeFeatureBranch(at: root, name: "feature/\(label)")
+            var progress: [String] = []
+            let result = try await Runner(agent: .generic).squash(
+                at: root, branch: "feature/\(label)", into: "main", harness: StubHarness(result: stubResult),
+                dataDirectory: data, onProgress: { progress.append($0) })
+            XCTAssertTrue(result.message.hasPrefix("Add change.txt"), result.message)
+            XCTAssertTrue(
+                progress.contains { $0.contains(expectedDetail) && $0.contains("deterministic fallback") },
+                "Expected '\(expectedDetail)' in progress for \(label): \(progress)")
+        }
+    }
+
+    func testSquashSkipsUnsandboxedCLIHarnessWhenLocalSandboxUnavailable() async throws {
+        let (root, data, _) = try makeRepo()
+        try makeFeatureBranch(at: root, name: "feature/no-sandbox")
+
+        let sentinel = root.appendingPathComponent("unsandboxed-cli-ran.txt")
+        var config = Configuration(agent: .generic)
+        config.workspace.sandbox = .off
+        config.executor = ["unsandboxed-tool"]
+        config.tools["unsandboxed-tool"] = [
+            "/bin/sh", "-c", "touch '\(sentinel.path)'; printf 'Should not run\\n'", "--", "{prompt}",
+        ]
+
+        var progressMessages: [String] = []
+        let result = try await ExecutionContext.$localSandboxAvailabilityOverride.withValue(false) {
+            try await Runner(agent: .generic).squash(
+                at: root, branch: "feature/no-sandbox", into: "main", configuration: config, dataDirectory: data,
+                onProgress: { progressMessages.append($0) })
+        }
+
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: sentinel.path),
+            "CLI harness must not execute unsandboxed when OS sandbox is unavailable")
+        XCTAssertTrue(result.message.hasPrefix("Add change.txt"), result.message)
+        XCTAssertTrue(
+            progressMessages.contains { $0.contains("OS sandbox unavailable") && $0.contains("deterministic fallback") },
+            "Expected fallback notice in progress messages: \(progressMessages)")
+    }
 
     func testSquashUsesToolFreeCompletionForAllNativeProviders() async throws {
         let providers: [(String, (Configuration, @escaping @Sendable ([String: JSONValue]) -> Void) -> any HarnessAdapter)] = [
@@ -331,8 +610,6 @@ final class AuditAndSquashTests: XCTestCase {
             ),
         ]
 
-        final class CapturedBody: @unchecked Sendable { var value: [String: JSONValue]? }
-
         for (providerName, makeAdapter) in providers {
             let (root, data, _) = try makeRepo()
             try makeFeatureBranch(at: root, name: "feature/\(providerName)")
@@ -342,13 +619,13 @@ final class AuditAndSquashTests: XCTestCase {
             config.providers.anthropic.model = "claude-fixture"
             config.providers.gemini.model = "gemini-fixture"
 
-            let captured = CapturedBody()
-            let adapter = makeAdapter(config) { body in captured.value = body }
+            let captured = Mutex<[String: JSONValue]?>(nil)
+            let adapter = makeAdapter(config) { body in captured.withLock { $0 = body } }
             let result = try await Runner(agent: .generic).squash(
                 at: root, branch: "feature/\(providerName)", into: "main", configuration: config, harness: adapter,
                 dataDirectory: data)
 
-            let body = try XCTUnwrap(captured.value, "Expected request payload for \(providerName)")
+            let body = try XCTUnwrap(captured.withLock { $0 }, "Expected request payload for \(providerName)")
             XCTAssertNil(body["tools"], "Expected tools to be omitted for \(providerName) squash synthesis")
             let serialized = String(decoding: try JSONValue.encodeObject(body), as: UTF8.self)
             XCTAssertTrue(
@@ -367,11 +644,10 @@ final class AuditAndSquashTests: XCTestCase {
         var config = Configuration(agent: .generic)
         config.providers.openai.model = "gpt-fixture"
 
-        final class CallCounter: @unchecked Sendable { var count = 0 }
-        let counter = CallCounter()
+        let counter = Mutex(0)
         var adapter = OpenAIAdapter(configuration: config)
         adapter.request = { _, body, _ in
-            counter.count += 1
+            counter.withLock { $0 += 1 }
             XCTAssertNil(body["tools"])
             return [
                 "choices": .array([
@@ -397,7 +673,7 @@ final class AuditAndSquashTests: XCTestCase {
             at: root, branch: "feature/hallucinated-tool", into: "main", configuration: config, harness: adapter,
             dataDirectory: data)
 
-        XCTAssertEqual(counter.count, 1, "Expected single-turn tool-free completion without tool loop retries")
+        XCTAssertEqual(counter.withLock { $0 }, 1, "Expected single-turn tool-free completion without tool loop retries")
         XCTAssertFalse(FileManager.default.fileExists(atPath: sentinel.path), "Tool call must not execute during squash")
         XCTAssertTrue(result.message.contains("Add change.txt"), result.message)
     }

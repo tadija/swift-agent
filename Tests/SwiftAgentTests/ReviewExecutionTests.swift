@@ -163,9 +163,9 @@ final class ReviewExecutionTests: RepositoryTestCase {
     }
 
     func testProgressOutputIdentifiesHarnessReviewerAndSkipReason() async throws {
-        struct NamedHarness: HarnessAdapter, @unchecked Sendable {
+        struct NamedHarness: HarnessAdapter {
             let name: String
-            let action: (URL) throws -> CommandResult
+            let action: @Sendable (URL) throws -> CommandResult
             func detect(in directory: URL) async throws {}
             func run(prompt: String, cwd: URL, timeout: TimeInterval) async throws -> CommandResult { try action(cwd) }
         }
@@ -177,9 +177,12 @@ final class ReviewExecutionTests: RepositoryTestCase {
             request,
             harnesses: [
                 NamedHarness(name: "exec-one") { cwd in
-                    try self.write("value.txt", "after\n", at: cwd)
-                    return self.success()
-                }, NamedHarness(name: "exec-two") { _ in self.success() },
+                    try Data("after\n".utf8).write(to: cwd.appendingPathComponent("value.txt"))
+                    return CommandResult(status: 0, output: "Correct the value fixture", timedOut: false)
+                },
+                NamedHarness(name: "exec-two") { _ in
+                    CommandResult(status: 0, output: "Correct the value fixture", timedOut: false)
+                },
             ],
             reviewer: NamedHarness(name: "rev-one") { _ in
                 CommandResult(status: 0, output: #"{"accepted":true,"reason":"Looks good"}"#, timedOut: false)

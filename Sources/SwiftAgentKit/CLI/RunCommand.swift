@@ -1,16 +1,8 @@
 import Foundation
 
 extension AgentCLI {
-    static let runFlags: Set<String> = [
-        "--tasks", "--skip-checks", "--yolo", "--force", "--verbose", "--stream", "--resume", "--trust-workspace",
-        "--no-workspace-config",
-    ]
-    static let runValueOptions: Set<String> = [
-        "--format", "--reviewer", "--duration", "--until", "--mode", "--sandbox", "--action", "--forge", "--delivery",
-        "--branch", "--base", "--instructions", "--identity", "--ollama-model", "--ollama-host", "--openai-model",
-        "--openai-host", "--openai-key-env", "--anthropic-model", "--anthropic-host", "--anthropic-key-env", "--gemini-model",
-        "--gemini-host", "--gemini-key-env", "--completion", "--mission", "--flow", "--stage", "--harness", "--count",
-    ]
+    static var runFlags: Set<String> { CLICommandSpec.named("run")!.flagNames() }
+    static var runValueOptions: Set<String> { CLICommandSpec.named("run")!.valueOptionNames() }
 
     static func detectStructuredFormat(in arguments: [String]) -> Bool {
         let normalized = CLIOptions.normalize(arguments)
@@ -68,18 +60,12 @@ extension AgentCLI {
         }
         let workspace = try await Workspace.open(at: directory)
         let trustFlags = detectWorkspaceTrustFlags(in: args)
-        let ignoreWorkspaceConfig = trustFlags.ignore
-        let trustWorkspaceFlag = trustFlags.trust
-        if ignoreWorkspaceConfig && trustWorkspaceFlag {
-            throw AgentError.message("Choose either --trust-workspace or --no-workspace-config, not both")
-        }
-        let requireTrusted = ProcessInfo.processInfo.environment["SWAG_REQUIRE_TRUSTED_WORKSPACE"] == "1"
+        let trust = try WorkspaceTrustPolicy.resolve(trustWorkspace: trustFlags.trust, ignoreWorkspaceConfig: trustFlags.ignore)
         var configuration = try Configuration.load(
-            workspace: workspace, agent: agent, includeWorkspaceConfig: !ignoreWorkspaceConfig,
-            requireTrustedWorkspaceConfig: requireTrusted && !trustWorkspaceFlag)
+            workspace: workspace, agent: agent, includeWorkspaceConfig: trust.includeWorkspaceConfig,
+            requireTrustedWorkspaceConfig: trust.requireTrustedWorkspaceConfig)
         let workspaceConfigRisks =
-            ignoreWorkspaceConfig || trustWorkspaceFlag
-            ? [] : (try Configuration.workspaceConfigRisks(workspace: workspace, agent: agent))
+            trust.suppressRiskWarnings ? [] : (try Configuration.workspaceConfigRisks(workspace: workspace, agent: agent))
         var yolo = false
         var force = false
         var skipChecks = false
@@ -114,7 +100,7 @@ extension AgentCLI {
                 }
                 continue
             }
-            guard index < args.count else {
+            guard runValueOptions.contains(option), index < args.count else {
                 throw AgentError.message("Unknown or incomplete option: \(option). See \(agent.executableName) run --help.")
             }
             let value = args[index]
@@ -175,7 +161,7 @@ extension AgentCLI {
                 guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     throw AgentError.message("--mission requires a nonempty name or path")
                 }
-                let candidateURL = URL(fileURLWithPath: value, relativeTo: directory).standardizedFileURL
+                let candidateURL = directory.resolvingPath(value)
                 var isDir: ObjCBool = false
                 let existsAsFile =
                     FileManager.default.fileExists(atPath: candidateURL.path, isDirectory: &isDir) && !isDir.boolValue
@@ -270,7 +256,7 @@ extension AgentCLI {
         if selectedFlow != nil || resume {
             let flow: Flow
             if let selectedFlow {
-                let candidateURL = URL(fileURLWithPath: selectedFlow, relativeTo: directory).standardizedFileURL
+                let candidateURL = directory.resolvingPath(selectedFlow)
                 if selectedFlow.hasSuffix(".json") || selectedFlow.contains("/")
                     || FileManager.default.fileExists(atPath: candidateURL.path)
                 {

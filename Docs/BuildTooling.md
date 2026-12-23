@@ -74,7 +74,8 @@ let agent = AgentDefinition(
     name: product.name, executableName: product.executableName, mission: EmbeddedMission.prompt,
     gitIdentity: product.gitIdentity, delivery: product.delivery.flatMap(Delivery.init(rawValue:)) ?? .local,
     gitBranch: product.gitBranch, gitAction: product.gitAction.flatMap(GitAction.init(rawValue:)) ?? .commit,
-    mode: product.mode.flatMap(ExecutionMode.init(rawValue:)) ?? .standard)
+    mode: product.mode.flatMap(ExecutionMode.init(rawValue:)) ?? .standard,
+    tasks: product.tasks ?? false)
 let update = try product.update.map { try SourceUpdateConfiguration(repository: $0.repository, reference: $0.reference) }
 exit(await AgentCLI.run(agent: agent, version: product.displayVersion, sourceUpdate: update))
 ```
@@ -117,7 +118,7 @@ source files. It uses the consuming package's Git checkout, not the dependency's
 
 Generated declarations are internal to the consuming target and depend only on
 the Swift standard library. Metadata contains `name`, `version`, `executableName`
-(`String`), `build`, `delivery`, `mode`, `gitAction`, `gitBranch`, and `gitIdentity` (`String?`), optional `update: EmbeddedProduct.Update?`, and
+(`String`), `build`, `delivery`, `mode`, `gitAction`, `gitBranch`, and `gitIdentity` (`String?`), optional `tasks` (`Bool?`), optional `update: EmbeddedProduct.Update?`, and
 computed `displayVersion`: `"name version"` or `"name version (build)"`.
 Metadata has no mission, harness/session configuration, or machine path. The plugin
 fills an omitted build identifier automatically; the standalone generator remains
@@ -143,7 +144,7 @@ mission and product identity while using the shared CLI, engine, and updater.
 
 ## Metadata schema
 
-The JSON object has three required fields and seven optional fields. Unknown keys
+The JSON object has three required fields and eight optional fields. Unknown keys
 are rejected to catch misspellings and accidental runtime settings.
 
 | Field | Type | Meaning and validation |
@@ -271,10 +272,11 @@ Keep specialized mission text in the product. For an IO product, set `"mode": "i
 in its generated `agent.json` and describe completion in its prompt and runtime criteria.
 
 
-Tasks mode is supported by product metadata and the generated entry point's
-existing `ExecutionMode` conversion. Reviewer selection, personal mission paths,
-and `tasks.dir` belong in runtime configuration. The shared CLI exposes review
-and JSONL events to existing products without new entry-point arguments.
+Task queue execution is enabled independently of `ExecutionMode` via `"tasks": true`
+in product metadata and the generated entry point's `tasks: product.tasks ?? false`
+mapping. Reviewer selection, personal mission paths, and `tasks.dir` belong in runtime
+configuration. The shared CLI exposes review and JSONL events to existing products
+without new entry-point arguments.
 
 See [embedded Markdown templates](Templates.md) for the catalog layout, product overrides,
 placeholder schemas, and filesystem precedence.

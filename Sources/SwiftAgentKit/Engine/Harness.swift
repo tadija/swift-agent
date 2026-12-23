@@ -128,20 +128,32 @@ struct CommandAdapter: HarnessAdapter {
             (isContainer ? invocationStage.map { [($0, "/swag-io")] } : nil) ?? []
         let usesStreamJSON: Bool
         if case .streamJSON = activeFallback { usesStreamJSON = true } else { usesStreamJSON = parsesStreamJSON }
+        #if os(macOS)
+            let allowTempDirectory = ExecutionContext.sandboxAllowHostTempDirectory
+            let extraEnvironment: [String: String] =
+                (!allowTempDirectory && !isContainer && ExecutionContext.sandboxMode != .off)
+                ? ["TMPDIR": cwd.standardizedFileURL.resolvingSymlinksInPath().path] : [:]
+        #else
+            let allowTempDirectory = true
+            let extraEnvironment: [String: String] = [:]
+        #endif
         let wrapped = try Sandbox.wrap(
             executable: "/usr/bin/env", arguments: expanded, mode: ExecutionContext.sandboxMode, workspace: cwd,
-            extraWritablePaths: extraWritable, extraReadablePaths: extraReadable, containerMounts: containerMounts)
+            extraWritablePaths: extraWritable, extraReadablePaths: extraReadable, allowTempDirectory: allowTempDirectory,
+            containerMounts: containerMounts)
         let result: CommandResult
         if usesStreamJSON, let upstreamOutput = ExecutionContext.onOutput {
             let filter = Self.makeStreamJSONOutputFilter(forwardingTo: upstreamOutput)
             result = try await ExecutionContext.$onOutput.withValue(filter.receive) {
                 try await CommandRunner().runAsync(
-                    wrapped.executable, wrapped.arguments, cwd: cwd, timeout: timeout, streamOutput: true, stdinData: stdinData)
+                    wrapped.executable, wrapped.arguments, cwd: cwd, timeout: timeout, environment: extraEnvironment,
+                    streamOutput: true, stdinData: stdinData)
             }
             filter.flush()
         } else {
             result = try await CommandRunner().runAsync(
-                wrapped.executable, wrapped.arguments, cwd: cwd, timeout: timeout, streamOutput: true, stdinData: stdinData)
+                wrapped.executable, wrapped.arguments, cwd: cwd, timeout: timeout, environment: extraEnvironment,
+                streamOutput: true, stdinData: stdinData)
         }
         let usage = result.usage ?? Self.parseUsage(from: result.stdout, stderr: result.stderr)
         if result.status == 0, usesStreamJSON, let decoded = Self.parseStreamJSON(from: result.stdout) {
@@ -158,6 +170,115 @@ struct CommandAdapter: HarnessAdapter {
         }
         return CommandResult(
             status: result.status, output: final, stdout: final, stderr: result.stderr, timedOut: result.timedOut, usage: usage)
+    }
+
+    /// Returns a read-only / non-YOLO copy of built-in CLI harness arguments for squash message synthesis.
+    /// Custom tools keep their configured arguments and rely on mandatory OS/container sandboxing.
+    func confinedForSquashSynthesis() -> CommandAdapter {
+        guard !isCustom else { return self }
+        func sanitize(_ args: [String]) -> [String] {
+            var result: [String] = []
+            var index = 0
+            switch name {
+            case "codex":
+                if args.count >= 3, args[0] == "codex", args[1] == "exec",
+                    args[2] == "--dangerously-bypass-approvals-and-sandbox"
+                {
+                    result += ["codex", "--ask-for-approval", "never", "exec", "--sandbox", "read-only"]
+                    index = 3
+                }
+                while index < args.count {
+                    let token = args[index]
+                    if token == "--dangerously-bypass-approvals-and-sandbox" {
+                        index += 1
+                    } else if token == "--sandbox", index + 1 < args.count {
+                        result += ["--sandbox", "read-only"]
+                        index += 2
+                    } else if token.hasPrefix("--sandbox=") {
+                        result.append("--sandbox=read-only")
+                        index += 1
+                    } else {
+                        result.append(token)
+                        index += 1
+                    }
+                }
+                if !result.contains("--skip-git-repo-check"), let execIndex = result.firstIndex(of: "exec") {
+                    result.insert("--skip-git-repo-check", at: result.index(after: execIndex))
+                }
+            case "claude":
+                while index < args.count {
+                    let token = args[index]
+                    if token == "--dangerously-skip-permissions" {
+                        index += 1
+                    } else if token == "--permission-mode", index + 1 < args.count {
+                        index += 2
+                    } else if token.hasPrefix("--permission-mode=") {
+                        index += 1
+                    } else {
+                        result.append(token)
+                        index += 1
+                    }
+                }
+            case "agy":
+                while index < args.count {
+                    let token = args[index]
+                    if token == "--dangerously-skip-permissions" {
+                        index += 1
+                    } else if token == "--mode", index + 1 < args.count {
+                        index += 2
+                    } else if token.hasPrefix("--mode=") {
+                        index += 1
+                    } else {
+                        result.append(token)
+                        index += 1
+                    }
+                }
+            case "copilot":
+                while index < args.count {
+                    let token = args[index]
+                    if token == "--yolo" || token == "--allow-all-tools" {
+                        index += 1
+                    } else if token == "--allow-tool", index + 1 < args.count {
+                        index += 2
+                    } else if token.hasPrefix("--allow-tool=") {
+                        index += 1
+                    } else {
+                        result.append(token)
+                        index += 1
+                    }
+                }
+            case "pi": result = args.filter { $0 != "--approve" }
+            case "opencode": result = args.filter { $0 != "--auto" }
+            default: result = args
+            }
+            return result
+        }
+        let sanitizedFallback: LargePromptFallback? = largePromptFallback.map { fallback in
+            switch fallback {
+            case .stdin(let args): return .stdin(sanitize(args))
+            case .promptFile(let args): return .promptFile(sanitize(args))
+            case .streamJSON(let args): return .streamJSON(sanitize(args))
+            }
+        }
+        return CommandAdapter(
+            name: name, arguments: sanitize(arguments), helpArguments: helpArguments, requiredFlags: requiredFlags,
+            capturesFinalMessage: capturesFinalMessage, parsesStreamJSON: parsesStreamJSON, isCustom: isCustom,
+            largePromptFallback: sanitizedFallback, argvPromptByteLimit: argvPromptByteLimit)
+    }
+
+    /// Minimal per-CLI state/cache directories that built-in harnesses require to initialize under OS sandboxing
+    /// during squash commit-message synthesis. Custom tools receive no extra writable paths.
+    func squashStateWritablePaths() -> [String] {
+        guard !isCustom else { return [] }
+        switch name {
+        case "codex": return ["~/.codex"]
+        case "claude": return ["~/.claude"]
+        case "agy": return ["~/.gemini"]
+        case "pi": return ["~/.pi"]
+        case "opencode": return ["~/.local/share/opencode", "~/.cache/opencode"]
+        case "copilot": return ["~/.copilot"]
+        default: return []
+        }
     }
 
     static func encodeStreamJSONUserEvent(_ prompt: String) throws -> Data {

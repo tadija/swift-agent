@@ -199,9 +199,14 @@ extension Runner {
     }
 
     /// Resolve any configured mission and probe every configured harness without executing an iteration.
-    public func diagnose(at directory: URL) async throws -> WorkspaceDiagnostics {
+    public func diagnose(
+        at directory: URL, userDirectory: URL? = nil, includeWorkspaceConfig: Bool = true,
+        requireTrustedWorkspaceConfig: Bool = false
+    ) async throws -> WorkspaceDiagnostics {
         let workspace = try await Workspace.open(at: directory)
-        let configuration = try Configuration.load(workspace: workspace, agent: agent)
+        let configuration = try Configuration.load(
+            workspace: workspace, agent: agent, userDirectory: userDirectory, includeWorkspaceConfig: includeWorkspaceConfig,
+            requireTrustedWorkspaceConfig: requireTrustedWorkspaceConfig)
         try configuration.validate(workspace: workspace)
         let hasMission =
             configuration.mission.prompt != nil || configuration.mission.name != nil
@@ -214,7 +219,9 @@ extension Runner {
             missionWarning =
                 "No mission configured; pass --mission NAME|PATH, --tasks, or --flow NAME|PATH when running, or configure mission in \(agent.executableName).json."
         }
-        let workspaceConfigWarnings = try Configuration.workspaceConfigRisks(workspace: workspace, agent: agent)
+        let workspaceConfigWarnings =
+            includeWorkspaceConfig
+            ? try Configuration.workspaceConfigRisks(workspace: workspace, agent: agent, userDirectory: userDirectory) : []
         let harnesses = try await Harnesses.selectAll(configuration: configuration, directory: workspace.root)
         let reviewer = try await Harnesses.selectReviewer(configuration: configuration, directory: workspace.root)
         try await reviewer?.detect(in: workspace.root)
